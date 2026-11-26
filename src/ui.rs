@@ -116,7 +116,9 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
     let rings = app.rings().len();
     let mut header = vec![Span::styled(" amux", Style::default().fg(pal.accent).add_modifier(Modifier::BOLD))];
     if rings > 0 {
-        header.push(Span::styled(format!("  ● {rings}"), Style::default().fg(ring_color(app)).add_modifier(Modifier::BOLD)));
+        let need = app.rings().first().and_then(|(_, p)| app.panes.get(p)?.ring.as_ref()).is_some_and(|r| r.kind == RingKind::Attention);
+        let c = if need { ring_color(app) } else { pal.done };
+        header.push(Span::styled(format!("  ● {rings}"), Style::default().fg(c).add_modifier(Modifier::BOLD)));
     }
     f.render_widget(Paragraph::new(Line::from(header)).style(bg), Rect { height: 1, ..content });
 
@@ -356,12 +358,20 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     if let Some((msg, _, err)) = &app.flash {
         right.push(Span::styled(format!("{msg} "), Style::default().fg(if *err { pal.error } else { pal.done })));
     } else {
-        let rings = app.rings().len();
-        if rings > 0 {
-            right.push(Span::styled(
-                format!("● {rings} waiting · {} u ", describe(&app.cfg.prefix)),
-                Style::default().fg(ring_color(app)),
-            ));
+        let rings = app.rings();
+        let need = rings
+            .iter()
+            .filter(|(_, p)| app.panes.get(p).and_then(|p| p.ring.as_ref()).is_some_and(|r| r.kind == RingKind::Attention))
+            .count();
+        let done = rings.len() - need;
+        if need > 0 {
+            right.push(Span::styled(format!("● {need} need you "), Style::default().fg(pal.attention)));
+        }
+        if done > 0 {
+            right.push(Span::styled(format!("● {done} done "), Style::default().fg(pal.done)));
+        }
+        if !rings.is_empty() {
+            right.push(Span::styled(format!("· {} u jump   ", describe(&app.cfg.prefix)), Style::default().fg(pal.muted)));
         }
         right.push(Span::styled(format!("{} ? help ", describe(&app.cfg.prefix)), Style::default().fg(pal.muted)));
     }
