@@ -179,7 +179,8 @@ pub struct App {
     pub scroll_mode: bool,
     pub flash: Option<(String, Instant, bool)>,
     /// Last hotkey and what it did, shown when show_keys is on.
-    pub caption: Option<(String, String, Instant)>,
+    /// Chords (each a list of keycaps), what they did, when.
+    pub caption: Option<(Vec<Vec<String>>, String, Instant)>,
     pub quit: bool,
     pub outer_focused: bool,
     pub area: Rect,
@@ -662,7 +663,7 @@ impl App {
     /// Periodic work: process info, idle detection. Returns true if something changed.
     pub fn tick(&mut self) -> bool {
         let mut changed = false;
-        if self.caption.as_ref().is_some_and(|c| !self.prefix_armed && c.2.elapsed() >= Duration::from_millis(1800)) {
+        if self.caption.as_ref().is_some_and(|c| !self.prefix_armed && c.2.elapsed() >= Duration::from_millis(2200)) {
             self.caption = None;
             changed = true;
         }
@@ -735,7 +736,7 @@ impl App {
         }
     }
 
-    fn show_key(&mut self, keys: String, label: impl Into<String>) {
+    fn show_key(&mut self, keys: Vec<Vec<String>>, label: impl Into<String>) {
         if self.cfg.show_keys {
             self.caption = Some((keys, label.into(), Instant::now()));
         }
@@ -763,14 +764,14 @@ impl App {
     fn key(&mut self, k: KeyEvent) {
         if !matches!(self.overlay, Overlay::None) {
             if let Some(l) = self.overlay_label(&k) {
-                self.show_key(keys::display(&k), l);
+                self.show_key(vec![keys::caps(&k)], l);
             }
             self.overlay_key(k);
             return;
         }
         if self.prefix_armed {
             self.prefix_armed = false;
-            let pre = keys::describe(&self.cfg.prefix);
+            let pre = keys::spec_caps(&self.cfg.prefix);
             if keys::matches(&self.prefix, &k) {
                 self.send_key(&k);
                 return;
@@ -780,7 +781,7 @@ impl App {
                 return;
             }
             if let Some(a) = self.prefix_binds.iter().find(|(s, _)| keys::matches(s, &k)).map(|(_, a)| *a) {
-                self.show_key(format!("{pre} {}", keys::display(&k)), a.label());
+                self.show_key(vec![pre, keys::caps(&k)], a.label());
                 self.run(a);
             }
             return;
@@ -790,11 +791,11 @@ impl App {
         }
         if keys::matches(&self.prefix, &k) {
             self.prefix_armed = true;
-            self.show_key(keys::describe(&self.cfg.prefix), "");
+            self.show_key(vec![keys::spec_caps(&self.cfg.prefix)], "");
             return;
         }
         if let Some(a) = self.direct_binds.iter().find(|(s, _)| keys::matches(s, &k)).map(|(_, a)| *a) {
-            self.show_key(keys::display(&k), a.label());
+            self.show_key(vec![keys::caps(&k)], a.label());
             self.run(a);
             return;
         }

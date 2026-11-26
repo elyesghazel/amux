@@ -95,28 +95,71 @@ pub fn draw(f: &mut Frame, app: &App) {
     draw_caption(f, app);
 }
 
-/// The show_keys caption: the keys just pressed and what they did, like a subtitle.
+/// The show_keys caption: the keys just pressed as keycaps and what they did, like a subtitle.
 fn draw_caption(f: &mut Frame, app: &App) {
-    let Some((keys, label, _)) = &app.caption else { return };
+    use unicode_width::UnicodeWidthStr;
+    let Some((chords, label, _)) = &app.caption else { return };
     let pal = &app.pal;
-    let area = app.area;
-    let mut spans = vec![Span::styled(
-        format!(" {keys} "),
-        Style::default().fg(Color::Black).bg(pal.accent).add_modifier(Modifier::BOLD),
-    )];
-    if !label.is_empty() {
-        spans.push(Span::styled(format!("  {label} "), Style::default().add_modifier(Modifier::BOLD)));
+    enum Item<'a> {
+        Cap(&'a str),
+        Text(String, Style),
     }
-    let line = Line::from(spans);
-    let w = (line.width() as u16 + 4).min(area.width);
-    let r = Rect { x: area.x + (area.width.saturating_sub(w)) / 2, y: area.bottom().saturating_sub(5), width: w, height: 3 };
-    f.render_widget(Clear, r);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(pal.accent))
-        .style(Style::default().bg(pal.sidebar_bg));
-    f.render_widget(Paragraph::new(line).alignment(Alignment::Center).block(block), r);
+    let sep = Style::default().fg(pal.muted);
+    let mut items = vec![];
+    for (i, chord) in chords.iter().enumerate() {
+        if i > 0 {
+            items.push(Item::Text(" then ".into(), sep));
+        }
+        for (j, cap) in chord.iter().enumerate() {
+            if j > 0 {
+                items.push(Item::Text(" + ".into(), sep));
+            }
+            items.push(Item::Cap(cap));
+        }
+    }
+    if label.is_empty() && app.prefix_armed {
+        items.push(Item::Text(" then …".into(), sep));
+    } else if !label.is_empty() {
+        items.push(Item::Text(format!("   {label}"), Style::default().add_modifier(Modifier::BOLD)));
+    }
+    let width = |it: &Item| match it {
+        Item::Cap(c) => c.width() as u16 + 4,
+        Item::Text(t, _) => t.width() as u16,
+    };
+    let area = app.area;
+    let total: u16 = items.iter().map(width).sum::<u16>() + 4;
+    let w = total.min(area.width);
+    let panel = Rect { x: area.x + (area.width - w) / 2, y: area.bottom().saturating_sub(7), width: w, height: 5 };
+    f.render_widget(Clear, panel);
+    f.render_widget(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(pal.border))
+            .style(Style::default().bg(pal.sidebar_bg)),
+        panel,
+    );
+    let mut x = panel.x + 2;
+    let y = panel.y + 1;
+    for it in &items {
+        let iw = width(it);
+        if x + iw > panel.right().saturating_sub(1) {
+            break;
+        }
+        match it {
+            Item::Cap(c) => {
+                let r = Rect { x, y, width: iw, height: 3 };
+                let cap = Paragraph::new(Span::styled(*c, Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)))
+                    .alignment(Alignment::Center)
+                    .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).border_style(Style::default().fg(pal.accent)));
+                f.render_widget(cap, r);
+            }
+            Item::Text(t, st) => {
+                f.render_widget(Paragraph::new(Span::styled(t.as_str(), *st)), Rect { x, y: y + 1, width: iw, height: 1 });
+            }
+        }
+        x += iw;
+    }
 }
 
 fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {

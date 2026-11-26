@@ -100,35 +100,45 @@ pub fn matches(spec: &KeySpec, ev: &KeyEvent) -> bool {
     normalize(code, mods) == normalize(ev.code, ev.modifiers)
 }
 
-/// Short human name of a key press, e.g. "C-b", "M-u", "enter", "←".
-pub fn display(k: &KeyEvent) -> String {
-    let mut s = String::new();
-    let mods = k.modifiers;
-    if mods.contains(KeyModifiers::CONTROL) {
-        s.push_str("C-");
+/// Keycaps for a key press, e.g. ["Ctrl", "B"] or ["Alt", "U"] or ["Enter"].
+pub fn caps(k: &KeyEvent) -> Vec<String> {
+    let mut v = vec![];
+    let m = k.modifiers;
+    if m.contains(KeyModifiers::CONTROL) {
+        v.push("Ctrl".to_string());
     }
-    if mods.contains(KeyModifiers::ALT) {
-        s.push_str("M-");
+    if m.contains(KeyModifiers::ALT) {
+        v.push("Alt".to_string());
     }
-    let shift_shown = matches!(k.code, KeyCode::Char(_));
-    if mods.contains(KeyModifiers::SHIFT) && !shift_shown {
-        s.push_str("S-");
+    let upper = matches!(k.code, KeyCode::Char(c) if c.is_ascii_uppercase());
+    let symbol = matches!(k.code, KeyCode::Char(c) if !c.is_alphabetic());
+    if (m.contains(KeyModifiers::SHIFT) && !symbol) || upper {
+        v.push("Shift".to_string());
     }
-    match k.code {
-        KeyCode::Char(' ') => s.push_str("space"),
-        KeyCode::Char(c) => s.push(c),
-        KeyCode::Enter => s.push_str("enter"),
-        KeyCode::Esc => s.push_str("esc"),
-        KeyCode::Tab | KeyCode::BackTab => s.push_str("tab"),
-        KeyCode::Backspace => s.push_str("bksp"),
-        KeyCode::Left => s.push('←'),
-        KeyCode::Right => s.push('→'),
-        KeyCode::Up => s.push('↑'),
-        KeyCode::Down => s.push('↓'),
-        KeyCode::F(n) => s.push_str(&format!("F{n}")),
-        _ => s.push('?'),
+    v.push(match k.code {
+        KeyCode::Char(' ') => "Space".into(),
+        KeyCode::Char(c) => c.to_uppercase().to_string(),
+        KeyCode::Enter => "Enter".into(),
+        KeyCode::Esc => "Esc".into(),
+        KeyCode::Tab | KeyCode::BackTab => "Tab".into(),
+        KeyCode::Backspace => "Backspace".into(),
+        KeyCode::Left => "←".into(),
+        KeyCode::Right => "→".into(),
+        KeyCode::Up => "↑".into(),
+        KeyCode::Down => "↓".into(),
+        KeyCode::F(n) => format!("F{n}"),
+        _ => "?".into(),
+    });
+    v.dedup();
+    v
+}
+
+/// Keycaps for a config key spec like "ctrl+b".
+pub fn spec_caps(spec: &str) -> Vec<String> {
+    match parse_spec(spec) {
+        Some(s) => caps(&KeyEvent::new(s.code, s.mods)),
+        None => vec![spec.to_string()],
     }
-    s
 }
 
 pub fn describe(spec: &str) -> String {
