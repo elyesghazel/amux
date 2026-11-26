@@ -28,14 +28,14 @@ Sleep 1.2s
 
 # split: a shell next to the agent, another below it
 Ctrl+B
-Sleep 300ms
+Sleep 700ms
 Type "|"
 Sleep 900ms
 Type "git log --oneline"
 Enter
 Sleep 900ms
 Ctrl+B
-Sleep 300ms
+Sleep 700ms
 Type "-"
 Sleep 900ms
 Type "ls src"
@@ -44,7 +44,7 @@ Sleep 900ms
 
 # second workspace with a second agent
 Ctrl+B
-Sleep 300ms
+Sleep 700ms
 Type "c"
 Sleep 900ms
 Type "cd ~/projects/web && claude"
@@ -57,7 +57,7 @@ Sleep 1.2s
 
 # back to the first workspace and wait
 Ctrl+B
-Sleep 300ms
+Sleep 700ms
 Type "1"
 Sleep 6s
 
@@ -69,7 +69,7 @@ Sleep 4.5s
 
 # the ring inbox, jump to the finished one
 Ctrl+B
-Sleep 300ms
+Sleep 700ms
 Type "i"
 Sleep 1.8s
 Down
@@ -79,10 +79,10 @@ Sleep 1.5s
 
 # zoom the agent pane in and out
 Ctrl+B
-Sleep 300ms
+Sleep 700ms
 Type "z"
 Sleep 1.8s
 Ctrl+B
-Sleep 300ms
+Sleep 700ms
 Type "z"
 Sleep 2s
