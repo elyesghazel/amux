@@ -2,6 +2,16 @@
 name = "amux"
 version = "0.1.0"
 edition = "2024"
+description = "A terminal multiplexer for coding agents, with notification rings and agents that spawn sub-agents"
+license = "MIT"
+repository = "https://github.com/elyesghazel/amux"
+readme = "README.md"
+keywords = ["terminal", "multiplexer", "tui", "agents", "claude"]
+categories = ["command-line-utilities"]
+
+[profile.release]
+strip = true
+lto = "thin"
 
 [dependencies]
 anyhow = "1.0.105"

@@ -1,0 +1,43 @@
+# Push a tag like v0.2.0: builds static amux binaries (musl) for x86_64 and
+# aarch64 and attaches them to a release, which get.sh downloads.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add ${{ matrix.arch }}-unknown-linux-musl
+      - run: cargo test --locked --release
+      - run: cargo build --locked --release --target ${{ matrix.arch }}-unknown-linux-musl
+      - name: Pack
+        run: |
+          d=amux-${{ matrix.arch }}-linux
+          mkdir $d
+          cp target/${{ matrix.arch }}-unknown-linux-musl/release/amux LICENSE README.md $d/
+          tar czf $d.tar.gz $d
+          sha256sum $d.tar.gz > $d.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amux-${{ matrix.arch }}
+          path: amux-${{ matrix.arch }}-linux.tar.gz*
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" amux-*.tar.gz* --repo "$GITHUB_REPOSITORY" --title "amux ${GITHUB_REF_NAME#v}" --generate-notes
