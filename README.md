@@ -4,7 +4,7 @@ A terminal multiplexer for coding agents. Runs anywhere a terminal runs, also ov
 
 Vertical workspace tabs, split panes, and notification rings: when an agent in a pane needs you or finishes, the pane border lights up, the sidebar shows what it said, and your terminal can raise a desktop notification.
 
-![amux: two agents ring while you work in a third workspace](assets/demo.gif)
+![amux: splits, two agents, rings, jump and inbox, with each hotkey captioned](assets/demo.gif)
 
 <sub>Recorded with [VHS](https://github.com/charmbracelet/vhs) and a scripted stand-in agent, see `demo/`.</sub>
 
@@ -45,6 +45,8 @@ The prefix is `ctrl+b`, then:
 | `q` | quit |
 
 Press the prefix twice to send it to the program in the pane.
+
+Recording a demo? `amux --show-keys` (or `show_keys = true`) captions every hotkey you press at the bottom of the screen.
 
 ## Rings
 

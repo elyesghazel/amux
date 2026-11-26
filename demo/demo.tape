@@ -4,7 +4,7 @@ Output assets/demo.gif
 Set Shell bash
 Set FontSize 15
 Set Width 1300
-Set Height 720
+Set Height 760
 Set Padding 16
 Set TypingSpeed 45ms
 Set Theme "Catppuccin Mocha"
@@ -16,47 +16,73 @@ Enter
 Sleep 500ms
 Show
 
-Type "amux claude"
+# start amux with an agent in the first workspace
+Type "amux --show-keys claude"
 Sleep 400ms
 Enter
 Sleep 1s
 Type "add rate limiting to /login"
 Sleep 300ms
 Enter
-Sleep 1.5s
+Sleep 1.2s
 
-# second workspace, second agent
+# split: a shell next to the agent, another below it
 Ctrl+B
+Sleep 300ms
+Type "|"
+Sleep 900ms
+Type "git log --oneline"
+Enter
+Sleep 900ms
+Ctrl+B
+Sleep 300ms
+Type "-"
+Sleep 900ms
+Type "ls src"
+Enter
+Sleep 900ms
+
+# second workspace with a second agent
+Ctrl+B
+Sleep 300ms
 Type "c"
-Sleep 600ms
+Sleep 900ms
 Type "cd ~/projects/web && claude"
 Enter
-Sleep 1s
+Sleep 900ms
 Type "make the navbar responsive"
 Sleep 300ms
 Enter
 Sleep 1.2s
 
-# go do something else in a third workspace
+# back to the first workspace and wait
 Ctrl+B
-Type "c"
-Sleep 600ms
-Type "cd ~ && ls projects"
-Enter
-Sleep 6.5s
-
-# both agents rang: jump to the one that needs you
-Alt+u
-Sleep 2.5s
-Type "y"
-Sleep 5s
-
-# the ring inbox
-Ctrl+B
-Type "i"
-Sleep 2.5s
-Escape
-Sleep 500ms
-Ctrl+B
+Sleep 300ms
 Type "1"
-Sleep 2.5s
+Sleep 6s
+
+# jump straight to the agent that needs you
+Alt+u
+Sleep 2.2s
+Type "y"
+Sleep 4.5s
+
+# the ring inbox, jump to the finished one
+Ctrl+B
+Sleep 300ms
+Type "i"
+Sleep 1.8s
+Down
+Sleep 700ms
+Enter
+Sleep 1.5s
+
+# zoom the agent pane in and out
+Ctrl+B
+Sleep 300ms
+Type "z"
+Sleep 1.8s
+Ctrl+B
+Sleep 300ms
+Type "z"
+Sleep 2s

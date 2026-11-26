@@ -40,7 +40,7 @@ case "$task" in
     spin 2 "Thinking"
     line "${bl}●${r} Create ${b}src/middleware/rateLimit.ts${r}  ${gr}+41${r}"
     line "${bl}●${r} Update ${b}src/routes/login.ts${r}  ${gr}+3${r}"
-    spin 4 "Thinking"
+    spin 8 "Thinking"
     line "${bl}●${r} Bash ${b}npm test${r}"
     spin 1 "Running"
     line "  ${gr}✓ 31 passed${r}"
