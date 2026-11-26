@@ -1,83 +1,150 @@
-# amux
+<p align="center">
+  <img src="assets/amux.svg" width="128" alt="amux logo">
+</p>
 
-A terminal multiplexer for coding agents. Runs anywhere a terminal runs, also over ssh.
+<h1 align="center">amux</h1>
 
-Vertical workspace tabs, split panes, and notification rings: when an agent in a pane needs you or finishes, the pane border lights up, the sidebar shows what it said, and your terminal can raise a desktop notification.
+<p align="center">A terminal multiplexer for coding agents. Run Claude Code, Codex and friends side by side, see at a glance which one needs you, and let an agent start its own team of sub-agents in panes you can watch. Works in any terminal, also over ssh.</p>
 
-![amux: splits, two agents, rings, jump and inbox, with each hotkey captioned](assets/demo.gif)
+<p align="center"><b>Install:</b> <code>curl -fsSL https://raw.githubusercontent.com/elyesghazel/amux/main/get.sh | sh</code></p>
 
-<sub>Recorded with [VHS](https://github.com/charmbracelet/vhs) and a scripted stand-in agent, see `demo/`.</sub>
+<p align="center">
+  <img src="assets/swarm.gif" width="900" alt="Claude splits a code review across three sub-agents in amux panes, waits for them and merges their findings">
+</p>
 
-## Install
+<p align="center"><sub>One prompt, real Claude Code: it spawns a reviewer per file, each in its own pane, waits for all three and merges what they found.</sub></p>
 
-```sh
-cargo install --path .
-```
+- **Agents that run agents.** Every Claude in amux gets tools to start sub-agents in new panes, wait for them, read their answers and give them follow-ups. You see the whole swarm work live and can step into any pane.
+- **Notification rings.** When an agent needs you (a permission prompt, a question) its pane lights up and pulses, the sidebar shows what it asked, and your terminal can raise a desktop notification, also through ssh.
+- **Vertical workspace tabs** with the agent, git branch, folder and last message of each, and a tree of the sub-agents it started.
+- **Splits, zoom, scrollback, mouse**, tmux-style keys with a prefix (`ctrl+b`), all rebindable.
+- **Presets** for your agents: `amux claude`, `amux codex`, or pick one with `ctrl+b a`.
+- **Settings in the app** (`ctrl+b s`), saved to a plain TOML file.
+- **One static binary.** No daemon, no runtime, nothing to set up on the server you ssh into.
 
-Linux, any terminal. Truecolor recommended.
+## Agents that run agents
 
-## Use
+Inside amux, Claude Code starts with an extra MCP server, `amux mcp`. It gives Claude these tools:
 
-```sh
-amux            # start with the default preset (your shell)
-amux claude     # first workspace runs the claude preset
-amux -- htop    # first workspace runs any command
-```
-
-The prefix is `ctrl+b`, then:
-
-| key | |
+| tool | what it does |
 |---|---|
-| `a` | launcher: pick a preset (shell, claude, codex, ...) as a workspace or split |
-| `c` | new workspace |
-| `\|` `-` | split right / down |
-| arrows, `hjkl` | move focus (also `alt+arrows` without prefix) |
-| `HJKL` | resize |
-| `z` | zoom pane |
-| `x` | close pane |
-| `1`-`9`, `n`, `p` | switch workspace (also `alt+1..9`) |
-| `u` | jump to the latest ring (also `alt+u`) |
-| `i` | ring inbox |
-| `r` | rename workspace |
-| `[` | scroll back (wheel works too) |
-| `s` | settings |
-| `?` | help |
-| `q` | quit |
+| `spawn_agent` | start a sub-agent with a task in a new pane next to it (or in its own workspace) |
+| `wait_for_agents` | block until the agents are done or need input, then return each one's final answer |
+| `list_agents` | the agents it started, with state: running, working, done, needs input, exited |
+| `read_agent` | an agent's last answer and the text on its screen |
+| `send_to_agent` | type into an agent: a follow-up task, or the answer to its question |
+| `close_agent` | stop an agent and close its pane |
 
-Press the prefix twice to send it to the program in the pane.
+So you can just ask:
 
-Recording a demo? `amux --show-keys` (or `show_keys = true`) captions every hotkey you press at the bottom of the screen.
+```
+Review src/ for bugs: one amux agent per file, then give me one combined list.
+Split this migration across agents, one per service, and check their diffs when they're done.
+Have an agent run the test suite in a pane while you fix the lint errors.
+```
+
+New panes tile themselves next to the agent that started them, always splitting the biggest pane along its long side. Past 6 panes (`agents.max_per_workspace`) they go to an overflow workspace, so a large swarm never squeezes your screen into slivers. The sub-agents show up as a tree under their workspace in the sidebar, the parent pane shows how many it is running, and each sub-agent's pane title starts with `↳`.
+
+A sub-agent that finishes doesn't ring, it gets a check mark: its parent collects the result and rings when it is done. A sub-agent that is waiting on a permission prompt does ring, since that's on you.
+
+**Guardrails**, all in `[agents]` in the config:
+
+- `max_agents = 12` running at once, `max_depth = 2` levels of agents starting agents.
+- An agent can only read and type into panes it started itself (or that its sub-agents started), unless you set `control_any = true`.
+- `spawn_agent`, `send_to_agent` and `close_agent` go through Claude's normal permission prompt (`ask_before_spawn = true`). The read-only tools don't ask.
+- Each sub-agent is a normal Claude Code with your settings, so it asks for permissions like any other.
+
+The same works from a shell or a script, from inside any pane:
+
+```sh
+amux spawn -n tests "run the test suite and fix what fails"   # prints the new pane's id
+amux spawn -n server -c "npm run dev"                          # any command, not only agents
+amux ls                                                        # panes, state, parent
+amux wait 4 5                                                  # until they're done or need you
+amux read 4 --reply                                            # pane 4's last answer
+amux send 4 "now add a test for the empty cart"
+amux close 4
+```
+
+Other MCP clients can use the tools too: point them at `amux mcp` as a stdio server.
 
 ## Rings
 
 A ring goes up when:
 
-- an agent hook reports it (see below) - blue: needs you, green: finished
+- an agent hook reports it. Blue: needs you. Green: finished.
 - the program sends a terminal bell or an OSC 9 / 99 / 777 notification
 - an agent without hooks goes quiet after you sent it a prompt (`rings.on_idle`)
 - a process exits with an error
-- anything runs `amux notify "message"` inside a pane, e.g. `make test; amux notify --done "tests done"`
+- anything runs `amux notify "message"` in a pane, e.g. `make test; amux notify --done "tests done"`
 
-Rings clear when you focus the pane (or on your first keypress, see settings).
+`ctrl+b u` (or `alt+u`) jumps to the agent that needs you, `ctrl+b i` lists every ring. A ring clears when you look at the pane.
 
-### Claude Code
+**Claude Code** panes start with `--settings` pointing at a hooks file amux writes at startup, so rings come from Claude itself (permission prompts, questions, end of turn). Nothing in `~/.claude` is touched. For a `claude` you start by hand in a shell pane, add the output of `amux hooks claude` to `~/.claude/settings.json`; the hook does nothing outside amux.
 
-The `claude` preset starts Claude Code with `--settings` pointing at a hooks file amux writes at startup, so rings come from Claude itself (permission prompts, questions, end of turn). Nothing in `~/.claude` is touched.
+**Desktop notifications, also over ssh.** amux forwards each ring to your terminal as an escape sequence (`notify.terminal`), which travels through ssh: `osc9` for Ghostty, iTerm2 and WezTerm, `osc99` for kitty, `osc777` for foot and others. Inside tmux it uses passthrough. Or set `notify.command`, for example `notify-send "$AMUX_TITLE" "$AMUX_MESSAGE"`.
 
-To get the same for a `claude` you start by hand in a shell pane, add the output of `amux hooks claude` to `~/.claude/settings.json`. The hook does nothing outside amux.
+## Keys
 
-### Desktop notifications, also over ssh
+<p align="center">
+  <img src="assets/demo.gif" width="800" alt="Splits, workspaces, jumping to the agent that needs you, the ring inbox and zoom, with every hotkey shown as a caption">
+</p>
 
-amux forwards each ring to the outer terminal as an OSC sequence (`notify.terminal`), which travels through ssh. `osc9` works in Ghostty, iTerm2 and WezTerm, `osc99` in kitty, `osc777` in foot and others. Inside tmux it uses passthrough. For anything else set `notify.command`, for example `notify-send "$AMUX_TITLE" "$AMUX_MESSAGE"`.
+The prefix is `ctrl+b`, then:
+
+| key | |
+|---|---|
+| `a` | launch a preset (claude, codex, shell, ...) as a workspace or split |
+| `c` | new workspace |
+| `\|` `-` | split right / down |
+| arrows, `hjkl` | move focus (also `alt+arrows` without the prefix) |
+| `HJKL` | resize |
+| `z` | zoom the pane |
+| `x` | close the pane |
+| `1`-`9`, `n`, `p` | switch workspace (also `alt+1..9`) |
+| `u` | jump to the agent that needs you (also `alt+u`) |
+| `i` | ring inbox |
+| `r` | rename workspace |
+| `[` | scroll back (the wheel works too) |
+| `s` | settings |
+| `?` | help |
+| `q` | quit |
+
+Press the prefix twice to send it to the program in the pane. Recording a demo? `amux --show-keys` captions every hotkey you press, like in the GIF above.
+
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/elyesghazel/amux/main/get.sh | sh
+```
+
+It puts a static `amux` into `~/.local/bin` (x86_64 and aarch64 Linux, no dependencies), or builds it with cargo on anything else. Run it again to update, `… | sh -s -- --uninstall` removes it.
+
+<details>
+<summary>With cargo</summary>
+
+```sh
+cargo install --git https://github.com/elyesghazel/amux
+```
+</details>
+
+Then:
+
+```sh
+amux            # start with your shell
+amux claude     # first workspace runs Claude Code
+amux -- htop    # or any command
+```
+
+amux runs inside your terminal like tmux does, so on a server you `ssh` in and start it there. A truecolor terminal looks best.
 
 ## Config
 
-`~/.config/amux/config.toml`. Every key is optional. `amux config default` prints all of them. Most can be changed live in the settings overlay (`prefix s`) and saved with `s`.
-
-Presets:
+`~/.config/amux/config.toml`. Every key is optional, `amux config default` prints all of them. Most can be changed live in the settings (`ctrl+b s`) and saved with `s`.
 
 ```toml
 default_preset = "claude"
+prefix = "ctrl+a"
 
 [[presets]]
 name = "claude"
@@ -89,12 +156,10 @@ name = "review"
 command = ["claude", "--model", "opus"]
 claude_hooks = true
 env = { FOO = "bar" }
-```
 
-Keys:
-
-```toml
-prefix = "ctrl+a"
+[agents]
+max_agents = 8
+ask_before_spawn = false
 
 [keys.prefix]
 split_right = ["v"]
@@ -106,4 +171,8 @@ next_attention = ["alt+u", "f12"]
 
 ## Status
 
-Early. One process, so panes live as long as the amux window. Detach and reattach (agents keep running when ssh drops) is next.
+Early, and moving. Today it is one process: the panes live as long as the amux window. Detach and reattach (agents keep running when your ssh connection drops) is next.
+
+## License
+
+MIT
