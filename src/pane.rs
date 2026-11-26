@@ -19,6 +19,32 @@ pub enum RingKind {
     Done,
 }
 
+/// What an agent is doing, as other agents see it. Unlike a ring this is not
+/// cleared when you look at the pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentState {
+    /// Started, no hook or ring yet.
+    Starting,
+    Working,
+    /// Finished its turn.
+    Done,
+    /// Blocked on a person: permission prompt, question.
+    NeedsInput,
+    Exited,
+}
+
+impl AgentState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentState::Starting => "running",
+            AgentState::Working => "working",
+            AgentState::Done => "done",
+            AgentState::NeedsInput => "needs_input",
+            AgentState::Exited => "exited",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Ring {
     pub kind: RingKind,
@@ -49,12 +75,13 @@ fn percent_decode(input: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&input[i + 1..i + 3], 16) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(v) = u8::from_str_radix(&input[i + 1..i + 3], 16)
+        {
+            out.push(v);
+            i += 3;
+            continue;
         }
         out.push(bytes[i]);
         i += 1;
@@ -80,10 +107,10 @@ impl vt100::Callbacks for Callbacks {
             [b"99", .., payload] => self.notes.push((String::new(), s(payload))),
             [b"7", url] => {
                 let url = s(url);
-                if let Some(rest) = url.strip_prefix("file://") {
-                    if let Some(i) = rest.find('/') {
-                        self.cwd = Some(PathBuf::from(percent_decode(&rest[i..])));
-                    }
+                if let Some(rest) = url.strip_prefix("file://")
+                    && let Some(i) = rest.find('/')
+                {
+                    self.cwd = Some(PathBuf::from(percent_decode(&rest[i..])));
                 }
             }
             _ => {}
@@ -116,6 +143,13 @@ pub struct Pane {
     pub scroll: usize,
     pub exited: Option<u32>,
     pub last_message: Option<String>,
+    /// Name given by whoever spawned it ("tests", "docs").
+    pub label: Option<String>,
+    /// The pane whose agent spawned this one.
+    pub parent: Option<PaneId>,
+    pub state: AgentState,
+    /// Final message of the agent's last turn (from the Stop hook transcript).
+    pub reply: Option<String>,
 }
 
 pub struct SpawnSpec<'a> {
@@ -137,7 +171,12 @@ impl Pane {
         let (rows, cols) = (rows.max(2), cols.max(2));
         let pty = native_pty_system();
         let pair = pty
-            .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
+            .openpty(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
             .context("openpty")?;
 
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
@@ -163,7 +202,10 @@ impl Pane {
             cmd.env(k, v);
         }
 
-        let child = pair.slave.spawn_command(cmd).with_context(|| format!("starting {:?}", spec.command))?;
+        let child = pair
+            .slave
+            .spawn_command(cmd)
+            .with_context(|| format!("starting {:?}", spec.command))?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader()?;
         let writer = pair.master.take_writer()?;
@@ -210,6 +252,10 @@ impl Pane {
             scroll: 0,
             exited: None,
             last_message: None,
+            label: None,
+            parent: None,
+            state: AgentState::Starting,
+            reply: None,
         })
     }
 
@@ -227,8 +273,14 @@ impl Pane {
             return;
         }
         self.size = (rows, cols);
-        self.parser.set_size(rows.try_into().unwrap(), cols.try_into().unwrap());
-        let _ = self.master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
+        self.parser
+            .set_size(rows.try_into().unwrap(), cols.try_into().unwrap());
+        let _ = self.master.resize(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        });
     }
 
     /// Feed output into the screen. Returns notifications it raised.
@@ -257,6 +309,7 @@ impl Pane {
         };
         self.exited = Some(code);
         self.working = false;
+        self.state = AgentState::Exited;
         code
     }
 
@@ -269,7 +322,10 @@ impl Pane {
         if self.exited.is_some() {
             return;
         }
-        let pid = self.master.process_group_leader().or_else(|| self.child.process_id().map(|p| p as i32));
+        let pid = self
+            .master
+            .process_group_leader()
+            .or_else(|| self.child.process_id().map(|p| p as i32));
         if let Some(pid) = pid {
             if let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm")) {
                 self.fg = comm.trim().to_string();
@@ -281,18 +337,40 @@ impl Pane {
         self.branch = self.cwd.as_deref().and_then(git_branch);
     }
 
+    /// The last `n` non-empty-trailing lines of the visible screen, as text.
+    pub fn screen_text(&self, n: usize) -> String {
+        let text = self.parser.screen().contents();
+        let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+        let end = lines
+            .iter()
+            .rposition(|l| !l.is_empty())
+            .map_or(0, |i| i + 1);
+        lines[end.saturating_sub(n)..end].join("\n")
+    }
+
     pub fn app_cursor(&self) -> bool {
         self.parser.screen().application_cursor()
     }
 
     pub fn set_ring(&mut self, kind: RingKind, message: String) {
         self.last_message = Some(message.clone()).filter(|m| !m.is_empty());
-        self.ring = Some(Ring { kind, message, at: Instant::now() });
+        self.state = match kind {
+            RingKind::Attention => AgentState::NeedsInput,
+            RingKind::Done => AgentState::Done,
+        };
+        self.ring = Some(Ring {
+            kind,
+            message,
+            at: Instant::now(),
+        });
         self.working = false;
         self.idle_armed = false;
     }
 
     pub fn title(&self) -> String {
+        if let Some(l) = &self.label {
+            return l.clone();
+        }
         if let Some(t) = self.osc_title.as_deref().filter(|t| !t.is_empty()) {
             return t.to_string();
         }
@@ -313,7 +391,11 @@ fn git_branch(start: &Path) -> Option<String> {
             // worktree: "gitdir: /path/to/.git/worktrees/x"
             let txt = std::fs::read_to_string(&dotgit).ok()?;
             let gd = txt.trim().strip_prefix("gitdir:")?.trim();
-            let gd = if Path::new(gd).is_absolute() { PathBuf::from(gd) } else { d.join(gd) };
+            let gd = if Path::new(gd).is_absolute() {
+                PathBuf::from(gd)
+            } else {
+                d.join(gd)
+            };
             std::fs::read_to_string(gd.join("HEAD")).ok()
         } else {
             None

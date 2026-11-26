@@ -72,7 +72,8 @@ fn normalize(code: KeyCode, mods: KeyModifiers) -> (KeyCode, KeyModifiers) {
     let mut mods = mods & (KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT);
     match code {
         KeyCode::Char(c) => {
-            if mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) && c.is_ascii_alphabetic() {
+            if mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) && c.is_ascii_alphabetic()
+            {
                 if c.is_ascii_uppercase() {
                     mods |= KeyModifiers::SHIFT;
                 }
@@ -91,11 +92,12 @@ fn normalize(code: KeyCode, mods: KeyModifiers) -> (KeyCode, KeyModifiers) {
 pub fn matches(spec: &KeySpec, ev: &KeyEvent) -> bool {
     let (mut code, mut mods) = (spec.code, spec.mods);
     // shift+h in a spec means 'H'
-    if let KeyCode::Char(c) = code {
-        if mods.contains(KeyModifiers::SHIFT) && !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
-            code = KeyCode::Char(c.to_ascii_uppercase());
-            mods -= KeyModifiers::SHIFT;
-        }
+    if let KeyCode::Char(c) = code
+        && mods.contains(KeyModifiers::SHIFT)
+        && !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+    {
+        code = KeyCode::Char(c.to_ascii_uppercase());
+        mods -= KeyModifiers::SHIFT;
     }
     normalize(code, mods) == normalize(ev.code, ev.modifiers)
 }
@@ -142,7 +144,9 @@ pub fn spec_caps(spec: &str) -> Vec<String> {
 }
 
 pub fn describe(spec: &str) -> String {
-    spec.replace("ctrl+", "C-").replace("alt+", "M-").replace("shift+", "S-")
+    spec.replace("ctrl+", "C-")
+        .replace("alt+", "M-")
+        .replace("shift+", "S-")
 }
 
 fn modifier_param(mods: KeyModifiers) -> u8 {
@@ -303,8 +307,14 @@ pub fn encode_mouse_sgr(ev: &MouseEvent, col: u16, row: u16) -> Option<Vec<u8>> 
         MouseEventKind::ScrollRight => (67, false),
     };
     Some(
-        format!("\x1b[<{};{};{}{}", code + mods, col + 1, row + 1, if release { 'm' } else { 'M' })
-            .into_bytes(),
+        format!(
+            "\x1b[<{};{};{}{}",
+            code + mods,
+            col + 1,
+            row + 1,
+            if release { 'm' } else { 'M' }
+        )
+        .into_bytes(),
     )
 }
 
@@ -314,7 +324,12 @@ mod tests {
     use crossterm::event::KeyEventKind;
 
     fn ev(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
-        KeyEvent { code, modifiers: mods, kind: KeyEventKind::Press, state: crossterm::event::KeyEventState::NONE }
+        KeyEvent {
+            code,
+            modifiers: mods,
+            kind: KeyEventKind::Press,
+            state: crossterm::event::KeyEventState::NONE,
+        }
     }
 
     #[test]
@@ -340,11 +355,29 @@ mod tests {
 
     #[test]
     fn encoding() {
-        assert_eq!(encode_key(&ev(KeyCode::Char('c'), KeyModifiers::CONTROL), false), vec![3]);
-        assert_eq!(encode_key(&ev(KeyCode::Up, KeyModifiers::NONE), false), b"\x1b[A");
-        assert_eq!(encode_key(&ev(KeyCode::Up, KeyModifiers::NONE), true), b"\x1bOA");
-        assert_eq!(encode_key(&ev(KeyCode::Right, KeyModifiers::CONTROL), false), b"\x1b[1;5C");
-        assert_eq!(encode_key(&ev(KeyCode::Enter, KeyModifiers::SHIFT), false), b"\x1b\r");
-        assert_eq!(encode_key(&ev(KeyCode::Char('x'), KeyModifiers::ALT), false), b"\x1bx");
+        assert_eq!(
+            encode_key(&ev(KeyCode::Char('c'), KeyModifiers::CONTROL), false),
+            vec![3]
+        );
+        assert_eq!(
+            encode_key(&ev(KeyCode::Up, KeyModifiers::NONE), false),
+            b"\x1b[A"
+        );
+        assert_eq!(
+            encode_key(&ev(KeyCode::Up, KeyModifiers::NONE), true),
+            b"\x1bOA"
+        );
+        assert_eq!(
+            encode_key(&ev(KeyCode::Right, KeyModifiers::CONTROL), false),
+            b"\x1b[1;5C"
+        );
+        assert_eq!(
+            encode_key(&ev(KeyCode::Enter, KeyModifiers::SHIFT), false),
+            b"\x1b\r"
+        );
+        assert_eq!(
+            encode_key(&ev(KeyCode::Char('x'), KeyModifiers::ALT), false),
+            b"\x1bx"
+        );
     }
 }

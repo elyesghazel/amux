@@ -32,6 +32,7 @@ pub struct Config {
     pub sidebar: SidebarConfig,
     pub rings: RingConfig,
     pub notify: NotifyConfig,
+    pub agents: AgentsConfig,
     pub theme: Theme,
     pub presets: Vec<Preset>,
     pub keys: Keys,
@@ -79,6 +80,40 @@ pub struct NotifyConfig {
     /// Optional shell command run on every ring. Gets AMUX_TITLE, AMUX_MESSAGE,
     /// AMUX_PANE, AMUX_WORKSPACE in its environment.
     pub command: String,
+}
+
+/// Agents driving amux themselves (the `amux mcp` tools and `amux spawn`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentsConfig {
+    /// Give Claude panes the amux tools (spawn, list, read, send, wait, close).
+    pub enabled: bool,
+    /// Preset a spawned agent runs when the caller names none.
+    pub preset: String,
+    /// Most spawned agents alive at once, across all workspaces.
+    pub max_agents: usize,
+    /// Panes per workspace before spawned agents go to an overflow workspace.
+    pub max_per_workspace: usize,
+    /// How deep agents may nest (an agent spawning agents that spawn agents).
+    pub max_depth: usize,
+    /// Let agents read and type into any pane, not only the ones they spawned.
+    pub control_any: bool,
+    /// Ask before an agent's spawn/send/close tool call (Claude's own permission prompt).
+    pub ask_before_spawn: bool,
+}
+
+impl Default for AgentsConfig {
+    fn default() -> Self {
+        AgentsConfig {
+            enabled: true,
+            preset: "claude".into(),
+            max_agents: 12,
+            max_per_workspace: 6,
+            max_depth: 2,
+            control_any: false,
+            ask_before_spawn: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -200,11 +235,27 @@ impl Default for Config {
             sidebar: SidebarConfig::default(),
             rings: RingConfig::default(),
             notify: NotifyConfig::default(),
+            agents: AgentsConfig::default(),
             theme: Theme::default(),
             presets: vec![
-                Preset { name: "shell".into(), command: vec![], claude_hooks: false, env: BTreeMap::new() },
-                Preset { name: "claude".into(), command: vec!["claude".into()], claude_hooks: true, env: BTreeMap::new() },
-                Preset { name: "codex".into(), command: vec!["codex".into()], claude_hooks: false, env: BTreeMap::new() },
+                Preset {
+                    name: "shell".into(),
+                    command: vec![],
+                    claude_hooks: false,
+                    env: BTreeMap::new(),
+                },
+                Preset {
+                    name: "claude".into(),
+                    command: vec!["claude".into()],
+                    claude_hooks: true,
+                    env: BTreeMap::new(),
+                },
+                Preset {
+                    name: "codex".into(),
+                    command: vec!["codex".into()],
+                    claude_hooks: false,
+                    env: BTreeMap::new(),
+                },
             ],
             keys: Keys::default(),
         }
@@ -233,17 +284,30 @@ impl Default for RingConfig {
             on_osc: true,
             on_idle: true,
             idle_secs: 6,
-            agents: ["claude", "codex", "gemini", "aider", "opencode", "amp", "goose", "cursor-agent"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
+            agents: [
+                "claude",
+                "codex",
+                "gemini",
+                "aider",
+                "opencode",
+                "amp",
+                "goose",
+                "cursor-agent",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
         }
     }
 }
 
 impl Default for NotifyConfig {
     fn default() -> Self {
-        NotifyConfig { terminal: "osc9".into(), only_unfocused: true, command: String::new() }
+        NotifyConfig {
+            terminal: "osc9".into(),
+            only_unfocused: true,
+            command: String::new(),
+        }
     }
 }
 
@@ -268,7 +332,9 @@ pub fn config_dir() -> PathBuf {
     if let Ok(d) = std::env::var("AMUX_CONFIG_DIR") {
         return PathBuf::from(d);
     }
-    dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("amux")
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("amux")
 }
 
 pub fn config_path() -> PathBuf {
@@ -282,7 +348,10 @@ impl Config {
             Ok(text) => match toml::from_str::<Config>(&text) {
                 Ok(c) => Ok((c, None)),
                 // A broken config should not lock you out: run on defaults, say why.
-                Err(e) => Ok((Config::default(), Some(format!("config error, using defaults: {}", e.message())))),
+                Err(e) => Ok((
+                    Config::default(),
+                    Some(format!("config error, using defaults: {}", e.message())),
+                )),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((Config::default(), None)),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
@@ -293,7 +362,10 @@ impl Config {
         let path = config_path();
         std::fs::create_dir_all(path.parent().unwrap())?;
         let body = toml::to_string_pretty(self)?;
-        std::fs::write(&path, format!("# amux config - edit here or with prefix + s\n\n{body}"))?;
+        std::fs::write(
+            &path,
+            format!("# amux config - edit here or with prefix + s\n\n{body}"),
+        )?;
         Ok(path)
     }
 
@@ -304,12 +376,11 @@ impl Config {
 
 pub fn parse_color(s: &str) -> Color {
     let s = s.trim();
-    if let Some(hex) = s.strip_prefix('#') {
-        if hex.len() == 6 {
-            if let Ok(v) = u32::from_str_radix(hex, 16) {
-                return Color::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
-            }
-        }
+    if let Some(hex) = s.strip_prefix('#')
+        && hex.len() == 6
+        && let Ok(v) = u32::from_str_radix(hex, 16)
+    {
+        return Color::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
     }
     if let Ok(i) = s.parse::<u8>() {
         return Color::Indexed(i);

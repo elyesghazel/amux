@@ -5,15 +5,17 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::layout::Rect;
 
 use crate::config::{Config, Palette};
 use crate::event::AppEvent;
-use crate::ipc::NotifyMsg;
+use crate::ipc::{ClaudeFiles, NotifyMsg};
 use crate::keys::{self, KeySpec};
 use crate::layout::{self, Dir, Node, PaneId, Split};
-use crate::pane::{Pane, RingKind, SpawnSpec, shorten_path};
+use crate::pane::{AgentState, Pane, RingKind, SpawnSpec, shorten_path};
 use crate::settings;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,7 +69,12 @@ impl Action {
             "toggle_sidebar" => ToggleSidebar,
             "help" => Help,
             "quit" => Quit,
-            n => Workspace(n.strip_prefix("workspace_")?.parse::<usize>().ok()?.checked_sub(1)?),
+            n => Workspace(
+                n.strip_prefix("workspace_")?
+                    .parse::<usize>()
+                    .ok()?
+                    .checked_sub(1)?,
+            ),
         })
     }
 
@@ -144,11 +151,23 @@ pub enum Confirm {
 
 pub enum Overlay {
     None,
-    Help { scroll: u16 },
-    Settings { sel: usize, edit: Option<String>, dirty: bool },
-    Launcher { sel: usize },
-    Rename { buf: String },
-    Inbox { sel: usize },
+    Help {
+        scroll: u16,
+    },
+    Settings {
+        sel: usize,
+        edit: Option<String>,
+        dirty: bool,
+    },
+    Launcher {
+        sel: usize,
+    },
+    Rename {
+        buf: String,
+    },
+    Inbox {
+        sel: usize,
+    },
     Confirm(Confirm),
 }
 
@@ -170,7 +189,7 @@ pub struct App {
     next_pane: PaneId,
     tx: Sender<AppEvent>,
     socket: PathBuf,
-    claude_hooks: Option<PathBuf>,
+    pub claude: Option<ClaudeFiles>,
     pub prefix: KeySpec,
     pub prefix_armed: bool,
     prefix_binds: Vec<(KeySpec, Action)>,
@@ -197,11 +216,21 @@ pub struct App {
 }
 
 pub fn inner(r: Rect) -> Rect {
-    Rect { x: r.x + 1, y: r.y + 1, width: r.width.saturating_sub(2), height: r.height.saturating_sub(2) }
+    Rect {
+        x: r.x + 1,
+        y: r.y + 1,
+        width: r.width.saturating_sub(2),
+        height: r.height.saturating_sub(2),
+    }
 }
 
 impl App {
-    pub fn new(cfg: Config, tx: Sender<AppEvent>, socket: PathBuf, claude_hooks: Option<PathBuf>) -> App {
+    pub fn new(
+        cfg: Config,
+        tx: Sender<AppEvent>,
+        socket: PathBuf,
+        claude: Option<ClaudeFiles>,
+    ) -> App {
         let mut app = App {
             pal: Palette::from(&cfg.theme),
             cfg,
@@ -211,7 +240,7 @@ impl App {
             next_pane: 1,
             tx,
             socket,
-            claude_hooks,
+            claude,
             prefix: keys::parse_spec("ctrl+b").unwrap(),
             prefix_armed: false,
             prefix_binds: vec![],
@@ -238,10 +267,14 @@ impl App {
 
     pub fn rebuild_keys(&mut self) {
         self.prefix = keys::parse_spec(&self.cfg.prefix).unwrap_or_else(|| {
-            self.flash(format!("bad prefix '{}', using ctrl+b", self.cfg.prefix), true);
+            self.flash(
+                format!("bad prefix '{}', using ctrl+b", self.cfg.prefix),
+                true,
+            );
             keys::parse_spec("ctrl+b").unwrap()
         });
-        let build = |table: &std::collections::BTreeMap<String, Vec<String>>, bad: &mut Vec<String>| {
+        let build = |table: &std::collections::BTreeMap<String, Vec<String>>,
+                     bad: &mut Vec<String>| {
             let mut out = vec![];
             for (name, specs) in table {
                 let Some(action) = Action::parse(name) else {
@@ -261,7 +294,10 @@ impl App {
         self.prefix_binds = build(&self.cfg.keys.prefix, &mut bad);
         self.direct_binds = build(&self.cfg.keys.direct, &mut bad);
         if !bad.is_empty() {
-            self.flash(format!("unknown keys/actions in config: {}", bad.join(", ")), true);
+            self.flash(
+                format!("unknown keys/actions in config: {}", bad.join(", ")),
+                true,
+            );
         }
     }
 
@@ -284,46 +320,112 @@ impl App {
         if !self.cfg.inherit_cwd {
             return here();
         }
-        self.focused().and_then(|p| self.panes.get(&p)).and_then(|p| p.cwd.clone()).or_else(here)
+        self.focused()
+            .and_then(|p| self.panes.get(&p))
+            .and_then(|p| p.cwd.clone())
+            .or_else(here)
     }
 
-    fn spawn(&mut self, preset_name: &str, cwd: Option<PathBuf>, rows: u16, cols: u16) -> Option<PaneId> {
-        let Some(preset) = self.cfg.preset(preset_name).cloned() else {
-            self.flash(format!("no preset named '{preset_name}'"), true);
-            return None;
-        };
-        let mut command = preset.command.clone();
-        if preset.claude_hooks {
-            if let (Some(hooks), Some(prog)) = (&self.claude_hooks, command.first()) {
-                if std::path::Path::new(prog).file_name().is_some_and(|n| n == "claude") {
-                    command.push("--settings".into());
-                    command.push(hooks.display().to_string());
-                }
+    fn spawn(
+        &mut self,
+        preset_name: &str,
+        cwd: Option<PathBuf>,
+        rows: u16,
+        cols: u16,
+    ) -> Option<PaneId> {
+        match self.spawn_with(preset_name, cwd, rows, cols, None, None, None) {
+            Ok(id) => Some(id),
+            Err(e) => {
+                self.flash(e, true);
+                None
             }
         }
-        let mut env: Vec<(String, String)> = preset.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    }
+
+    /// Start a pane from a preset. `task` is handed to the agent as its first
+    /// prompt, `command` replaces the preset's command (run through $SHELL).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn spawn_with(
+        &mut self,
+        preset_name: &str,
+        cwd: Option<PathBuf>,
+        rows: u16,
+        cols: u16,
+        task: Option<&str>,
+        command: Option<&str>,
+        parent: Option<PaneId>,
+    ) -> Result<PaneId, String> {
+        let preset = self
+            .cfg
+            .preset(preset_name)
+            .cloned()
+            .ok_or_else(|| format!("no preset named '{preset_name}'"))?;
+        let mut argv = match command {
+            Some(c) => {
+                let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+                vec![shell, "-c".into(), c.to_string()]
+            }
+            None => preset.command.clone(),
+        };
+        if let Some(t) = task.filter(|t| !t.trim().is_empty()) {
+            if argv.is_empty() {
+                return Err(format!(
+                    "preset '{preset_name}' is a plain shell, it can't take a task (use command)"
+                ));
+            }
+            argv.push(t.to_string());
+        }
+        let is_claude = command.is_none()
+            && argv.first().is_some_and(|p| {
+                std::path::Path::new(p)
+                    .file_name()
+                    .is_some_and(|n| n == "claude")
+            });
+        if is_claude
+            && preset.claude_hooks
+            && let Some(files) = &self.claude
+        {
+            argv.push("--settings".into());
+            argv.push(files.settings.display().to_string());
+            if let Some(m) = &files.mcp {
+                argv.push("--mcp-config".into());
+                argv.push(m.display().to_string());
+            }
+        }
+        let mut env: Vec<(String, String)> = preset
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         env.push(("AMUX_SOCKET".into(), self.socket.display().to_string()));
         env.push(("AMUX".into(), "1".into()));
+        if let Some(pp) = parent {
+            env.push(("AMUX_PARENT".into(), pp.to_string()));
+        }
         let id = self.next_pane;
-        match Pane::spawn(
+        let label = if command.is_some() {
+            "command"
+        } else {
+            preset.name.as_str()
+        };
+        let mut p = Pane::spawn(
             id,
-            &preset.name,
-            SpawnSpec { command: &command, cwd: cwd.as_deref(), env },
+            label,
+            SpawnSpec {
+                command: &argv,
+                cwd: cwd.as_deref(),
+                env,
+            },
             rows,
             cols,
             self.cfg.scrollback,
             self.tx.clone(),
-        ) {
-            Ok(p) => {
-                self.next_pane += 1;
-                self.panes.insert(id, p);
-                Some(id)
-            }
-            Err(e) => {
-                self.flash(format!("{preset_name}: {e:#}"), true);
-                None
-            }
-        }
+        )
+        .map_err(|e| format!("{preset_name}: {e:#}"))?;
+        p.parent = parent;
+        self.next_pane += 1;
+        self.panes.insert(id, p);
+        Ok(id)
     }
 
     pub fn new_workspace(&mut self, preset: &str) -> bool {
@@ -332,7 +434,12 @@ impl App {
         let Some(id) = self.spawn(preset, cwd, r.height.max(10), r.width.max(20)) else {
             return false;
         };
-        self.workspaces.push(Workspace { name: None, root: Node::Leaf(id), focus: id, zoom: None });
+        self.workspaces.push(Workspace {
+            name: None,
+            root: Node::Leaf(id),
+            focus: id,
+            zoom: None,
+        });
         self.set_active(self.workspaces.len() - 1);
         true
     }
@@ -340,12 +447,19 @@ impl App {
     fn split(&mut self, preset: &str, split: Split) {
         let Some(focus) = self.focused() else { return };
         let cwd = self.focused_cwd();
-        let rect = self.pane_rects.iter().find(|(p, _)| *p == focus).map(|(_, r)| inner(*r)).unwrap_or(self.main_area);
+        let rect = self
+            .pane_rects
+            .iter()
+            .find(|(p, _)| *p == focus)
+            .map(|(_, r)| inner(*r))
+            .unwrap_or(self.main_area);
         let (rows, cols) = match split {
             Split::Horizontal => (rect.height, rect.width / 2),
             Split::Vertical => (rect.height / 2, rect.width),
         };
-        let Some(id) = self.spawn(preset, cwd, rows, cols) else { return };
+        let Some(id) = self.spawn(preset, cwd, rows, cols) else {
+            return;
+        };
         let ws = &mut self.workspaces[self.active];
         ws.root.split(focus, id, split);
         ws.focus = id;
@@ -356,16 +470,31 @@ impl App {
         if let Some(mut p) = self.panes.remove(&id) {
             p.kill();
         }
-        let Some(wi) = self.workspaces.iter().position(|w| w.root.contains(id)) else { return };
+        let Some(wi) = self.workspaces.iter().position(|w| w.root.contains(id)) else {
+            return;
+        };
         let ws = self.workspaces.remove(wi);
-        let Workspace { name, root, focus, zoom } = ws;
+        let Workspace {
+            name,
+            root,
+            focus,
+            zoom,
+        } = ws;
         match root.remove(id) {
             Some(root) => {
                 let mut ids = vec![];
                 root.panes(&mut ids);
                 let focus = if focus == id { ids[0] } else { focus };
                 let zoom = zoom.filter(|z| *z != id);
-                self.workspaces.insert(wi, Workspace { name, root, focus, zoom });
+                self.workspaces.insert(
+                    wi,
+                    Workspace {
+                        name,
+                        root,
+                        focus,
+                        zoom,
+                    },
+                );
             }
             None => {
                 if self.active > wi || self.active >= self.workspaces.len() {
@@ -388,7 +517,7 @@ impl App {
         }
     }
 
-    fn focus_pane(&mut self, id: PaneId) {
+    pub(crate) fn focus_pane(&mut self, id: PaneId) {
         if let Some(wi) = self.workspaces.iter().position(|w| w.root.contains(id)) {
             self.workspaces[wi].focus = id;
             if self.workspaces[wi].zoom.is_some_and(|z| z != id) {
@@ -413,10 +542,15 @@ impl App {
         if let Some(n) = &ws.name {
             return n.clone();
         }
-        let Some(p) = self.panes.get(&ws.focus) else { return format!("workspace {}", i + 1) };
+        let Some(p) = self.panes.get(&ws.focus) else {
+            return format!("workspace {}", i + 1);
+        };
         match &p.cwd {
             Some(c) if shorten_path(c) == "~" => "~".into(),
-            Some(c) => c.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| shorten_path(c)),
+            Some(c) => c
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| shorten_path(c)),
             None => p.title(),
         }
     }
@@ -430,7 +564,9 @@ impl App {
     pub fn ws_state(&self, i: usize) -> WsState {
         let mut st = WsState::Idle;
         for id in self.ws_panes(i) {
-            let Some(p) = self.panes.get(&id) else { continue };
+            let Some(p) = self.panes.get(&id) else {
+                continue;
+            };
             let s = match (&p.ring, p.exited) {
                 (Some(r), _) if r.kind == RingKind::Attention => WsState::Attention,
                 (Some(_), _) => WsState::Done,
@@ -461,7 +597,9 @@ impl App {
             .max_by_key(|(at, _, _)| *at)
             .map(|(_, m, live)| (m, live))
             .or_else(|| {
-                self.panes.get(&self.workspaces[i].focus).and_then(|p| p.last_message.clone().map(|m| (m, false)))
+                self.panes
+                    .get(&self.workspaces[i].focus)
+                    .and_then(|p| p.last_message.clone().map(|m| (m, false)))
             })
     }
 
@@ -485,24 +623,51 @@ impl App {
     pub fn layout(&mut self, area: Rect) {
         self.area = area;
         let status_h = if area.height > 3 { 1 } else { 0 };
-        self.status_area = Rect { y: area.y + area.height - status_h, height: status_h, ..area };
-        let body = Rect { height: area.height - status_h, ..area };
+        self.status_area = Rect {
+            y: area.y + area.height - status_h,
+            height: status_h,
+            ..area
+        };
+        let body = Rect {
+            height: area.height - status_h,
+            ..area
+        };
         let sw = self.cfg.sidebar.width.min(body.width / 2);
         let show_sidebar = self.cfg.sidebar.visible && body.width >= sw + 20;
         if show_sidebar {
             let left = self.cfg.sidebar.position != "right";
-            let sb = Rect { x: if left { body.x } else { body.x + body.width - sw }, width: sw, ..body };
-            self.main_area = Rect { x: if left { body.x + sw } else { body.x }, width: body.width - sw, ..body };
+            let sb = Rect {
+                x: if left {
+                    body.x
+                } else {
+                    body.x + body.width - sw
+                },
+                width: sw,
+                ..body
+            };
+            self.main_area = Rect {
+                x: if left { body.x + sw } else { body.x },
+                width: body.width - sw,
+                ..body
+            };
             self.sidebar_area = Some(sb);
             // Hit boxes for clicking workspaces (must match ui::draw_sidebar).
             self.sidebar_hits.clear();
-            let per = self.sidebar_block_height();
             let mut y = sb.y + 2;
             for i in 0..self.workspaces.len() {
+                let per = self.ws_block_height(i);
                 if y + 1 > sb.y + sb.height {
                     break;
                 }
-                self.sidebar_hits.push((Rect { x: sb.x, y, width: sb.width, height: per.min(sb.y + sb.height - y) }, i));
+                self.sidebar_hits.push((
+                    Rect {
+                        x: sb.x,
+                        y,
+                        width: sb.width,
+                        height: per.min(sb.y + sb.height - y),
+                    },
+                    i,
+                ));
                 y += per + 1;
             }
         } else {
@@ -549,23 +714,32 @@ impl App {
             AppEvent::Input(e) => self.input(e),
             AppEvent::Output(id, bytes) => self.output(id, &bytes),
             AppEvent::Exited(id) => self.exited(id),
-            AppEvent::Notify(msg) => self.notify(msg),
+            AppEvent::Request(req, reply) => {
+                let v = self.request(req);
+                let _ = reply.send(v);
+            }
         }
     }
 
     fn output(&mut self, id: PaneId, bytes: &[u8]) {
         let rings = self.cfg.rings.clone();
-        let Some(p) = self.panes.get_mut(&id) else { return };
+        let Some(p) = self.panes.get_mut(&id) else {
+            return;
+        };
         let (bell, notes) = p.process(bytes);
-        if !p.hooked && p.idle_armed && rings.agents.iter().any(|a| *a == p.fg) {
+        if !p.hooked && p.idle_armed && rings.agents.contains(&p.fg) {
             p.working = true;
         }
         let mut ring = None;
-        if rings.on_osc {
-            if let Some((title, body)) = notes.into_iter().last() {
-                let msg = if body.is_empty() { title } else { body };
-                ring = Some(if msg.is_empty() { "notification".to_string() } else { msg });
-            }
+        if rings.on_osc
+            && let Some((title, body)) = notes.into_iter().last()
+        {
+            let msg = if body.is_empty() { title } else { body };
+            ring = Some(if msg.is_empty() {
+                "notification".to_string()
+            } else {
+                msg
+            });
         }
         if ring.is_none() && bell && rings.on_bell {
             ring = Some("bell".into());
@@ -580,36 +754,70 @@ impl App {
     }
 
     fn exited(&mut self, id: PaneId) {
-        let Some(p) = self.panes.get_mut(&id) else { return };
+        let Some(p) = self.panes.get_mut(&id) else {
+            return;
+        };
         let code = p.reap();
         if code == 0 && self.cfg.close_on_clean_exit {
             self.close_pane(id);
         } else {
             p.set_ring(RingKind::Attention, format!("exited with {code}"));
+            p.state = AgentState::Exited;
             self.fire(id);
         }
     }
 
-    fn notify(&mut self, msg: NotifyMsg) {
-        let id = msg.pane.filter(|p| self.panes.contains_key(p)).or_else(|| self.focused());
+    pub(crate) fn notify(&mut self, msg: NotifyMsg) {
+        let id = msg
+            .pane
+            .filter(|p| self.panes.contains_key(p))
+            .or_else(|| self.focused());
         let Some(id) = id else { return };
-        let Some(p) = self.panes.get_mut(&id) else { return };
+        let Some(p) = self.panes.get_mut(&id) else {
+            return;
+        };
         if msg.hook {
             p.hooked = true;
+        }
+        if msg.reply.is_some() {
+            p.reply = msg.reply.clone();
         }
         let text = msg.message.clone().unwrap_or_default();
         match msg.kind.as_str() {
             "attention" => {
-                p.set_ring(RingKind::Attention, if text.is_empty() { "needs you".into() } else { text });
+                p.set_ring(
+                    RingKind::Attention,
+                    if text.is_empty() {
+                        "needs you".into()
+                    } else {
+                        text
+                    },
+                );
                 self.fire(id);
             }
             "done" => {
-                p.set_ring(RingKind::Done, if text.is_empty() { "done".into() } else { text });
-                self.fire(id);
+                let text = if text.is_empty() {
+                    "done".to_string()
+                } else {
+                    text
+                };
+                if p.parent.is_some() {
+                    // A spawned agent finishing is its parent's business: no ring,
+                    // just the check mark in the sidebar. The parent rings when
+                    // it is done with the results.
+                    p.last_message = Some(text);
+                    p.state = AgentState::Done;
+                    p.working = false;
+                    p.idle_armed = false;
+                } else {
+                    p.set_ring(RingKind::Done, text);
+                    self.fire(id);
+                }
             }
             "working" => {
                 p.working = true;
                 p.ring = None;
+                p.state = AgentState::Working;
             }
             _ => {
                 p.working = false;
@@ -620,12 +828,22 @@ impl App {
 
     /// A ring went up: tell the outer terminal and/or run the hook command.
     fn fire(&mut self, id: PaneId) {
-        let Some(wi) = self.workspaces.iter().position(|w| w.root.contains(id)) else { return };
+        let Some(wi) = self.workspaces.iter().position(|w| w.root.contains(id)) else {
+            return;
+        };
         let Some(p) = self.panes.get(&id) else { return };
         let looking = self.outer_focused && wi == self.active && self.workspaces[wi].focus == id;
         let title = format!("amux · {}", self.ws_name(wi));
-        let message = p.ring.as_ref().map(|r| r.message.clone()).unwrap_or_default();
-        let clean = |s: &str| s.chars().filter(|c| !c.is_control() && *c != ';').collect::<String>();
+        let message = p
+            .ring
+            .as_ref()
+            .map(|r| r.message.clone())
+            .unwrap_or_default();
+        let clean = |s: &str| {
+            s.chars()
+                .filter(|c| !c.is_control() && *c != ';')
+                .collect::<String>()
+        };
         if !(self.cfg.notify.only_unfocused && looking) {
             let (t, m) = (clean(&title), clean(&message));
             let seq = match self.cfg.notify.terminal.as_str() {
@@ -638,7 +856,9 @@ impl App {
             if !seq.is_empty() {
                 if std::env::var_os("TMUX").is_some() && seq != "\x07" {
                     // tmux passthrough so the notification reaches the real terminal.
-                    self.out.extend_from_slice(format!("\x1bPtmux;{}\x1b\\", seq.replace('\x1b', "\x1b\x1b")).as_bytes());
+                    self.out.extend_from_slice(
+                        format!("\x1bPtmux;{}\x1b\\", seq.replace('\x1b', "\x1b\x1b")).as_bytes(),
+                    );
                 } else {
                     self.out.extend_from_slice(seq.as_bytes());
                 }
@@ -663,7 +883,11 @@ impl App {
     /// Periodic work: process info, idle detection. Returns true if something changed.
     pub fn tick(&mut self) -> bool {
         let mut changed = false;
-        if self.caption.as_ref().is_some_and(|c| !self.prefix_armed && c.2.elapsed() >= Duration::from_millis(2200)) {
+        if self
+            .caption
+            .as_ref()
+            .is_some_and(|c| !self.prefix_armed && c.2.elapsed() >= Duration::from_millis(2200))
+        {
             self.caption = None;
             changed = true;
         }
@@ -694,7 +918,11 @@ impl App {
             }
             self.fire(id);
         }
-        if self.flash.as_ref().is_some_and(|(_, t, _)| t.elapsed() > Duration::from_secs(4)) {
+        if self
+            .flash
+            .as_ref()
+            .is_some_and(|(_, t, _)| t.elapsed() > Duration::from_secs(4))
+        {
             self.flash = None;
             changed = true;
         }
@@ -702,7 +930,14 @@ impl App {
     }
 
     pub fn animating(&self) -> bool {
-        self.caption.is_some() || self.panes.values().any(|p| p.working || (self.cfg.rings.pulse && p.ring.as_ref().is_some_and(|r| r.kind == RingKind::Attention)))
+        self.caption.is_some()
+            || self.panes.values().any(|p| {
+                p.working
+                    || (self.cfg.rings.pulse
+                        && p.ring
+                            .as_ref()
+                            .is_some_and(|r| r.kind == RingKind::Attention))
+            })
     }
 
     fn input(&mut self, ev: Event) {
@@ -711,7 +946,11 @@ impl App {
             Event::Mouse(m) => self.mouse(m),
             Event::Paste(text) => {
                 if !matches!(self.overlay, Overlay::None) {
-                    if let Overlay::Rename { buf } | Overlay::Settings { edit: Some(buf), .. } = &mut self.overlay {
+                    if let Overlay::Rename { buf }
+                    | Overlay::Settings {
+                        edit: Some(buf), ..
+                    } = &mut self.overlay
+                    {
                         buf.push_str(&text.replace(['\n', '\r'], " "));
                     }
                     return;
@@ -748,7 +987,9 @@ impl App {
         Some(match (&self.overlay, k.code) {
             (Overlay::Launcher { .. }, Enter) => "start in a new workspace",
             (Overlay::Launcher { .. }, Char('|') | Char('v') | Right) => "start as a split right",
-            (Overlay::Launcher { .. }, Char('-') | Char('s') | Char('d')) => "start as a split down",
+            (Overlay::Launcher { .. }, Char('-') | Char('s') | Char('d')) => {
+                "start as a split down"
+            }
             (Overlay::Inbox { .. }, Enter) => "jump to it",
             (Overlay::Inbox { .. }, Char('x')) => "dismiss",
             (Overlay::Inbox { .. }, Char('c')) => "clear all",
@@ -780,7 +1021,12 @@ impl App {
                 self.caption = None;
                 return;
             }
-            if let Some(a) = self.prefix_binds.iter().find(|(s, _)| keys::matches(s, &k)).map(|(_, a)| *a) {
+            if let Some(a) = self
+                .prefix_binds
+                .iter()
+                .find(|(s, _)| keys::matches(s, &k))
+                .map(|(_, a)| *a)
+            {
                 self.show_key(vec![pre, keys::caps(&k)], a.label());
                 self.run(a);
             }
@@ -794,7 +1040,12 @@ impl App {
             self.show_key(vec![keys::spec_caps(&self.cfg.prefix)], "");
             return;
         }
-        if let Some(a) = self.direct_binds.iter().find(|(s, _)| keys::matches(s, &k)).map(|(_, a)| *a) {
+        if let Some(a) = self
+            .direct_binds
+            .iter()
+            .find(|(s, _)| keys::matches(s, &k))
+            .map(|(_, a)| *a)
+        {
             self.show_key(vec![keys::caps(&k)], a.label());
             self.run(a);
             return;
@@ -803,7 +1054,9 @@ impl App {
     }
 
     fn send_key(&mut self, k: &KeyEvent) {
-        let Some(p) = self.focused().and_then(|id| self.panes.get_mut(&id)) else { return };
+        let Some(p) = self.focused().and_then(|id| self.panes.get_mut(&id)) else {
+            return;
+        };
         let bytes = keys::encode_key(k, p.app_cursor());
         if bytes.is_empty() {
             return;
@@ -818,22 +1071,36 @@ impl App {
 
     /// Keys while in scroll mode. Returns false to pass the key through.
     fn scroll_key(&mut self, k: &KeyEvent) -> bool {
-        let Some(p) = self.focused().and_then(|id| self.panes.get_mut(&id)) else { return false };
+        let Some(p) = self.focused().and_then(|id| self.panes.get_mut(&id)) else {
+            return false;
+        };
         let page = p.size.0 as usize;
         match k.code {
             KeyCode::Up | KeyCode::Char('k') => p.scroll += 1,
             KeyCode::Down | KeyCode::Char('j') => p.scroll = p.scroll.saturating_sub(1),
             KeyCode::PageUp | KeyCode::Char('b') => p.scroll += page,
-            KeyCode::PageDown | KeyCode::Char('f') | KeyCode::Char(' ') => p.scroll = p.scroll.saturating_sub(page),
-            KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => p.scroll += page / 2,
-            KeyCode::Char('d') if k.modifiers.contains(KeyModifiers::CONTROL) => p.scroll = p.scroll.saturating_sub(page / 2),
+            KeyCode::PageDown | KeyCode::Char('f') | KeyCode::Char(' ') => {
+                p.scroll = p.scroll.saturating_sub(page)
+            }
+            KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+                p.scroll += page / 2
+            }
+            KeyCode::Char('d') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+                p.scroll = p.scroll.saturating_sub(page / 2)
+            }
             KeyCode::Char('g') | KeyCode::Home => p.scroll = usize::MAX / 2,
             KeyCode::Char('G') | KeyCode::End => p.scroll = 0,
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => {
                 p.scroll = 0;
                 self.scroll_mode = false;
             }
-            _ => return keys::matches(&self.prefix, k).then_some(false).unwrap_or(true),
+            _ => {
+                return if keys::matches(&self.prefix, k) {
+                    false
+                } else {
+                    true
+                };
+            }
         }
         true
     }
@@ -866,7 +1133,9 @@ impl App {
             Action::Focus(d) => {
                 if let Some(cur) = self.focused() {
                     let mut rects = vec![];
-                    self.workspaces[self.active].root.rects(self.main_area, &mut rects);
+                    self.workspaces[self.active]
+                        .root
+                        .rects(self.main_area, &mut rects);
                     if let Some(n) = layout::neighbor(&rects, cur, d) {
                         self.focus_pane(n);
                     }
@@ -879,7 +1148,11 @@ impl App {
             }
             Action::Zoom => {
                 if let Some(ws) = self.workspaces.get_mut(self.active) {
-                    ws.zoom = if ws.zoom.is_some() { None } else { Some(ws.focus) };
+                    ws.zoom = if ws.zoom.is_some() {
+                        None
+                    } else {
+                        Some(ws.focus)
+                    };
                 }
             }
             Action::NextWorkspace => {
@@ -907,7 +1180,13 @@ impl App {
                 let buf = self.ws().and_then(|w| w.name.clone()).unwrap_or_default();
                 self.overlay = Overlay::Rename { buf };
             }
-            Action::Settings => self.overlay = Overlay::Settings { sel: 0, edit: None, dirty: false },
+            Action::Settings => {
+                self.overlay = Overlay::Settings {
+                    sel: 0,
+                    edit: None,
+                    dirty: false,
+                }
+            }
             Action::ScrollMode => self.scroll_mode = !self.scroll_mode,
             Action::ToggleSidebar => self.cfg.sidebar.visible = !self.cfg.sidebar.visible,
             Action::Help => self.overlay = Overlay::Help { scroll: 0 },
@@ -927,13 +1206,22 @@ impl App {
             Overlay::None => Overlay::None,
             Overlay::Help { scroll } => match k.code {
                 KeyCode::Down | KeyCode::Char('j') => Overlay::Help { scroll: scroll + 1 },
-                KeyCode::Up | KeyCode::Char('k') => Overlay::Help { scroll: scroll.saturating_sub(1) },
-                KeyCode::PageDown => Overlay::Help { scroll: scroll + 10 },
-                KeyCode::PageUp => Overlay::Help { scroll: scroll.saturating_sub(10) },
+                KeyCode::Up | KeyCode::Char('k') => Overlay::Help {
+                    scroll: scroll.saturating_sub(1),
+                },
+                KeyCode::PageDown => Overlay::Help {
+                    scroll: scroll + 10,
+                },
+                KeyCode::PageUp => Overlay::Help {
+                    scroll: scroll.saturating_sub(10),
+                },
                 _ => Overlay::None,
             },
             Overlay::Confirm(c) => {
-                if matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter) {
+                if matches!(
+                    k.code,
+                    KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter
+                ) {
                     match c {
                         Confirm::ClosePane(id) => self.close_pane(id),
                         Confirm::Quit => self.quit = true,
@@ -964,8 +1252,12 @@ impl App {
                 let n = self.cfg.presets.len().max(1);
                 let target = match k.code {
                     KeyCode::Enter => Some(LaunchTarget::NewWorkspace),
-                    KeyCode::Char('|') | KeyCode::Char('v') | KeyCode::Right => Some(LaunchTarget::SplitRight),
-                    KeyCode::Char('-') | KeyCode::Char('s') | KeyCode::Char('d') => Some(LaunchTarget::SplitDown),
+                    KeyCode::Char('|') | KeyCode::Char('v') | KeyCode::Right => {
+                        Some(LaunchTarget::SplitRight)
+                    }
+                    KeyCode::Char('-') | KeyCode::Char('s') | KeyCode::Char('d') => {
+                        Some(LaunchTarget::SplitDown)
+                    }
                     _ => None,
                 };
                 if let Some(t) = target {
@@ -973,14 +1265,25 @@ impl App {
                         if self.workspaces.is_empty() || t == LaunchTarget::NewWorkspace {
                             self.new_workspace(&name);
                         } else {
-                            self.split(&name, if t == LaunchTarget::SplitRight { Split::Horizontal } else { Split::Vertical });
+                            self.split(
+                                &name,
+                                if t == LaunchTarget::SplitRight {
+                                    Split::Horizontal
+                                } else {
+                                    Split::Vertical
+                                },
+                            );
                         }
                     }
                     Overlay::None
                 } else {
                     match k.code {
-                        KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => Overlay::Launcher { sel: (sel + 1) % n },
-                        KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => Overlay::Launcher { sel: (sel + n - 1) % n },
+                        KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
+                            Overlay::Launcher { sel: (sel + 1) % n }
+                        }
+                        KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => Overlay::Launcher {
+                            sel: (sel + n - 1) % n,
+                        },
                         KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
                             let i = c as usize - '1' as usize;
                             Overlay::Launcher { sel: i.min(n - 1) }
@@ -993,8 +1296,12 @@ impl App {
                 let rings = self.rings();
                 let n = rings.len();
                 match k.code {
-                    KeyCode::Down | KeyCode::Char('j') if n > 0 => Overlay::Inbox { sel: (sel + 1) % n },
-                    KeyCode::Up | KeyCode::Char('k') if n > 0 => Overlay::Inbox { sel: (sel + n - 1) % n },
+                    KeyCode::Down | KeyCode::Char('j') if n > 0 => {
+                        Overlay::Inbox { sel: (sel + 1) % n }
+                    }
+                    KeyCode::Up | KeyCode::Char('k') if n > 0 => Overlay::Inbox {
+                        sel: (sel + n - 1) % n,
+                    },
                     KeyCode::Enter => {
                         if let Some((_, p)) = rings.get(sel) {
                             self.focus_pane(*p);
@@ -1008,14 +1315,18 @@ impl App {
                         Overlay::None
                     }
                     KeyCode::Char('x') | KeyCode::Delete => {
-                        if let Some((_, p)) = rings.get(sel) {
-                            if let Some(p) = self.panes.get_mut(p) {
-                                p.ring = None;
-                            }
+                        if let Some((_, p)) = rings.get(sel)
+                            && let Some(p) = self.panes.get_mut(p)
+                        {
+                            p.ring = None;
                         }
-                        Overlay::Inbox { sel: sel.min(n.saturating_sub(2)) }
+                        Overlay::Inbox {
+                            sel: sel.min(n.saturating_sub(2)),
+                        }
                     }
-                    KeyCode::Down | KeyCode::Up | KeyCode::Char('j') | KeyCode::Char('k') => Overlay::Inbox { sel },
+                    KeyCode::Down | KeyCode::Up | KeyCode::Char('j') | KeyCode::Char('k') => {
+                        Overlay::Inbox { sel }
+                    }
                     _ => Overlay::None,
                 }
             }
@@ -1023,7 +1334,13 @@ impl App {
         };
     }
 
-    fn settings_key(&mut self, k: KeyEvent, sel: usize, edit: Option<String>, dirty: bool) -> Overlay {
+    fn settings_key(
+        &mut self,
+        k: KeyEvent,
+        sel: usize,
+        edit: Option<String>,
+        dirty: bool,
+    ) -> Overlay {
         let items = settings::flat();
         let n = items.len();
         let item = items[sel.min(n - 1)].1;
@@ -1034,51 +1351,117 @@ impl App {
                         Ok(()) => self.applied(),
                         Err(e) => self.flash(e, true),
                     }
-                    Overlay::Settings { sel, edit: None, dirty: true }
+                    Overlay::Settings {
+                        sel,
+                        edit: None,
+                        dirty: true,
+                    }
                 }
-                KeyCode::Esc => Overlay::Settings { sel, edit: None, dirty },
+                KeyCode::Esc => Overlay::Settings {
+                    sel,
+                    edit: None,
+                    dirty,
+                },
                 KeyCode::Backspace => {
                     buf.pop();
-                    Overlay::Settings { sel, edit: Some(buf), dirty }
+                    Overlay::Settings {
+                        sel,
+                        edit: Some(buf),
+                        dirty,
+                    }
                 }
                 KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
                     buf.push(c);
-                    Overlay::Settings { sel, edit: Some(buf), dirty }
+                    Overlay::Settings {
+                        sel,
+                        edit: Some(buf),
+                        dirty,
+                    }
                 }
-                _ => Overlay::Settings { sel, edit: Some(buf), dirty },
+                _ => Overlay::Settings {
+                    sel,
+                    edit: Some(buf),
+                    dirty,
+                },
             };
         }
         match k.code {
-            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => Overlay::Settings { sel: (sel + 1) % n, edit: None, dirty },
-            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => Overlay::Settings { sel: (sel + n - 1) % n, edit: None, dirty },
-            KeyCode::Left | KeyCode::Right | KeyCode::Char('h') | KeyCode::Char('l') | KeyCode::Char(' ') | KeyCode::Enter => {
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => Overlay::Settings {
+                sel: (sel + 1) % n,
+                edit: None,
+                dirty,
+            },
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => Overlay::Settings {
+                sel: (sel + n - 1) % n,
+                edit: None,
+                dirty,
+            },
+            KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Char('h')
+            | KeyCode::Char('l')
+            | KeyCode::Char(' ')
+            | KeyCode::Enter => {
                 if matches!(item.kind, settings::Kind::Text) {
                     if matches!(k.code, KeyCode::Enter | KeyCode::Char(' ')) {
-                        return Overlay::Settings { sel, edit: Some(settings::get(&self.cfg, item.key)), dirty };
+                        return Overlay::Settings {
+                            sel,
+                            edit: Some(settings::get(&self.cfg, item.key)),
+                            dirty,
+                        };
                     }
-                    return Overlay::Settings { sel, edit: None, dirty };
+                    return Overlay::Settings {
+                        sel,
+                        edit: None,
+                        dirty,
+                    };
                 }
-                let dir = if matches!(k.code, KeyCode::Left | KeyCode::Char('h')) { -1 } else { 1 };
+                let dir = if matches!(k.code, KeyCode::Left | KeyCode::Char('h')) {
+                    -1
+                } else {
+                    1
+                };
                 match settings::step(&mut self.cfg, item, dir) {
                     Ok(()) => self.applied(),
                     Err(e) => self.flash(e, true),
                 }
-                Overlay::Settings { sel, edit: None, dirty: true }
+                Overlay::Settings {
+                    sel,
+                    edit: None,
+                    dirty: true,
+                }
             }
             KeyCode::Char('s') | KeyCode::Char('w') => {
                 match self.cfg.save() {
                     Ok(p) => self.flash(format!("saved {}", shorten_path(&p)), false),
                     Err(e) => self.flash(format!("save failed: {e:#}"), true),
                 }
-                Overlay::Settings { sel, edit: None, dirty: false }
+                Overlay::Settings {
+                    sel,
+                    edit: None,
+                    dirty: false,
+                }
             }
             KeyCode::Char('e') => {
-                self.flash(format!("config file: {}", shorten_path(&crate::config::config_path())), false);
-                Overlay::Settings { sel, edit: None, dirty }
+                self.flash(
+                    format!(
+                        "config file: {}",
+                        shorten_path(&crate::config::config_path())
+                    ),
+                    false,
+                );
+                Overlay::Settings {
+                    sel,
+                    edit: None,
+                    dirty,
+                }
             }
             _ => {
                 if dirty {
-                    self.flash("settings changed for this session, prefix s then s saves them", false);
+                    self.flash(
+                        "settings changed for this session, prefix s then s saves them",
+                        false,
+                    );
                 }
                 Overlay::None
             }
@@ -1107,30 +1490,38 @@ impl App {
         let (x, y) = (m.column, m.row);
         let contains = |r: &Rect| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
 
-        if let MouseEventKind::Down(MouseButton::Left) = m.kind {
-            if let Some(i) = self.sidebar_hits.iter().find(|(r, _)| contains(r)).map(|(_, i)| *i) {
-                self.set_active(i);
-                return;
-            }
+        if let MouseEventKind::Down(MouseButton::Left) = m.kind
+            && let Some(i) = self
+                .sidebar_hits
+                .iter()
+                .find(|(r, _)| contains(r))
+                .map(|(_, i)| *i)
+        {
+            self.set_active(i);
+            return;
         }
         let hit = self.pane_rects.iter().find(|(_, r)| contains(r)).copied();
         let Some((id, rect)) = hit else { return };
         let ir = inner(rect);
         let in_inner = contains(&ir);
 
-        if let MouseEventKind::Down(_) = m.kind {
-            if self.focused() != Some(id) {
-                self.focus_pane(id);
-            }
+        if let MouseEventKind::Down(_) = m.kind
+            && self.focused() != Some(id)
+        {
+            self.focus_pane(id);
         }
-        let Some(p) = self.panes.get_mut(&id) else { return };
+        let Some(p) = self.panes.get_mut(&id) else {
+            return;
+        };
         let screen = p.parser.screen();
         let mode = screen.mouse_protocol_mode();
         let wants = |need: vt100::MouseProtocolMode| mode as u8 >= need as u8;
         let forward = in_inner
             && p.scroll == 0
             && match m.kind {
-                MouseEventKind::Down(_) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => mode != vt100::MouseProtocolMode::None,
+                MouseEventKind::Down(_) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                    mode != vt100::MouseProtocolMode::None
+                }
                 MouseEventKind::Up(_) => wants(vt100::MouseProtocolMode::PressRelease),
                 MouseEventKind::Drag(_) => wants(vt100::MouseProtocolMode::ButtonMotion),
                 MouseEventKind::Moved => wants(vt100::MouseProtocolMode::AnyMotion),

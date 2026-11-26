@@ -23,7 +23,12 @@ pub enum Dir {
 #[derive(Debug, Clone)]
 pub enum Node {
     Leaf(PaneId),
-    Split { split: Split, ratio: f32, a: Box<Node>, b: Box<Node> },
+    Split {
+        split: Split,
+        ratio: f32,
+        a: Box<Node>,
+        b: Box<Node>,
+    },
 }
 
 impl Node {
@@ -78,7 +83,12 @@ impl Node {
             Node::Leaf(p) if p == target => None,
             Node::Leaf(_) => Some(self),
             Node::Split { split, ratio, a, b } => match (a.remove(target), b.remove(target)) {
-                (Some(a), Some(b)) => Some(Node::Split { split, ratio, a: Box::new(a), b: Box::new(b) }),
+                (Some(a), Some(b)) => Some(Node::Split {
+                    split,
+                    ratio,
+                    a: Box::new(a),
+                    b: Box::new(b),
+                }),
                 (Some(n), None) | (None, Some(n)) => Some(n),
                 (None, None) => None,
             },
@@ -122,7 +132,11 @@ pub fn split_rect(area: Rect, split: Split, ratio: f32) -> (Rect, Rect) {
             let wa = wa.clamp(1.min(area.width), area.width.saturating_sub(1).max(1));
             (
                 Rect { width: wa, ..area },
-                Rect { x: area.x + wa, width: area.width - wa, ..area },
+                Rect {
+                    x: area.x + wa,
+                    width: area.width - wa,
+                    ..area
+                },
             )
         }
         Split::Vertical => {
@@ -130,7 +144,11 @@ pub fn split_rect(area: Rect, split: Split, ratio: f32) -> (Rect, Rect) {
             let ha = ha.clamp(1.min(area.height), area.height.saturating_sub(1).max(1));
             (
                 Rect { height: ha, ..area },
-                Rect { y: area.y + ha, height: area.height - ha, ..area },
+                Rect {
+                    y: area.y + ha,
+                    height: area.height - ha,
+                    ..area
+                },
             )
         }
     }
@@ -139,13 +157,18 @@ pub fn split_rect(area: Rect, split: Split, ratio: f32) -> (Rect, Rect) {
 /// The pane you land on when moving `dir` from `from`.
 pub fn neighbor(rects: &[(PaneId, Rect)], from: PaneId, dir: Dir) -> Option<PaneId> {
     let (_, cur) = rects.iter().find(|(p, _)| *p == from)?;
-    let (cx, cy) = (cur.x as i32 + cur.width as i32 / 2, cur.y as i32 + cur.height as i32 / 2);
+    let (cx, cy) = (
+        cur.x as i32 + cur.width as i32 / 2,
+        cur.y as i32 + cur.height as i32 / 2,
+    );
     rects
         .iter()
         .filter(|(p, _)| *p != from)
         .filter_map(|(p, r)| {
-            let overlap_v = (r.y as i32) < (cur.y + cur.height) as i32 && (r.y + r.height) as i32 > cur.y as i32;
-            let overlap_h = (r.x as i32) < (cur.x + cur.width) as i32 && (r.x + r.width) as i32 > cur.x as i32;
+            let overlap_v = (r.y as i32) < (cur.y + cur.height) as i32
+                && (r.y + r.height) as i32 > cur.y as i32;
+            let overlap_h =
+                (r.x as i32) < (cur.x + cur.width) as i32 && (r.x + r.width) as i32 > cur.x as i32;
             let ok = match dir {
                 Dir::Left => r.x + r.width <= cur.x && overlap_v,
                 Dir::Right => r.x >= cur.x + cur.width && overlap_v,
@@ -155,7 +178,10 @@ pub fn neighbor(rects: &[(PaneId, Rect)], from: PaneId, dir: Dir) -> Option<Pane
             if !ok {
                 return None;
             }
-            let (rx, ry) = (r.x as i32 + r.width as i32 / 2, r.y as i32 + r.height as i32 / 2);
+            let (rx, ry) = (
+                r.x as i32 + r.width as i32 / 2,
+                r.y as i32 + r.height as i32 / 2,
+            );
             Some((*p, (rx - cx).abs() + (ry - cy).abs()))
         })
         .min_by_key(|(_, d)| *d)
