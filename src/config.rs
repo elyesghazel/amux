@@ -1,0 +1,345 @@
+//! Config file (~/.config/amux/config.toml). Every field has a default, so an
+//! empty or partial file is fine. The settings overlay writes it back.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use ratatui::style::Color;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Prefix key, tmux style. Press it, then a key from [keys.prefix].
+    pub prefix: String,
+    /// Preset started for new workspaces and splits.
+    pub default_preset: String,
+    /// New splits start in the cwd of the focused pane.
+    pub inherit_cwd: bool,
+    /// Lines of scrollback kept per pane.
+    pub scrollback: usize,
+    /// Mouse: click to focus, wheel to scroll, forwarded to apps that ask for it.
+    pub mouse: bool,
+    /// Ask the outer terminal for the kitty keyboard protocol (shift+enter etc.).
+    pub keyboard_enhancement: bool,
+    /// Close a pane when its process exits with status 0.
+    pub close_on_clean_exit: bool,
+    /// Ask before closing a pane or quitting.
+    pub confirm_close: bool,
+    pub sidebar: SidebarConfig,
+    pub rings: RingConfig,
+    pub notify: NotifyConfig,
+    pub theme: Theme,
+    pub presets: Vec<Preset>,
+    pub keys: Keys,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SidebarConfig {
+    pub visible: bool,
+    pub width: u16,
+    /// "left" or "right"
+    pub position: String,
+    pub show_cwd: bool,
+    pub show_branch: bool,
+    pub show_message: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RingConfig {
+    /// Animate the attention ring.
+    pub pulse: bool,
+    /// Clear a ring as soon as you focus the pane (otherwise on first keypress).
+    pub clear_on_focus: bool,
+    /// Ring on terminal bell (BEL).
+    pub on_bell: bool,
+    /// Ring on OSC 9 / 99 / 777 desktop notifications from the app.
+    pub on_osc: bool,
+    /// Ring when an agent pane goes quiet (for agents without hooks).
+    pub on_idle: bool,
+    /// Seconds of silence after output before an agent counts as idle.
+    pub idle_secs: u64,
+    /// Process names treated as agents for idle detection.
+    pub agents: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotifyConfig {
+    /// Forward rings to the outer terminal so it can raise a desktop
+    /// notification, also across ssh: "osc9", "osc777", "osc99", "bell", "none".
+    pub terminal: String,
+    /// Only forward while the pane is not focused.
+    pub only_unfocused: bool,
+    /// Optional shell command run on every ring. Gets AMUX_TITLE, AMUX_MESSAGE,
+    /// AMUX_PANE, AMUX_WORKSPACE in its environment.
+    pub command: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Theme {
+    pub accent: String,
+    pub attention: String,
+    pub working: String,
+    pub done: String,
+    pub error: String,
+    pub muted: String,
+    pub border: String,
+    pub sidebar_bg: String,
+    pub status_bg: String,
+    /// "rounded", "plain", "thick", "double"
+    pub border_style: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Preset {
+    pub name: String,
+    /// Empty = $SHELL.
+    #[serde(default)]
+    pub command: Vec<String>,
+    /// Launch claude with amux hooks (`--settings`), so rings come from
+    /// Claude Code itself instead of heuristics.
+    #[serde(default)]
+    pub claude_hooks: bool,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Keys {
+    /// action = [keys] after the prefix
+    pub prefix: BTreeMap<String, Vec<String>>,
+    /// action = [keys] without prefix
+    pub direct: BTreeMap<String, Vec<String>>,
+}
+
+fn map(pairs: &[(&str, &[&str])]) -> BTreeMap<String, Vec<String>> {
+    pairs
+        .iter()
+        .map(|(a, ks)| (a.to_string(), ks.iter().map(|k| k.to_string()).collect()))
+        .collect()
+}
+
+impl Default for Keys {
+    fn default() -> Self {
+        Keys {
+            prefix: map(&[
+                ("new_workspace", &["c"]),
+                ("launcher", &["a"]),
+                ("split_right", &["|", "%"]),
+                ("split_down", &["-", "\""]),
+                ("close_pane", &["x"]),
+                ("focus_left", &["left", "h"]),
+                ("focus_right", &["right", "l"]),
+                ("focus_up", &["up", "k"]),
+                ("focus_down", &["down", "j"]),
+                ("resize_left", &["H", "shift+left"]),
+                ("resize_right", &["L", "shift+right"]),
+                ("resize_up", &["K", "shift+up"]),
+                ("resize_down", &["J", "shift+down"]),
+                ("zoom", &["z"]),
+                ("next_workspace", &["n"]),
+                ("prev_workspace", &["p"]),
+                ("next_attention", &["u"]),
+                ("inbox", &["i"]),
+                ("rename_workspace", &["r", ","]),
+                ("settings", &["s"]),
+                ("scroll_mode", &["["]),
+                ("toggle_sidebar", &["b"]),
+                ("help", &["?"]),
+                ("quit", &["q"]),
+                ("workspace_1", &["1"]),
+                ("workspace_2", &["2"]),
+                ("workspace_3", &["3"]),
+                ("workspace_4", &["4"]),
+                ("workspace_5", &["5"]),
+                ("workspace_6", &["6"]),
+                ("workspace_7", &["7"]),
+                ("workspace_8", &["8"]),
+                ("workspace_9", &["9"]),
+            ]),
+            direct: map(&[
+                ("focus_left", &["alt+left"]),
+                ("focus_right", &["alt+right"]),
+                ("focus_up", &["alt+up"]),
+                ("focus_down", &["alt+down"]),
+                ("next_attention", &["alt+u"]),
+                ("workspace_1", &["alt+1"]),
+                ("workspace_2", &["alt+2"]),
+                ("workspace_3", &["alt+3"]),
+                ("workspace_4", &["alt+4"]),
+                ("workspace_5", &["alt+5"]),
+                ("workspace_6", &["alt+6"]),
+                ("workspace_7", &["alt+7"]),
+                ("workspace_8", &["alt+8"]),
+                ("workspace_9", &["alt+9"]),
+            ]),
+        }
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            prefix: "ctrl+b".into(),
+            default_preset: "shell".into(),
+            inherit_cwd: true,
+            scrollback: 10_000,
+            mouse: true,
+            keyboard_enhancement: true,
+            close_on_clean_exit: true,
+            confirm_close: true,
+            sidebar: SidebarConfig::default(),
+            rings: RingConfig::default(),
+            notify: NotifyConfig::default(),
+            theme: Theme::default(),
+            presets: vec![
+                Preset { name: "shell".into(), command: vec![], claude_hooks: false, env: BTreeMap::new() },
+                Preset { name: "claude".into(), command: vec!["claude".into()], claude_hooks: true, env: BTreeMap::new() },
+                Preset { name: "codex".into(), command: vec!["codex".into()], claude_hooks: false, env: BTreeMap::new() },
+            ],
+            keys: Keys::default(),
+        }
+    }
+}
+
+impl Default for SidebarConfig {
+    fn default() -> Self {
+        SidebarConfig {
+            visible: true,
+            width: 28,
+            position: "left".into(),
+            show_cwd: true,
+            show_branch: true,
+            show_message: true,
+        }
+    }
+}
+
+impl Default for RingConfig {
+    fn default() -> Self {
+        RingConfig {
+            pulse: true,
+            clear_on_focus: true,
+            on_bell: true,
+            on_osc: true,
+            on_idle: true,
+            idle_secs: 6,
+            agents: ["claude", "codex", "gemini", "aider", "opencode", "amp", "goose", "cursor-agent"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+        }
+    }
+}
+
+impl Default for NotifyConfig {
+    fn default() -> Self {
+        NotifyConfig { terminal: "osc9".into(), only_unfocused: true, command: String::new() }
+    }
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Theme {
+            accent: "#7aa2f7".into(),
+            attention: "#3b8eff".into(),
+            working: "#e0af68".into(),
+            done: "#9ece6a".into(),
+            error: "#f7768e".into(),
+            muted: "#565f89".into(),
+            border: "#3b4261".into(),
+            sidebar_bg: "reset".into(),
+            status_bg: "reset".into(),
+            border_style: "rounded".into(),
+        }
+    }
+}
+
+pub fn config_dir() -> PathBuf {
+    if let Ok(d) = std::env::var("AMUX_CONFIG_DIR") {
+        return PathBuf::from(d);
+    }
+    dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("amux")
+}
+
+pub fn config_path() -> PathBuf {
+    config_dir().join("config.toml")
+}
+
+impl Config {
+    pub fn load() -> Result<(Config, Option<String>)> {
+        let path = config_path();
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match toml::from_str::<Config>(&text) {
+                Ok(c) => Ok((c, None)),
+                // A broken config should not lock you out: run on defaults, say why.
+                Err(e) => Ok((Config::default(), Some(format!("config error, using defaults: {}", e.message())))),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((Config::default(), None)),
+            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+
+    pub fn save(&self) -> Result<PathBuf> {
+        let path = config_path();
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        let body = toml::to_string_pretty(self)?;
+        std::fs::write(&path, format!("# amux config - edit here or with prefix + s\n\n{body}"))?;
+        Ok(path)
+    }
+
+    pub fn preset(&self, name: &str) -> Option<&Preset> {
+        self.presets.iter().find(|p| p.name == name)
+    }
+}
+
+pub fn parse_color(s: &str) -> Color {
+    let s = s.trim();
+    if let Some(hex) = s.strip_prefix('#') {
+        if hex.len() == 6 {
+            if let Ok(v) = u32::from_str_radix(hex, 16) {
+                return Color::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+            }
+        }
+    }
+    if let Ok(i) = s.parse::<u8>() {
+        return Color::Indexed(i);
+    }
+    s.parse::<Color>().unwrap_or(Color::Reset)
+}
+
+/// Resolved theme colors, so rendering doesn't parse strings every frame.
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub accent: Color,
+    pub attention: Color,
+    pub working: Color,
+    pub done: Color,
+    pub error: Color,
+    pub muted: Color,
+    pub border: Color,
+    pub sidebar_bg: Color,
+    pub status_bg: Color,
+}
+
+impl Palette {
+    pub fn from(t: &Theme) -> Palette {
+        Palette {
+            accent: parse_color(&t.accent),
+            attention: parse_color(&t.attention),
+            working: parse_color(&t.working),
+            done: parse_color(&t.done),
+            error: parse_color(&t.error),
+            muted: parse_color(&t.muted),
+            border: parse_color(&t.border),
+            sidebar_bg: parse_color(&t.sidebar_bg),
+            status_bg: parse_color(&t.status_bg),
+        }
+    }
+}
