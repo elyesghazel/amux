@@ -437,16 +437,17 @@ impl App {
 
     /// Every ringing pane, newest first.
     pub fn rings(&self) -> Vec<(usize, PaneId)> {
-        let mut v: Vec<(Instant, usize, PaneId)> = vec![];
+        // Agents that need you come before finished ones, newest first in each group.
+        let mut v: Vec<(bool, Instant, usize, PaneId)> = vec![];
         for (wi, _) in self.workspaces.iter().enumerate() {
             for id in self.ws_panes(wi) {
                 if let Some(r) = self.panes.get(&id).and_then(|p| p.ring.as_ref()) {
-                    v.push((r.at, wi, id));
+                    v.push((r.kind == RingKind::Attention, r.at, wi, id));
                 }
             }
         }
-        v.sort_by(|a, b| b.0.cmp(&a.0));
-        v.into_iter().map(|(_, w, p)| (w, p)).collect()
+        v.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+        v.into_iter().map(|(_, _, w, p)| (w, p)).collect()
     }
 
     // ----- layout ----------------------------------------------------------
