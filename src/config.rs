@@ -25,6 +25,8 @@ pub struct Config {
     pub keyboard_enhancement: bool,
     /// Close a pane when its process exits with status 0.
     pub close_on_clean_exit: bool,
+    /// Show each hotkey you press as a caption, for screencasts and demos.
+    pub show_keys: bool,
     /// Ask before closing a pane or quitting.
     pub confirm_close: bool,
     pub sidebar: SidebarConfig,
@@ -193,6 +195,7 @@ impl Default for Config {
             mouse: true,
             keyboard_enhancement: true,
             close_on_clean_exit: true,
+            show_keys: false,
             confirm_close: true,
             sidebar: SidebarConfig::default(),
             rings: RingConfig::default(),

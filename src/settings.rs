@@ -29,6 +29,7 @@ pub const SECTIONS: &[(&str, &[Item])] = &[
             Item { key: "mouse", label: "Mouse", kind: Kind::Bool, help: "Click to focus, wheel to scroll. Hold shift to select text in most terminals" },
             Item { key: "keyboard_enhancement", label: "Kitty keyboard protocol", kind: Kind::Bool, help: "Lets shift+enter reach agents. Applies on next start" },
             Item { key: "close_on_clean_exit", label: "Close pane on exit 0", kind: Kind::Bool, help: "Failed processes stay open so you can read the error" },
+            Item { key: "show_keys", label: "Show pressed keys", kind: Kind::Bool, help: "Caption each hotkey at the bottom, for recording demos" },
             Item { key: "confirm_close", label: "Confirm close/quit", kind: Kind::Bool, help: "Ask before killing a running pane" },
             Item { key: "scrollback", label: "Scrollback lines", kind: Kind::Num { min: 0, max: 200_000, step: 1000 }, help: "Per pane, for new panes" },
         ],

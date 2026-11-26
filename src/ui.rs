@@ -92,6 +92,31 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
     draw_status(f, app, app.status_area);
     draw_overlay(f, app);
+    draw_caption(f, app);
+}
+
+/// The show_keys caption: the keys just pressed and what they did, like a subtitle.
+fn draw_caption(f: &mut Frame, app: &App) {
+    let Some((keys, label, _)) = &app.caption else { return };
+    let pal = &app.pal;
+    let area = app.area;
+    let mut spans = vec![Span::styled(
+        format!(" {keys} "),
+        Style::default().fg(Color::Black).bg(pal.accent).add_modifier(Modifier::BOLD),
+    )];
+    if !label.is_empty() {
+        spans.push(Span::styled(format!("  {label} "), Style::default().add_modifier(Modifier::BOLD)));
+    }
+    let line = Line::from(spans);
+    let w = (line.width() as u16 + 4).min(area.width);
+    let r = Rect { x: area.x + (area.width.saturating_sub(w)) / 2, y: area.bottom().saturating_sub(5), width: w, height: 3 };
+    f.render_widget(Clear, r);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(pal.accent))
+        .style(Style::default().bg(pal.sidebar_bg));
+    f.render_widget(Paragraph::new(line).alignment(Alignment::Center).block(block), r);
 }
 
 fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {

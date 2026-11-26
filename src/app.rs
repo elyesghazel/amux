@@ -71,6 +71,32 @@ impl Action {
         })
     }
 
+    /// Caption text for show_keys.
+    pub fn label(self) -> String {
+        use Action::*;
+        match self {
+            NewWorkspace => "new workspace".into(),
+            Launcher => "launch an agent".into(),
+            SplitRight => "split right".into(),
+            SplitDown => "split down".into(),
+            ClosePane => "close pane".into(),
+            Focus(_) => "move focus".into(),
+            Resize(_) => "resize pane".into(),
+            Zoom => "zoom pane".into(),
+            NextWorkspace => "next workspace".into(),
+            PrevWorkspace => "previous workspace".into(),
+            Workspace(i) => format!("workspace {}", i + 1),
+            NextAttention => "jump to the agent that needs you".into(),
+            Inbox => "ring inbox".into(),
+            RenameWorkspace => "rename workspace".into(),
+            Settings => "settings".into(),
+            ScrollMode => "scroll back".into(),
+            ToggleSidebar => "toggle sidebar".into(),
+            Help => "help".into(),
+            Quit => "quit".into(),
+        }
+    }
+
     pub fn describe(name: &str) -> &'static str {
         match name {
             "new_workspace" => "new workspace (default preset)",
@@ -152,6 +178,8 @@ pub struct App {
     pub overlay: Overlay,
     pub scroll_mode: bool,
     pub flash: Option<(String, Instant, bool)>,
+    /// Last hotkey and what it did, shown when show_keys is on.
+    pub caption: Option<(String, String, Instant)>,
     pub quit: bool,
     pub outer_focused: bool,
     pub area: Rect,
@@ -190,6 +218,7 @@ impl App {
             overlay: Overlay::None,
             scroll_mode: false,
             flash: None,
+            caption: None,
             quit: false,
             outer_focused: true,
             area: Rect::default(),
@@ -633,6 +662,10 @@ impl App {
     /// Periodic work: process info, idle detection. Returns true if something changed.
     pub fn tick(&mut self) -> bool {
         let mut changed = false;
+        if self.caption.as_ref().is_some_and(|c| !self.prefix_armed && c.2.elapsed() >= Duration::from_millis(1800)) {
+            self.caption = None;
+            changed = true;
+        }
         if self.last_info.elapsed() >= Duration::from_secs(1) {
             self.last_info = Instant::now();
             for p in self.panes.values_mut() {
@@ -668,7 +701,7 @@ impl App {
     }
 
     pub fn animating(&self) -> bool {
-        self.panes.values().any(|p| p.working || (self.cfg.rings.pulse && p.ring.as_ref().is_some_and(|r| r.kind == RingKind::Attention)))
+        self.caption.is_some() || self.panes.values().any(|p| p.working || (self.cfg.rings.pulse && p.ring.as_ref().is_some_and(|r| r.kind == RingKind::Attention)))
     }
 
     fn input(&mut self, ev: Event) {
@@ -702,21 +735,52 @@ impl App {
         }
     }
 
+    fn show_key(&mut self, keys: String, label: impl Into<String>) {
+        if self.cfg.show_keys {
+            self.caption = Some((keys, label.into(), Instant::now()));
+        }
+    }
+
+    /// What a key does in the open overlay, for the caption. None: don't caption it.
+    fn overlay_label(&self, k: &KeyEvent) -> Option<&'static str> {
+        use KeyCode::*;
+        Some(match (&self.overlay, k.code) {
+            (Overlay::Launcher { .. }, Enter) => "start in a new workspace",
+            (Overlay::Launcher { .. }, Char('|') | Char('v') | Right) => "start as a split right",
+            (Overlay::Launcher { .. }, Char('-') | Char('s') | Char('d')) => "start as a split down",
+            (Overlay::Inbox { .. }, Enter) => "jump to it",
+            (Overlay::Inbox { .. }, Char('x')) => "dismiss",
+            (Overlay::Inbox { .. }, Char('c')) => "clear all",
+            (Overlay::Confirm(_), Char('y') | Enter) => "confirm",
+            (Overlay::Rename { .. }, Enter) => "rename",
+            (Overlay::Rename { .. }, _) => return None,
+            (_, Up | Down | Char('j') | Char('k') | Tab | BackTab) => "",
+            (_, Esc) => "close",
+            _ => return None,
+        })
+    }
+
     fn key(&mut self, k: KeyEvent) {
         if !matches!(self.overlay, Overlay::None) {
+            if let Some(l) = self.overlay_label(&k) {
+                self.show_key(keys::display(&k), l);
+            }
             self.overlay_key(k);
             return;
         }
         if self.prefix_armed {
             self.prefix_armed = false;
+            let pre = keys::describe(&self.cfg.prefix);
             if keys::matches(&self.prefix, &k) {
                 self.send_key(&k);
                 return;
             }
             if k.code == KeyCode::Esc {
+                self.caption = None;
                 return;
             }
             if let Some(a) = self.prefix_binds.iter().find(|(s, _)| keys::matches(s, &k)).map(|(_, a)| *a) {
+                self.show_key(format!("{pre} {}", keys::display(&k)), a.label());
                 self.run(a);
             }
             return;
@@ -726,9 +790,11 @@ impl App {
         }
         if keys::matches(&self.prefix, &k) {
             self.prefix_armed = true;
+            self.show_key(keys::describe(&self.cfg.prefix), "");
             return;
         }
         if let Some(a) = self.direct_binds.iter().find(|(s, _)| keys::matches(s, &k)).map(|(_, a)| *a) {
+            self.show_key(keys::display(&k), a.label());
             self.run(a);
             return;
         }

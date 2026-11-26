@@ -100,6 +100,37 @@ pub fn matches(spec: &KeySpec, ev: &KeyEvent) -> bool {
     normalize(code, mods) == normalize(ev.code, ev.modifiers)
 }
 
+/// Short human name of a key press, e.g. "C-b", "M-u", "enter", "←".
+pub fn display(k: &KeyEvent) -> String {
+    let mut s = String::new();
+    let mods = k.modifiers;
+    if mods.contains(KeyModifiers::CONTROL) {
+        s.push_str("C-");
+    }
+    if mods.contains(KeyModifiers::ALT) {
+        s.push_str("M-");
+    }
+    let shift_shown = matches!(k.code, KeyCode::Char(_));
+    if mods.contains(KeyModifiers::SHIFT) && !shift_shown {
+        s.push_str("S-");
+    }
+    match k.code {
+        KeyCode::Char(' ') => s.push_str("space"),
+        KeyCode::Char(c) => s.push(c),
+        KeyCode::Enter => s.push_str("enter"),
+        KeyCode::Esc => s.push_str("esc"),
+        KeyCode::Tab | KeyCode::BackTab => s.push_str("tab"),
+        KeyCode::Backspace => s.push_str("bksp"),
+        KeyCode::Left => s.push('←'),
+        KeyCode::Right => s.push('→'),
+        KeyCode::Up => s.push('↑'),
+        KeyCode::Down => s.push('↓'),
+        KeyCode::F(n) => s.push_str(&format!("F{n}")),
+        _ => s.push('?'),
+    }
+    s
+}
+
 pub fn describe(spec: &str) -> String {
     spec.replace("ctrl+", "C-").replace("alt+", "M-").replace("shift+", "S-")
 }

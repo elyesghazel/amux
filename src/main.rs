@@ -33,6 +33,7 @@ amux - a terminal multiplexer for coding agents
 usage:
   amux [PRESET]              start, first workspace runs PRESET (default: config)
   amux -- CMD [ARGS...]      start, first workspace runs CMD
+  amux --show-keys ...       caption every hotkey you press (for demos)
   amux notify [OPTS] [MSG]   ring the pane this runs in
       --done                 green \"finished\" ring instead of attention
       --working | --clear    mark the pane busy / clear its ring
@@ -53,7 +54,12 @@ fn main() {
 }
 
 fn real_main() -> Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let dashdash = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let show_keys = args[..dashdash].iter().any(|a| a == "--show-keys");
+    if show_keys {
+        args.retain(|a| a != "--show-keys");
+    }
     match args.first().map(String::as_str) {
         Some("-h" | "--help" | "help") => {
             print!("{HELP}");
@@ -82,6 +88,7 @@ fn real_main() -> Result<()> {
     }
 
     let (mut cfg, cfg_warning) = Config::load()?;
+    cfg.show_keys |= show_keys;
     let start_preset = if args.first().map(String::as_str) == Some("--") {
         let cmd: Vec<String> = args[1..].to_vec();
         anyhow::ensure!(!cmd.is_empty(), "nothing after --");
