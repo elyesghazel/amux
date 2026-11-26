@@ -614,7 +614,7 @@ impl App {
                 }
             }
         }
-        v.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+        v.sort_by_key(|a| std::cmp::Reverse((a.0, a.1)));
         v.into_iter().map(|(_, _, w, p)| (w, p)).collect()
     }
 
@@ -1095,11 +1095,7 @@ impl App {
                 self.scroll_mode = false;
             }
             _ => {
-                return if keys::matches(&self.prefix, k) {
-                    false
-                } else {
-                    true
-                };
+                return !keys::matches(&self.prefix, k);
             }
         }
         true
