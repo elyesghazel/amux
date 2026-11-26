@@ -4,16 +4,9 @@ A terminal multiplexer for coding agents. Runs anywhere a terminal runs, also ov
 
 Vertical workspace tabs, split panes, and notification rings: when an agent in a pane needs you or finishes, the pane border lights up, the sidebar shows what it said, and your terminal can raise a desktop notification.
 
-```
- amux  ● 2              │┏ ● claude ━━━━━━━━━━━━━━━━━━━━━━━━━ ~/src/api  main ┓
-                        │┃ ...                                                ┃
-▌ 1 ● api               │┃                                                    ┃
-▌     claude ·  main    │┗ Claude needs your permission to use Bash ━━━━━━━━━┛
-▌     Claude needs your…│
-                        │
-  2 ⠹ web               │
-      codex ·  feat/ui  │
-```
+![amux: two agents ring while you work in a third workspace](assets/demo.gif)
+
+<sub>Recorded with [VHS](https://github.com/charmbracelet/vhs) and a scripted stand-in agent, see `demo/`.</sub>
 
 ## Install
 

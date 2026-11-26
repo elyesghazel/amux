@@ -1,0 +1,53 @@
+#!/bin/bash
+# Scripted stand-in for an agent CLI, used only to record the demo GIF.
+# Installed as "claude" in the demo PATH so amux treats it like the real one.
+dim=$'\e[2m'; b=$'\e[1m'; r=$'\e[0m'; or=$'\e[38;5;209m'; gr=$'\e[32m'; bl=$'\e[34m'; yl=$'\e[33m'
+say() { printf '%s\n' "$*"; sleep "${2:-0.35}"; }
+line() { printf '%s\n' "$1"; sleep "${2:-0.4}"; }
+spin() { # spin SECONDS LABEL
+  local f='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏' end=$((SECONDS + $1)) i=0
+  while ((SECONDS < end)); do printf '\r%s%s %s…%s' "$or" "${f:i++%10:1}" "$2" "$r"; sleep 0.1; done
+  printf '\r\e[K'
+}
+clear
+printf '%s✻%s %sagent%s  %s%s%s\n\n' "$or" "$r" "$b" "$r" "$dim" "${PWD/#$HOME/\~}" "$r"
+printf '%s>%s ' "$b" "$r"
+read -r task
+echo
+amux notify --working
+case "$task" in
+  *navbar*)
+    line "${bl}●${r} Read ${b}src/components/Navbar.tsx${r}"
+    spin 1 "Thinking"
+    line "${bl}●${r} Update ${b}Navbar.tsx${r}  ${gr}+18${r} ${or}-4${r}"
+    line "  ${dim}collapse links into a menu below 640px${r}"
+    spin 1 "Thinking"
+    line ""
+    line "${yl}?${r} Run ${b}npm test${r} ?  ${dim}[y/n]${r}"
+    amux notify "needs permission: Bash(npm test)"
+    read -rsn1 _
+    amux notify --working
+    line "${bl}●${r} Bash ${b}npm test${r}"
+    spin 2 "Running"
+    line "  ${gr}✓ 24 passed${r}"
+    line ""
+    line "Navbar collapses on mobile, tests green."
+    amux notify --done "navbar is responsive, 24 tests pass"
+    ;;
+  *)
+    line "${bl}●${r} Read ${b}src/routes/login.ts${r}"
+    line "${bl}●${r} Read ${b}src/middleware/index.ts${r}"
+    spin 2 "Thinking"
+    line "${bl}●${r} Create ${b}src/middleware/rateLimit.ts${r}  ${gr}+41${r}"
+    line "${bl}●${r} Update ${b}src/routes/login.ts${r}  ${gr}+3${r}"
+    spin 4 "Thinking"
+    line "${bl}●${r} Bash ${b}npm test${r}"
+    spin 1 "Running"
+    line "  ${gr}✓ 31 passed${r}"
+    line ""
+    line "Added a 5 req/min limit per IP on /login."
+    amux notify --done "rate limit on /login done"
+    ;;
+esac
+printf '\n%s>%s ' "$b" "$r"
+read -r _
