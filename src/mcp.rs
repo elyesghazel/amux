@@ -252,3 +252,26 @@ pub fn serve() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initialize_and_list_tools() {
+        let init = handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}})).unwrap();
+        assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+        assert_eq!(init["result"]["serverInfo"]["name"], "amux");
+        let list = handle(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).unwrap();
+        let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["spawn_agent", "list_agents", "wait_for_agents", "read_agent", "send_to_agent", "close_agent"]);
+        // Notifications get no reply.
+        assert!(handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
+    }
+
+    #[test]
+    fn tool_errors_are_results() {
+        let r = handle(&json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "spawn_agent", "arguments": {}}})).unwrap();
+        assert_eq!(r["result"]["isError"], true);
+    }
+}
