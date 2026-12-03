@@ -129,9 +129,48 @@ only that agent.
   the web client shows a "Trust folder" button. An idle agent restarts at once (resuming its session) to load
   the settings, a busy one on its next start, and every agent started there afterwards loads them. `/` can't be
   trusted; to untrust, edit the file.
+- Codex (#14): a preset with `agent = "codex"` runs `<command> app-server` (JSON-RPC over stdio, one message
+  per line). `command` is only the Codex program (default `codex` on `PATH`, or a full path); any extra argument
+  makes the start fail, so a preset can't add `-c`, `--enable`, `--listen` or `--dangerously-*`. The daemon
+  sends `initialize` (`experimentalApi:false`, and `optOutNotificationMethods` for the delta notifications it
+  doesn't use), `initialized`, then `thread/start` with `cwd`, `model?`, `approvalPolicy`, `sandbox` and
+  `approvalsReviewer:"user"`, or `thread/resume{threadId, excludeTurns:true}` with the same settings when the
+  agent has a stored thread id. Prompts are `turn/start{threadId, input:[{type:"text", text, text_elements:[]}]}`
+  (up to 4 wait while the thread opens), Ctrl+C / `agent_interrupt` is `turn/interrupt{threadId, turnId}`.
+  `permission_mode` is `default` (`on-request` + `workspace-write`), `untrusted` (`untrusted` +
+  `workspace-write`) or `read-only` (`on-request` + `read-only`); approval policy `never`, sandbox
+  `danger-full-access` and other reviewers are never sent, and these explicit thread settings win over the
+  user's and the project's Codex config. Events: `item/completed` agentMessage -> `text`, reasoning summary ->
+  `reasoning{text}`; `item/started` commandExecution / fileChange / mcpToolCall / dynamicToolCall ->
+  `tool_use` (names `shell`, `apply_patch`, `mcp__server__tool`, the tool) and their `item/completed` ->
+  `tool_result`; `turn/completed` -> `turn_end{subtype: status, error_info?}` (`error_info` is Codex's
+  `codexErrorInfo`, e.g. a usage limit); `error`, `warning`, `configWarning` -> `notice`. Deltas are not
+  forwarded, so a message appears when it is complete, like a Claude pane's.
+  - Approvals: `item/commandExecution/requestApproval` (input `{command, cwd, kind?, network?}`, `reason` as
+    the description) and `item/fileChange/requestApproval` (input `{changes:[{path, kind, diff}], grant_root?}`
+    from the file-change item Codex announced first) become the same `permission` events and pending requests
+    as Claude's, keyed by the JSON-RPC id, and go through the same `agent_answer` checks (Command scope, never
+    from inside a pane, only an open id of that pane, first answer wins, `needs_review` / `full_view`, 256 KiB
+    limit, at most 16 open). Allow answers `{decision:"accept"}`, Deny `"decline"` (Codex takes no reason; the
+    `decision` event keeps it), Always `"acceptForSession"`, offered as the one suggestion
+    `{type:"acceptForSession"}` except for a file change with a `grantRoot` (write access under a root for the
+    session is more than the change shown). Execpolicy and network amendments are never offered (they persist).
+    A file-change approval whose changes perch never saw is declined at once. Every other server request
+    (`item/permissions/requestApproval`, `item/tool/requestUserInput`, MCP elicitations, dynamic tool calls,
+    auth refresh, the v1 `execCommandApproval`/`applyPatchApproval`) gets a JSON-RPC error and a notice.
+    `serverRequest/resolved` for a request still open (the turn ended) closes it as `decision{behavior:"lost"}`.
+  - Untrusted folders: Codex itself keeps a project's `.codex/config.toml`, hooks and exec policies off unless
+    the folder (or its repository root) is trusted in `~/.codex/config.toml`. In a folder not trusted in perch,
+    perch also passes `-c projects={"<folder>"={trust_level="untrusted"}, ...}` for the folder and every folder
+    above it (both as given and resolved), so a Codex-trusted parent can't load them either; checked with
+    `config/read{includeLayers:true}` against Codex 0.166 (the project layer comes back with a
+    `disabledReason`). Trusting the folder in perch leaves the decision to Codex's own list.
+  - Resume: the thread id is the agent's `session_id` (same `^[A-Za-z0-9-]{1,64}$` rule) and survives a daemon
+    restart. Codex writes a thread to disk only with its first turn, so a thread that never ran a turn can't
+    be resumed: perch says so in a notice and starts a new thread.
 - Config: a preset with `agent = "claude"` (plus optional `model`, `permission_mode`) starts an agent pane
   wherever a preset is used (`new_workspace`, `split`, `perch spawn --preset`). The default config has
-  `claude-agent`. Its `command` may add arguments, but none that perch sets or that weaken prompting: an
+  `claude-agent` and `codex-agent`. A Claude preset's `command` may add arguments, but none that perch sets or that weaken prompting: an
   argument containing `dangerously`, or `--permission-mode`, `--allowedTools`/`--allowed-tools`,
   `--disallowedTools`/`--disallowed-tools`, `--settings`, `--setting-sources`, `--mcp-config` or
   `--permission-prompt-tool` (alone or as `--flag=value`), makes the start fail with an error.
@@ -148,7 +187,7 @@ only that agent.
 - `welcome.features` lists optional features (`["agents"]`); older daemons leave it out, so a client only
   offers agent panes when it is there.
 - Client to daemon:
-  - `cmd{op:"new_agent", provider?, preset?, cwd?, cwd_from?, model?, prompt?, area}`: an agent pane in a new
+  - `cmd{op:"new_agent", provider?, preset?, cwd?, cwd_from?, model?, prompt?, area}` (`provider`: `claude`, the default, or `codex`): an agent pane in a new
     workspace.
   - `cmd{op:"trust_folder", pane}`: see trusted folders above.
   - `cmd{op:"agent_prompt", pane, text}` (at most 64 KiB), `cmd{op:"agent_interrupt", pane}`. A prompt to an
@@ -187,7 +226,7 @@ only that agent.
   in id order, at most 256 events or 512 KiB per frame. `reset:true` means drop what you have for that pane.
   Delivery is pulled from the agent's log on each flush, so a slow client gets later batches instead of losing
   events, and at most one batch per pane waits in its queue.
-- Event kinds: `user{text}`, `text{text}`, `tool_use{tool_use_id, name, input}`, `tool_result{tool_use_id,
+- Event kinds: `user{text}`, `text{text}`, `reasoning{text}` (a reasoning summary), `tool_use{tool_use_id, name, input}`, `tool_result{tool_use_id,
   is_error, text}`, `permission{request_id, number, tool_use_id, tool_name, description, input, blocked_path,
   suggestions, needs_review?}` (the whole input, up to 256 KiB), `decision{request_id, behavior}`, `turn_end{subtype, is_error, text, duration_ms, cost_usd}`,
   `session{session_id, model}`, `notice{level, text}`. They don't depend on Claude's wire format, so a Codex
