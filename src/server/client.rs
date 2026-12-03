@@ -80,7 +80,15 @@ pub(super) struct Client {
     /// The peer runs inside a pane (a process a pane started, or one of its
     /// descendants): it may not answer, start or configure agents.
     in_pane: bool,
+    /// Agent subscriptions in the current window that replay history.
+    replays: (Instant, u32),
 }
+
+/// Agent subscriptions that replay history (no cursor, or one older than
+/// memory, which reads the store) a connection may make per window. Each can
+/// mean reading up to the whole stored history again.
+pub const REPLAYS_PER_WINDOW: u32 = 16;
+pub const REPLAY_WINDOW: Duration = Duration::from_secs(10);
 
 /// How far a client got in an agent pane's events.
 #[derive(Clone, Copy)]
@@ -108,7 +116,22 @@ impl Client {
             subscriptions: HashMap::new(),
             agents: HashMap::new(),
             in_pane: false,
+            replays: (Instant::now(), 0),
         }
+    }
+
+    /// Count one history replay; false when this connection used up its
+    /// replays for the current window.
+    pub fn allow_replay(&mut self, now: Instant) -> bool {
+        let (start, count) = &mut self.replays;
+        if now.duration_since(*start) >= REPLAY_WINDOW {
+            (*start, *count) = (now, 0);
+        }
+        if *count >= REPLAYS_PER_WINDOW {
+            return false;
+        }
+        *count += 1;
+        true
     }
 
     pub fn with_in_pane(mut self, in_pane: bool) -> Self {
@@ -374,6 +397,19 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+
+    #[test]
+    fn history_replays_are_limited_per_window() {
+        let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (writer, _packets) = std::sync::mpsc::sync_channel(1);
+        let mut client = Client::new(socket, writer, Arc::new(AtomicBool::new(true)));
+        let start = Instant::now();
+        for _ in 0..REPLAYS_PER_WINDOW {
+            assert!(client.allow_replay(start));
+        }
+        assert!(!client.allow_replay(start + Duration::from_secs(9)));
+        assert!(client.allow_replay(start + REPLAY_WINDOW), "a new window");
+    }
 
     #[test]
     fn stalled_writer_bounds_queued_bytes_and_marks_only_the_overflowing_pane_stale() {

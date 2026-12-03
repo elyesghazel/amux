@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -761,6 +761,8 @@ impl Server {
     }
 
     pub fn agent_subscribe(&mut self, client: ClientId, cursors: Vec<AgentCursor>) {
+        let now = Instant::now();
+        let mut refused = Vec::new();
         for cursor in cursors {
             let Some(agent) = self.panes.get(&cursor.id).and_then(|p| p.agent.as_deref()) else {
                 continue;
@@ -772,9 +774,28 @@ impl Server {
                 Some(after) => (after, false),
                 None => (0, true),
             };
-            if let Some(c) = self.clients.get_mut(&client) {
-                c.agent_subscribe(cursor.id, sent, reset);
+            // Starting over, or from before what memory holds, replays history
+            // (from the store): limited per connection.
+            let replay = reset || agent.in_memory(sent, 1).is_none();
+            let Some(c) = self.clients.get_mut(&client) else {
+                return;
+            };
+            if replay && !c.allow_replay(now) {
+                refused.push(cursor.id);
+                continue;
             }
+            c.agent_subscribe(cursor.id, sent, reset);
+        }
+        if !refused.is_empty() {
+            self.send_to(
+                client,
+                ServerMsg::Error {
+                    message: format!(
+                        "too many agent subscriptions that replay history; not subscribed to \
+                         pane(s) {refused:?}, try again in a few seconds"
+                    ),
+                },
+            );
         }
     }
 
@@ -1307,6 +1328,66 @@ pub(super) mod tests {
         drop(db);
         let h = h.restart();
         assert!(h.server.panes.is_empty(), "refused, not restored");
+    }
+
+    #[test]
+    fn subscriptions_that_replay_history_are_rate_limited() {
+        let mut h = Harness::new("agent-replays");
+        let pane = h.new_agent();
+        h.server.agent_prompt(pane, "hi").unwrap();
+        h.pump("reply", |s| s.panes[&pane].state == AgentState::Done);
+        let agent = h.server.panes[&pane].agent.as_ref().unwrap();
+        let (id, last) = (agent.id.clone(), agent.last_id);
+        h.attach(1);
+        let subscribe = |h: &mut Harness, after: Option<u64>| {
+            h.server.agent_subscribe(
+                1,
+                vec![AgentCursor {
+                    id: pane,
+                    agent: Some(id.clone()),
+                    after,
+                }],
+            );
+        };
+        let errors = |h: &mut Harness| {
+            let mut out = Vec::new();
+            loop {
+                h.server.flush_streams(Instant::now());
+                let (_, packets, ready) = &h.clients[0];
+                let Ok(packet) = packets.try_recv() else {
+                    break;
+                };
+                ready.store(true, Ordering::Release);
+                if let tungstenite::Message::Text(text) = packet.frame {
+                    let v: Value = serde_json::from_str(text.as_str()).unwrap();
+                    if v["t"] == "error" {
+                        out.push(v["message"].as_str().unwrap().to_string());
+                    }
+                }
+            }
+            out
+        };
+        // A current cursor costs nothing: no limit.
+        for _ in 0..40 {
+            subscribe(&mut h, Some(last));
+        }
+        assert!(errors(&mut h).is_empty());
+        // Starting over replays the history: 16 per window, then refused.
+        for _ in 0..super::super::client::REPLAYS_PER_WINDOW {
+            subscribe(&mut h, None);
+            assert!(errors(&mut h).is_empty());
+        }
+        subscribe(&mut h, None);
+        let refused = errors(&mut h);
+        assert_eq!(refused.len(), 1);
+        assert!(
+            refused[0].contains("too many agent subscriptions"),
+            "{}",
+            refused[0]
+        );
+        // The earlier subscription stays; a current cursor still works.
+        subscribe(&mut h, Some(last));
+        assert!(errors(&mut h).is_empty());
     }
 
     #[test]

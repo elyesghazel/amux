@@ -179,7 +179,10 @@ only that agent.
       don't show.
   - `agent_subscribe{panes:[{id, agent?, after?}]}` / `agent_unsubscribe{panes:[id]}`: read access (view
     devices may watch). With `agent` equal to the pane's `AgentMeta.id` and `after` at most its `last_event`,
-    the daemon sends only events with a larger id; otherwise it starts over.
+    the daemon sends only events with a larger id; otherwise it starts over. A subscription that replays
+    history (no usable cursor, or one older than the events in memory, which reads the store) counts against
+    16 per connection per 10 s; beyond that the pane is not subscribed and the client gets an `error`. A
+    current cursor is free.
 - Daemon to client: `agent_events{pane, agent, reset, events:[{id, ts, kind, ...}]}`, only to subscribers,
   in id order, at most 256 events or 512 KiB per frame. `reset:true` means drop what you have for that pane.
   Delivery is pulled from the agent's log on each flush, so a slow client gets later batches instead of losing
