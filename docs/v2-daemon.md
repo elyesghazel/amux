@@ -316,8 +316,41 @@ only that agent.
   Codex file change, see above), so a one-line summary can hide part of it (see `agent_answer`). The web
   inbox and overview offer a quick Allow only for requests without it. `description` is written by the agent, not by
   perch or Claude Code, and clients label it so. `id` is stable for the agent; event cursors belong to it.
-- `welcome.features` lists optional features (`["agents","schedules"]`); older daemons leave it out, so a
-  client only offers agent panes (and subscribes to schedules) when it is there.
+- `welcome.features` lists optional features (`["agents","schedules","worktrees"]`); older daemons leave it out, so a
+  client only offers agent panes (subscribes to schedules, offers worktree workspaces) when it is there.
+- **Worktree workspaces (#40):** `cmd{op:"new_workspace", ..., worktree?:{branch, base?, path?}}` creates a
+  new branch and a git worktree for it in the repository of `cwd` (or the `cwd_from` pane's folder; never
+  the daemon's own folder), then starts the workspace's first pane there. `WorkspaceMeta.worktree`
+  (left out otherwise) is `{path, branch, repo, base}`; clients show the branch in the sidebar and
+  workspace header and offer the option only when the focused pane has a `project` (a git repository).
+  - Every pane of the workspace starts in the worktree: a split or a spawned sub-agent placed there keeps
+    its folder only when it resolves to a folder inside the worktree, else it starts at the worktree root.
+  - Location: `<repo>.worktrees/<branch>` next to the repository by default (`/` in the branch becomes
+    `-`). `[worktrees] dir` in the config, read at daemon start, changes it: an absolute dir gives
+    `<dir>/<repo>/<branch>`, a relative one `<repo>/<dir>/<branch>` inside the repository. An explicit
+    `path` must be absolute, without `.` or `..`, must not exist, and must not resolve (symlinks
+    followed on the existing part) into the repository's working tree unless under the configured relative dir.
+  - Checks: the branch must not start with `-`, contain control characters or `@{`, or be longer than
+    200 bytes, and `git check-ref-format --branch` must return it unchanged; `base` (default: the folder's
+    `HEAD`) must resolve with `rev-parse --verify --end-of-options <base>^{commit}`. Bare repositories are refused.
+  - git runs as an argument vector, never through a shell, with `--` before the path in `worktree add` /
+    `worktree remove`, `GIT_*` variables cleared, `GIT_TERMINAL_PROMPT=0` and `core.fsmonitor=false`. For a
+    repository not trusted in perch, hooks are off (`core.hooksPath=/dev/null`), so creating a worktree
+    never runs the repository's `post-checkout` hook.
+  - Trust: the worktree folder is trusted in perch only when the main repository's folder is, at
+    creation (it is added to `trusted-folders.json`, and dropped when perch removes the worktree).
+    Trusting the repository later doesn't reach existing worktrees; trust the worktree itself then.
+  - `cmd{op:"close_workspace", ws, remove_worktree?, force?}` closes every pane of the workspace. With
+    `remove_worktree` it also runs `git worktree remove`, but first refuses (leaving the workspace open)
+    when the worktree has uncommitted or untracked files or commits that no other branch or remote has
+    (`rev-list HEAD --not --exclude=<branch> --branches --remotes`), unless `force`. The branch is never
+    deleted. A workspace whose last pane closes any other way keeps its worktree.
+  - Creating a worktree workspace and removing a worktree need the full scope (they are `cmd`s) and are
+    refused from inside a pane, like `new_agent`. So are `request{op:"new_worktree"}` and
+    `request{op:"close_workspace"}` over the control socket (`perch new --worktree BRANCH`, `perch
+    worktree close WS [--remove [--force]]`); `request{op:"worktrees"}` (`perch worktree ls`) only reads.
+  - The worktree link lives in the daemon's memory: after a daemon restart the folder and branch stay,
+    but no workspace refers to them.
 - Client to daemon:
   - `cmd{op:"new_agent", provider?, preset?, cwd?, cwd_from?, model?, prompt?, area}` (`provider`: `claude`, the default, or `codex`): an agent pane in a new
     workspace.
