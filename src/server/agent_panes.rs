@@ -57,6 +57,34 @@ impl Server {
         }
     }
 
+    /// A stored spec brought up to date from preset `preset_name` as it is
+    /// now: the command and env (never stored) and the permission mode come
+    /// from it, the model too when it sets one (else the pane's own model
+    /// stays, checked again). With the preset gone the command stays as
+    /// stored and the mode becomes the stricter of the stored one and
+    /// `default`, so a looser mode never outlives its preset.
+    pub(super) fn refresh_spec(&self, preset_name: &str, mut spec: AgentSpec) -> AgentSpec {
+        let preset = self
+            .cfg
+            .preset(preset_name)
+            .filter(|p| p.agent.as_deref() == Some(spec.provider.as_str()));
+        match preset {
+            Some(preset) => {
+                let current = self.agent_spec(preset, spec.provider.clone(), None, None);
+                spec.program = current.program;
+                spec.env = current.env;
+                spec.permission_mode = current.permission_mode;
+                if current.model.is_some() {
+                    spec.model = current.model;
+                }
+            }
+            None => {
+                spec.permission_mode = agent::stricter_mode(&spec.provider, &spec.permission_mode)
+            }
+        }
+        spec
+    }
+
     /// Whether the folder `spec` runs in is trusted, read fresh from disk.
     pub(super) fn folder_trusted(&mut self, spec: &AgentSpec) -> bool {
         self.trust.reload();
@@ -192,7 +220,7 @@ impl Server {
         let untrusted = (!spec.project_settings).then(|| Self::untrusted_notice(&spec));
         let id = self.next_pane();
         let token = PaneToken::generate().map_err(|e| format!("pane token: {e}"))?;
-        let mut agent = AgentPane::new(agent::new_agent_id(), spec);
+        let mut agent = AgentPane::new(agent::new_agent_id()?, spec);
         agent.preset = label.to_string();
         agent.start(id, &self.agent_env(id, parent), self.events.clone())?;
         if let Some(store) = self.store.as_mut() {
@@ -233,16 +261,9 @@ impl Server {
             .map(super::handoff::parse_legs)
             .unwrap_or_default();
         let preset_name = preset_name.unwrap_or_else(|| stored.label.clone());
-        // The command and env come from the preset as it is now (the env is
-        // never stored), so a stored command line can't outlive a fixed
-        // preset. Either way the command is checked again.
-        if let Some(preset) = self.cfg.preset(&preset_name)
-            && preset.agent.as_deref() == Some(spec.provider.as_str())
-        {
-            let current = self.agent_spec(preset, spec.provider.clone(), None, None);
-            spec.program = current.program;
-            spec.env = current.env;
-        }
+        // The settings come from the preset as it is now, so stored ones
+        // can't outlive a fixed preset. Either way they are checked again.
+        spec = self.refresh_spec(&preset_name, spec);
         spec.validate()?;
         spec.project_settings = self.folder_trusted(&spec);
         let untrusted = (!spec.project_settings).then(|| Self::untrusted_notice(&spec));

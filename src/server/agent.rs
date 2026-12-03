@@ -59,6 +59,22 @@ const STDERR_TAIL: usize = 2048;
 /// one of them: an agent pane always asks through the control protocol.
 pub const PERMISSION_MODES: &[&str] = &["default", "acceptEdits", "plan"];
 
+/// The stricter of a stored permission mode and `default`, for a stored
+/// spec whose preset is gone: a looser mode (`acceptEdits`) or one perch
+/// doesn't know becomes `default`.
+pub fn stricter_mode(provider: &str, mode: &str) -> String {
+    let stricter: &[&str] = if provider == "codex" {
+        &["untrusted", "read-only"]
+    } else {
+        &["plan"]
+    };
+    if stricter.contains(&mode) {
+        mode.into()
+    } else {
+        "default".into()
+    }
+}
+
 /// The agent providers perch can drive.
 pub const PROVIDERS: &[&str] = &["claude", "codex"];
 
@@ -223,11 +239,13 @@ pub fn valid_session_id(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-/// A random id for an agent, stable across daemon restarts.
-pub fn new_agent_id() -> String {
+/// A random id for an agent, stable across daemon restarts. Fails when the
+/// system has no randomness to give: a fixed id would collide with another
+/// agent's history, and as a transcript nonce it could be guessed.
+pub fn new_agent_id() -> Result<String, String> {
     let mut bytes = [0u8; 12];
-    let _ = getrandom::fill(&mut bytes);
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    getrandom::fill(&mut bytes).map_err(|e| format!("no random bytes: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// A permission request the agent is blocked on.
