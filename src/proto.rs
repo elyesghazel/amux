@@ -159,6 +159,13 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         full_view: bool,
     },
+    /// Continue agent pane `pane`'s thread on `provider` (#55): after a usage
+    /// limit, or to switch back to a provider it ran on before (resuming that
+    /// provider's own session). Full scope, and never from inside a pane.
+    AgentHandoff {
+        pane: PaneId,
+        provider: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -352,6 +359,27 @@ pub struct AgentMeta {
     /// Open permission requests, oldest first.
     #[serde(default)]
     pub pending: Vec<PendingPermission>,
+    /// The provider stopped at a usage limit; `agent_handoff` can continue
+    /// the thread on another one. Cleared by the next prompt or a handoff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<AgentLimit>,
+    /// Providers this thread ran on before, whose sessions `agent_handoff`
+    /// resumes when switching back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parked: Vec<String>,
+}
+
+/// A usage-limit stop of an agent pane's provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentLimit {
+    pub provider: String,
+    /// The id of the `limit` event.
+    pub event: u64,
+    /// The provider's own name for it (`usage_limit_reached`, `usageLimitExceeded`, ...).
+    pub reason: String,
+    /// When the limit resets (Unix seconds), when the provider said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<u64>,
 }
 
 /// A tool call the agent waits on you for (`can_use_tool`). Strings are the

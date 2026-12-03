@@ -753,10 +753,16 @@ impl AgentPane {
                     "cost_usd": null,
                 });
                 // Which error it was (e.g. a usage limit), for a later handoff.
-                if let Some(info) = error.get("codexErrorInfo").filter(|v| !v.is_null()) {
+                let info = error.get("codexErrorInfo").filter(|v| !v.is_null());
+                if let Some(info) = info {
                     event["error_info"] = clip_json(info, 1024);
                 }
                 out.push(event);
+                // The plan's usage limit (`CodexErrorInfo::usageLimitExceeded`
+                // in the 0.166 schema): offer to continue elsewhere (#55).
+                if info.and_then(Value::as_str) == Some("usageLimitExceeded") {
+                    out.push(self.limit_event("usageLimitExceeded", None));
+                }
                 self.codex_next_prompt(&mut out);
             }
             "item/started" => out.extend(self.codex_item(&params["item"], false)),

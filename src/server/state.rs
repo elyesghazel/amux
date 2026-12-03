@@ -387,7 +387,10 @@ impl Server {
     pub fn command(&mut self, client: ClientId, command: Command) -> Result<(), String> {
         if matches!(
             command,
-            Command::NewAgent { .. } | Command::AgentAnswer { .. } | Command::TrustFolder { .. }
+            Command::NewAgent { .. }
+                | Command::AgentAnswer { .. }
+                | Command::TrustFolder { .. }
+                | Command::AgentHandoff { .. }
         ) && self.client_in_pane(client)
         {
             return Err(IN_PANE.into());
@@ -488,6 +491,9 @@ impl Server {
             Command::AgentPrompt { pane, text } => self.agent_prompt(pane, &text)?,
             Command::AgentInterrupt { pane } => self.agent_interrupt(pane)?,
             Command::TrustFolder { pane } => self.trust_folder(pane)?,
+            Command::AgentHandoff { pane, provider } => {
+                self.agent_handoff(pane, &provider, false)?
+            }
             Command::AgentAnswer {
                 pane,
                 request_id,

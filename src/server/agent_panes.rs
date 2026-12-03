@@ -58,14 +58,14 @@ impl Server {
     }
 
     /// Whether the folder `spec` runs in is trusted, read fresh from disk.
-    fn folder_trusted(&mut self, spec: &AgentSpec) -> bool {
+    pub(super) fn folder_trusted(&mut self, spec: &AgentSpec) -> bool {
         self.trust.reload();
         spec.workdir().is_some_and(|dir| self.trust.contains(&dir))
     }
 
     /// The notice an agent in an untrusted folder starts with. Short: the web
     /// client shows a banner with a "Trust folder" button as well.
-    fn untrusted_notice(spec: &AgentSpec) -> Value {
+    pub(super) fn untrusted_notice(spec: &AgentSpec) -> Value {
         let dir = spec
             .workdir()
             .map_or_else(|| "this folder".into(), |d| d.display().to_string());
@@ -164,7 +164,7 @@ impl Server {
     /// in it needs them (no hooks, no perch MCP server), and its tools should
     /// not drive perch. `PERCH_PANE` without the token makes a `perch` call
     /// from it fail instead of acting as the pane.
-    fn agent_env(&self, pane: PaneId, parent: Option<PaneId>) -> Vec<(String, String)> {
+    pub(super) fn agent_env(&self, pane: PaneId, parent: Option<PaneId>) -> Vec<(String, String)> {
         let mut env = vec![
             ("PERCH_ENV".into(), self.env.clone()),
             ("PERCH".into(), "1".into()),
@@ -193,6 +193,7 @@ impl Server {
         let id = self.next_pane();
         let token = PaneToken::generate().map_err(|e| format!("pane token: {e}"))?;
         let mut agent = AgentPane::new(agent::new_agent_id(), spec);
+        agent.preset = label.to_string();
         agent.start(id, &self.agent_env(id, parent), self.events.clone())?;
         if let Some(store) = self.store.as_mut() {
             store.add_agent(&agent.id, label, &agent.spec, now_ms());
@@ -224,10 +225,18 @@ impl Server {
 
     fn restore_agent(&mut self, stored: store::StoredAgent) -> Result<(), String> {
         let mut spec = stored.spec;
+        // After a handoff (#55) the current provider runs from another preset
+        // than the pane's label, and other providers are parked.
+        let (preset_name, parked) = stored
+            .legs
+            .as_deref()
+            .map(super::handoff::parse_legs)
+            .unwrap_or_default();
+        let preset_name = preset_name.unwrap_or_else(|| stored.label.clone());
         // The command and env come from the preset as it is now (the env is
         // never stored), so a stored command line can't outlive a fixed
         // preset. Either way the command is checked again.
-        if let Some(preset) = self.cfg.preset(&stored.label)
+        if let Some(preset) = self.cfg.preset(&preset_name)
             && preset.agent.as_deref() == Some(spec.provider.as_str())
         {
             let current = self.agent_spec(preset, spec.provider.clone(), None, None);
@@ -240,6 +249,8 @@ impl Server {
         let id = self.next_pane();
         let token = PaneToken::generate().map_err(|e| format!("pane token: {e}"))?;
         let mut agent = AgentPane::new(stored.id.clone(), spec);
+        agent.preset = preset_name;
+        agent.parked = parked;
         agent.session_id = stored
             .session_id
             .clone()
@@ -297,7 +308,7 @@ impl Server {
         Ok(())
     }
 
-    fn agent_mut(&mut self, pane: PaneId) -> Result<&mut AgentPane, String> {
+    pub(super) fn agent_mut(&mut self, pane: PaneId) -> Result<&mut AgentPane, String> {
         self.panes
             .get_mut(&pane)
             .ok_or_else(|| format!("no pane {pane}"))?
@@ -433,6 +444,12 @@ impl Server {
             return Some(self.trust_folder(pane));
         }
         let (word, rest) = text.split_once(' ').unwrap_or((text, ""));
+        if word == "/handoff" {
+            if !outside {
+                return Some(Err(super::state::IN_PANE.into()));
+            }
+            return Some(self.agent_handoff(pane, rest.trim(), false));
+        }
         let decision = match word {
             "/allow" => AgentDecision::Allow,
             "/deny" => AgentDecision::Deny,
@@ -567,6 +584,15 @@ impl Server {
             if let Some(object) = event.as_object_mut() {
                 object.insert("id".into(), id.into());
                 object.insert("ts".into(), ts.into());
+                // Which provider produced it: a thread can move between them.
+                object
+                    .entry("provider")
+                    .or_insert_with(|| agent.spec.provider.clone().into());
+            }
+            if event["kind"] == "limit"
+                && let Some(limit) = agent.limit.as_mut()
+            {
+                limit.event = id;
             }
             let request = event["request_id"].as_str().unwrap_or("").to_string();
             if event["kind"] == "permission"
@@ -638,6 +664,9 @@ impl Server {
         }
         self.agent_emit(pane, events.clone());
         self.agent_state(pane, &events, before != after);
+        if events.iter().any(|e| e["kind"] == "limit") {
+            self.auto_fallback(pane);
+        }
     }
 
     /// Map agent events onto the pane's state and rings, like hooks do for
@@ -648,7 +677,16 @@ impl Server {
         };
         let agent = p.agent.as_deref().unwrap();
         let mut ring = None;
-        if let Some(first) = agent.pending.first() {
+        if let Some(limit) = events.iter().find(|e| e["kind"] == "limit") {
+            let provider = limit["provider"].as_str().unwrap_or("the agent");
+            ring = Some((
+                RingKind::Attention,
+                format!(
+                    "{} hit its usage limit: continue on another provider?",
+                    super::handoff::provider_name(provider)
+                ),
+            ));
+        } else if let Some(first) = agent.pending.first() {
             if events.iter().any(|e| e["kind"] == "permission") {
                 let what = agent::summary(&first.meta.tool_name, &first.meta.input);
                 ring = Some((

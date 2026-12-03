@@ -21,7 +21,7 @@ use std::thread;
 use serde_json::{Value, json};
 
 use crate::layout::PaneId;
-use crate::proto::{AgentDecision, AgentMeta, PendingPermission};
+use crate::proto::{AgentDecision, AgentLimit, AgentMeta, PendingPermission};
 
 use super::ServerEvent;
 
@@ -239,6 +239,20 @@ pub struct Pending {
     pub suggestions: Vec<Value>,
 }
 
+/// A provider this thread ran on before a handoff (#55), kept so the thread
+/// can switch back to it and resume that provider's own session.
+#[derive(Debug, Clone)]
+pub struct Parked {
+    /// The preset it ran from: its command and env are read from it again.
+    pub preset: String,
+    pub spec: AgentSpec,
+    pub session_id: Option<String>,
+    /// The id of the last event before the switch: what came after is new to it.
+    pub left_at: u64,
+    /// It stopped at a usage limit: never switched back to automatically.
+    pub limited: bool,
+}
+
 struct Proc {
     child: Child,
     stdin: SyncSender<Vec<u8>>,
@@ -273,6 +287,15 @@ pub struct AgentPane {
     stderr: Arc<Mutex<VecDeque<u8>>>,
     /// The `codex app-server` session state; None for Claude.
     codex: Option<codex::Codex>,
+    /// The preset the current provider runs from (the pane's label at first).
+    pub preset: String,
+    /// Providers the thread ran on before (#55), one entry per provider.
+    pub parked: Vec<Parked>,
+    /// The provider stopped at a usage limit (see `AgentMeta::limit`).
+    pub limit: Option<AgentLimit>,
+    /// Claude reported a usage limit during the turn: `(reason, resets_at)`,
+    /// turned into a `limit` event when the turn's result arrives.
+    limit_hit: Option<(String, Option<u64>)>,
 }
 
 impl AgentPane {
@@ -293,7 +316,45 @@ impl AgentPane {
             next_number: 1,
             stderr: Arc::default(),
             codex: None,
+            preset: String::new(),
+            parked: Vec::new(),
+            limit: None,
+            limit_hit: None,
         }
+    }
+
+    /// Forget the old provider's protocol state before another one starts in
+    /// this pane (#55).
+    pub fn reset_protocol(&mut self) {
+        self.codex = None;
+        self.limit_hit = None;
+        self.limit = None;
+        self.model = None;
+    }
+
+    /// The `limit` event for a usage-limit stop of the current provider; also
+    /// keeps it as `limit` (its event id is filled in when it is numbered).
+    pub fn limit_event(&mut self, reason: &str, resets_at: Option<u64>) -> Value {
+        let provider = self.spec.provider.clone();
+        let reason = clip(reason, 100);
+        self.limit = Some(AgentLimit {
+            provider: provider.clone(),
+            event: 0,
+            reason: reason.clone(),
+            resets_at,
+        });
+        let offer: Vec<&str> = PROVIDERS
+            .iter()
+            .copied()
+            .filter(|p| *p != provider)
+            .collect();
+        json!({
+            "kind": "limit",
+            "provider": provider,
+            "reason": reason,
+            "resets_at": resets_at,
+            "offer": offer,
+        })
     }
 
     pub fn running(&self) -> bool {
@@ -431,6 +492,8 @@ impl AgentPane {
         if text.len() > MAX_PROMPT {
             return Err(format!("prompt longer than {MAX_PROMPT} bytes"));
         }
+        // Trying again on the same provider: the offer to switch goes away.
+        self.limit = None;
         if self.spec.provider == "codex" {
             self.codex_prompt(text)?;
             self.busy = true;
@@ -591,6 +654,15 @@ impl AgentPane {
             },
             "assistant" => {
                 self.busy = true;
+                // A usage or rate limit stop (Claude Code 2.1: the SDK
+                // assistant message's `error: "rate_limit"`, with `api_error`
+                // naming which, e.g. `usage_limit_reached`, and the limit's
+                // reset in `api_error_params.rate_limit_info.resetsAt`).
+                if str_at(&message, "error") == Some("rate_limit") {
+                    let reason = str_at(&message, "api_error").unwrap_or("rate_limit");
+                    let resets = message["api_error_params"]["rate_limit_info"]["resetsAt"].as_u64();
+                    self.limit_hit = Some((reason.into(), resets));
+                }
                 for block in content_blocks(&message) {
                     match str_at(block, "type") {
                         Some("text") => {
@@ -621,6 +693,15 @@ impl AgentPane {
                     }
                 }
             }
+            // `rate_limit_info.status: "rejected"`: the plan's limit refused
+            // a request.
+            "rate_limit_event" => {
+                let info = &message["rate_limit_info"];
+                if str_at(info, "status") == Some("rejected") {
+                    let reason = str_at(info, "rateLimitType").unwrap_or("usage_limit_reached");
+                    self.limit_hit = Some((reason.into(), info["resetsAt"].as_u64()));
+                }
+            }
             "result" => {
                 self.busy = false;
                 self.take_session(&message, &mut out);
@@ -632,6 +713,9 @@ impl AgentPane {
                     "duration_ms": message.get("duration_ms").and_then(Value::as_u64),
                     "cost_usd": message.get("total_cost_usd").and_then(Value::as_f64),
                 }));
+                if let Some((reason, resets)) = self.limit_hit.take() {
+                    out.push(self.limit_event(&reason, resets));
+                }
             }
             "control_request" => {
                 let request_id = str_at(&message, "request_id").unwrap_or("");
@@ -839,6 +923,12 @@ impl AgentPane {
             busy: self.busy,
             running: self.running(),
             pending: self.pending.iter().map(|p| p.meta.clone()).collect(),
+            limit: self.limit.clone(),
+            parked: self
+                .parked
+                .iter()
+                .map(|p| p.spec.provider.clone())
+                .collect(),
         }
     }
 }
@@ -1192,6 +1282,31 @@ pub fn render(event: &Value) -> String {
             text("model")
         ),
         "notice" => format!("{DIM}[perch] {}{RESET}", text("text")),
+        "limit" => {
+            let offer: Vec<String> = event["offer"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|p| format!("/handoff {}", plain(p)))
+                .collect();
+            format!(
+                "\x1b[1;33m! {} stopped at a usage limit ({}).{RESET} {DIM}{} continues this thread elsewhere{RESET}",
+                text("provider"),
+                text("reason"),
+                offer.join(" or ")
+            )
+        }
+        "handoff" => format!(
+            "\x1b[1;36m==== continued on {} (from {}){} ===={RESET}",
+            text("to"),
+            text("from"),
+            if event["resumed"] == true {
+                ", its own session resumed"
+            } else {
+                ""
+            }
+        ),
         _ => String::new(),
     }
 }

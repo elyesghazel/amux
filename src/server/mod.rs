@@ -5,6 +5,7 @@ mod agent_panes;
 mod agents;
 mod claude;
 mod client;
+mod handoff;
 mod listen;
 mod remote;
 mod session;

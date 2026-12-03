@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # A stand-in for `claude -p` in stream-json mode with the stdio control
 # protocol, for tests. "touch NAME" asks for Bash permission and creates
-# NAME when allowed; "hang" asks and never finishes; anything else is echoed.
+# NAME when allowed; "hang" asks and never finishes; "limit" stops at a usage
+# limit the way Claude Code 2.1 reports one; anything else is echoed.
 import json, os, sys, uuid
 
 args = sys.argv[1:]
@@ -76,12 +77,29 @@ for line in sys.stdin:
                     {"type": "setMode", "mode": "acceptEdits", "destination": "session"},
                     {"type": "setMode", "mode": "bypassPermissions", "destination": "session"},
                     {"type": "setMode", "mode": "plan", "destination": "session"}]}})
+        elif text == "limit":
+            # Claude Code 2.1: a rejected rate_limit_event, then the turn's
+            # assistant message carrying error "rate_limit" and api_error
+            # "usage_limit_reached", then an error result.
+            info = {"status": "rejected", "resetsAt": 1767225600, "rateLimitType": "five_hour"}
+            out({"type": "rate_limit_event", "rate_limit_info": info, "uuid": str(uuid.uuid4()),
+                 "session_id": session})
+            out({"type": "assistant", "session_id": session, "error": "rate_limit",
+                 "api_error": "usage_limit_reached",
+                 "api_error_params": {"rate_limit_info": info},
+                 "message": {"content": [{"type": "text",
+                                          "text": "You've hit your limit \u00b7 resets 1am"}]}})
+            out({"type": "result", "subtype": "success", "is_error": True,
+                 "result": "You've hit your limit \u00b7 resets 1am", "session_id": session,
+                 "duration_ms": 5, "total_cost_usd": 0.0})
         elif text.startswith("flood "):
             # Many lines at once, as fast as perch takes them.
             for i in range(int(text.split()[1])):
                 out({"type": "assistant", "session_id": session,
                      "message": {"content": [{"type": "text", "text": f"line {i}"}]}})
             finish("flooded")
+        elif text.startswith("[perch]"):
+            finish("echo: " + text[:60])  # a handoff transcript
         else:
             finish("echo: " + text)
     elif kind == "control_response":

@@ -9,7 +9,8 @@
 #
 # "touch NAME" asks to run a command and creates NAME when accepted, "patch
 # NAME" asks to apply a file change that creates NAME, "hang" asks and never
-# finishes; anything else is echoed back as an agent message.
+# finishes; "limit" fails the turn with the usageLimitExceeded error; anything
+# else is echoed back as an agent message.
 import json, os, sys, uuid
 
 args = sys.argv[1:]
@@ -126,6 +127,13 @@ for line in sys.stdin:
         out({"method": "turn/started", "params": {"threadId": thread, "turn": {"id": turn,
              "items": [], "status": "inProgress"}}})
         word = text.split()[0]
+        if text == "limit":
+            out({"method": "turn/completed", "params": {"threadId": thread, "turn": {
+                "id": turn, "rootTurnId": None, "items": [], "itemsView": "notLoaded",
+                "status": "failed", "error": {"message": "You've hit your usage limit.",
+                "codexErrorInfo": "usageLimitExceeded", "additionalDetails": None},
+                "startedAt": 1, "completedAt": 2, "durationMs": 5}}})
+            continue
         if word in ("touch", "patch") or text == "hang":
             name = text.split()[1] if text != "hang" else "never"
             item = f"call_{count}"
@@ -152,7 +160,7 @@ for line in sys.stdin:
         else:
             item_note("item/completed", {"type": "reasoning", "id": f"rs_{count}",
                       "summary": ["Echoing the prompt."], "content": []}, turn)
-            finish(turn, "echo: " + text)
+            finish(turn, "echo: " + (text[:60] if text.startswith("[perch]") else text))
     elif method == "turn/interrupt":
         need(params, "threadId", "turnId")
         out({"id": message["id"], "result": {}})

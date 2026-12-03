@@ -135,6 +135,11 @@ pub struct AgentsConfig {
     pub control_any: bool,
     /// Ask before an agent's spawn/send/close tool call (Claude's own permission prompt).
     pub ask_before_spawn: bool,
+    /// Providers an agent pane continues on, in order, when its provider
+    /// stops at a usage limit (e.g. `["codex"]`). Empty (the default): the
+    /// pane only offers it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fallback: Vec<String>,
 }
 
 impl Default for AgentsConfig {
@@ -147,6 +152,7 @@ impl Default for AgentsConfig {
             max_depth: 2,
             control_any: false,
             ask_before_spawn: true,
+            fallback: Vec::new(),
         }
     }
 }

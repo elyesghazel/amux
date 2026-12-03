@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS pending (
     event INTEGER NOT NULL,
     PRIMARY KEY (agent, request_id)
 ) WITHOUT ROWID;
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 ";
 
 /// An agent that was open when the daemon stopped.
@@ -68,6 +68,8 @@ pub struct StoredAgent {
     pub last_id: u64,
     /// Requests that were open: nobody can answer them any more.
     pub pending: Vec<String>,
+    /// The current preset and the parked providers after a handoff (#55), as JSON.
+    pub legs: Option<String>,
 }
 
 pub struct Store {
@@ -116,6 +118,14 @@ impl Store {
         db.pragma_update(None, "secure_delete", "ON")?;
         db.execute_batch(SCHEMA)
             .context("creating the agent store")?;
+        // Version 2 (#55): the providers a thread was handed between.
+        let has_legs = db
+            .prepare("SELECT 1 FROM pragma_table_info('agents') WHERE name = 'legs'")?
+            .exists([])?;
+        if !has_legs {
+            db.execute_batch("ALTER TABLE agents ADD COLUMN legs TEXT;")
+                .context("upgrading the agent store")?;
+        }
         let store = Self {
             db,
             failed: false,
@@ -169,6 +179,33 @@ impl Store {
             params![agent, session],
         );
         self.check("saving a session id", result);
+    }
+
+    /// The agent moved to another provider (#55): its current provider and
+    /// settings, its session, and the providers it can switch back to.
+    pub fn set_provider(
+        &mut self,
+        agent: &str,
+        spec: &AgentSpec,
+        session: Option<&str>,
+        legs: &str,
+    ) {
+        let program = serde_json::to_string(&spec.program).unwrap_or_else(|_| "[]".into());
+        let session = session.filter(|s| super::agent::valid_session_id(s));
+        let result = self.db.execute(
+            "UPDATE agents SET provider = ?2, program = ?3, model = ?4, permission_mode = ?5,
+                 session_id = ?6, legs = ?7 WHERE id = ?1",
+            params![
+                agent,
+                spec.provider,
+                program,
+                spec.model,
+                spec.permission_mode,
+                session,
+                legs
+            ],
+        );
+        self.check("saving a handoff", result);
     }
 
     /// Append numbered events and track which permission requests are open,
@@ -349,7 +386,7 @@ impl Store {
         let result = (|| {
             let mut query = self.db.prepare(
                 "SELECT id, label, provider, program, cwd, model, permission_mode, session_id,
-                        (SELECT MAX(id) FROM events WHERE agent = agents.id)
+                        (SELECT MAX(id) FROM events WHERE agent = agents.id), legs
                  FROM agents WHERE closed_ms IS NULL ORDER BY created_ms, id",
             )?;
             let agents = query
@@ -370,6 +407,7 @@ impl Store {
                         session_id: row.get(7)?,
                         last_id: row.get::<_, Option<i64>>(8)?.unwrap_or(0) as u64,
                         pending: Vec::new(),
+                        legs: row.get(9)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
