@@ -561,13 +561,16 @@ fn conv(c: vt100::Color) -> Color {
     }
 }
 
+/// Draws the PTY grid from the top left. Another client may own the PTY size:
+/// a larger grid is clipped to `area`, a smaller one is padded with blanks.
 fn render_screen(buf: &mut Buffer, area: Rect, screen: &vt100::Screen) {
     for row in 0..area.height {
         for col in 0..area.width {
-            let Some(cell) = screen.cell(row, col) else {
+            let Some(out) = buf.cell_mut((area.x + col, area.y + row)) else {
                 continue;
             };
-            let Some(out) = buf.cell_mut((area.x + col, area.y + row)) else {
+            let Some(cell) = screen.cell(row, col) else {
+                out.reset();
                 continue;
             };
             if cell.is_wide_continuation() {
@@ -1064,5 +1067,49 @@ fn draw_overlay(f: &mut Frame, app: &App) {
                 },
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::buffer::Cell;
+
+    use super::*;
+
+    fn rows(buf: &Buffer, area: Rect) -> Vec<String> {
+        (area.y..area.y + area.height)
+            .map(|y| {
+                (area.x..area.x + area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn other_sized_pty_is_clipped_or_padded_without_stale_cells() {
+        let mut parser = vt100::Parser::new(4.try_into().unwrap(), 10.try_into().unwrap(), 0);
+        parser.process(b"0123456789\r\nsecond\r\nthird\r\nfourth");
+
+        let small = Rect::new(1, 1, 5, 2);
+        let mut buf = Buffer::filled(Rect::new(0, 0, 8, 4), Cell::new("X"));
+        render_screen(&mut buf, small, parser.screen());
+        assert_eq!(rows(&buf, small), ["01234", "secon"]);
+        assert_eq!(buf[(6, 1)].symbol(), "X");
+
+        let large = Rect::new(0, 0, 14, 6);
+        let mut buf = Buffer::filled(large, Cell::new("X"));
+        render_screen(&mut buf, large, parser.screen());
+        assert_eq!(
+            rows(&buf, large),
+            [
+                "0123456789    ",
+                "second        ",
+                "third         ",
+                "fourth        ",
+                "              ",
+                "              ",
+            ]
+        );
     }
 }

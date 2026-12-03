@@ -24,6 +24,26 @@ use super::{ClientId, ServerEvent};
 
 const DEFAULT_NOMINAL: Rect = Rect::new(0, 0, 160, 48);
 const OUTPUT_FRAME_BYTES: usize = 64 * 1024;
+/// Minimum time between PTY resizes caused by a change of size owner.
+pub(super) const OWNER_DEBOUNCE: Duration = Duration::from_millis(300);
+
+/// What one attached client looks at and the pane sizes its layout wants.
+#[derive(Default)]
+struct ClientView {
+    focus: Option<PaneId>,
+    window_focused: bool,
+    sizes: HashMap<PaneId, (u16, u16)>,
+}
+
+/// Which client sizes a pane's PTY, like tmux `window-size latest`.
+#[derive(Default)]
+struct Sizing {
+    owner: Option<ClientId>,
+    /// Last PTY resize caused by an ownership change.
+    flipped: Option<Instant>,
+    /// When a debounced ownership resize is applied.
+    due: Option<Instant>,
+}
 
 pub(super) struct Workspace {
     id: WorkspaceId,
@@ -44,6 +64,10 @@ pub(super) struct Server {
     next_pane: PaneId,
     events: SyncSender<ServerEvent>,
     clients: HashMap<ClientId, Client>,
+    views: HashMap<ClientId, ClientView>,
+    sizing: HashMap<PaneId, Sizing>,
+    /// The client that most recently typed or focused its window.
+    active_client: Option<ClientId>,
     pending_output: HashMap<PaneId, Vec<u8>>,
     socket: PathBuf,
     env: String,
@@ -68,6 +92,9 @@ impl Server {
             next_pane: 1,
             events,
             clients: HashMap::new(),
+            views: HashMap::new(),
+            sizing: HashMap::new(),
+            active_client: None,
             pending_output: HashMap::new(),
             focused: None,
             socket,
@@ -115,7 +142,16 @@ impl Server {
         self.focused.and_then(|id| self.ws_of(id)).unwrap_or(0)
     }
 
-    pub fn ack_ring(&mut self, pane: PaneId) {
+    /// A client looked at a ring. Without `dismiss`, it only counts when the
+    /// client's focused pane is this one and its window has focus.
+    pub fn ack_ring(&mut self, client: ClientId, pane: PaneId, dismiss: bool) {
+        let looking = self
+            .views
+            .get(&client)
+            .is_some_and(|v| v.window_focused && v.focus == Some(pane));
+        if !(dismiss || looking) {
+            return;
+        }
         if self
             .panes
             .get_mut(&pane)
@@ -124,6 +160,28 @@ impl Server {
         {
             self.publish_state();
         }
+    }
+
+    pub fn client_focus(
+        &mut self,
+        client: ClientId,
+        pane: PaneId,
+        window_focused: bool,
+        now: Instant,
+    ) {
+        if let Some(view) = self.views.get_mut(&client) {
+            view.focus = Some(pane);
+            view.window_focused = window_focused;
+        }
+        self.focus(pane);
+        if window_focused {
+            self.claim(client, pane, now);
+        }
+    }
+
+    pub fn client_input(&mut self, client: ClientId, pane: PaneId, bytes: &[u8], now: Instant) {
+        self.claim(client, pane, now);
+        self.input(pane, bytes);
     }
 
     pub fn input(&mut self, pane: PaneId, bytes: &[u8]) {
@@ -140,34 +198,110 @@ impl Server {
         }
     }
 
-    pub fn resize(&mut self, report: ResizeReport) {
+    /// The attached client whose reports size this pane, if any.
+    pub(super) fn owner(&self, pane: PaneId) -> Option<ClientId> {
+        self.sizing
+            .get(&pane)
+            .and_then(|s| s.owner)
+            .filter(|c| self.clients.contains_key(c))
+    }
+
+    /// Unowned panes follow the most recently active client. Only when no
+    /// attached client was ever active does any client's report apply.
+    fn may_size(&self, client: ClientId, pane: PaneId) -> bool {
+        match self.owner(pane) {
+            Some(owner) => owner == client,
+            None => self
+                .active_client
+                .filter(|c| self.clients.contains_key(c))
+                .is_none_or(|c| c == client),
+        }
+    }
+
+    /// The client became active in `pane` and takes its size. Resizes caused
+    /// by ownership changes are at least OWNER_DEBOUNCE apart.
+    fn claim(&mut self, client: ClientId, pane: PaneId, now: Instant) {
+        if !self.panes.contains_key(&pane) || !self.clients.contains_key(&client) {
+            return;
+        }
+        self.active_client = Some(client);
+        let sizing = self.sizing.entry(pane).or_default();
+        if sizing.owner == Some(client) {
+            return;
+        }
+        sizing.owner = Some(client);
+        let resized = match (sizing.due, sizing.flipped) {
+            (Some(_), _) => false,
+            (None, Some(at)) if now < at + OWNER_DEBOUNCE => {
+                sizing.due = Some(at + OWNER_DEBOUNCE);
+                false
+            }
+            (None, _) => self.fit_owner(pane, now),
+        };
+        if resized {
+            self.publish_state();
+        } else {
+            self.announce_size(pane, now);
+        }
+    }
+
+    /// Resize the PTY to the owner's last reported size for it.
+    fn fit_owner(&mut self, pane: PaneId, now: Instant) -> bool {
+        let Some(owner) = self.owner(pane) else {
+            return false;
+        };
+        let Some(&(rows, cols)) = self.views.get(&owner).and_then(|v| v.sizes.get(&pane)) else {
+            return false;
+        };
+        let resized = self.resize_pty(pane, rows, cols, now);
+        if resized && let Some(sizing) = self.sizing.get_mut(&pane) {
+            sizing.flipped = Some(now);
+        }
+        resized
+    }
+
+    /// Apply ownership resizes whose debounce has run out.
+    pub fn resize_due(&mut self, now: Instant) {
+        let due: Vec<PaneId> = self
+            .sizing
+            .iter()
+            .filter(|(_, s)| s.due.is_some_and(|due| due <= now))
+            .map(|(&id, _)| id)
+            .collect();
+        let mut changed = false;
+        for pane in due {
+            self.sizing.get_mut(&pane).unwrap().due = None;
+            changed |= self.fit_owner(pane, now);
+        }
+        if changed {
+            self.publish_state();
+        }
+    }
+
+    pub fn next_due(&self) -> Option<Instant> {
+        self.sizing.values().filter_map(|s| s.due).min()
+    }
+
+    pub fn resize(&mut self, client: ClientId, report: ResizeReport, now: Instant) {
         let Some(wi) = self.workspaces.iter().position(|ws| ws.id == report.ws) else {
             return;
         };
-        self.workspaces[wi].nominal = report.area.into();
+        if let Some(view) = self.views.get_mut(&client) {
+            for size in &report.panes {
+                view.sizes.insert(size.id, (size.rows, size.cols));
+            }
+        }
+        if self.may_size(client, self.workspaces[wi].focus) {
+            self.workspaces[wi].nominal = report.area.into();
+        }
         let mut changed = false;
         for size in report.panes {
+            // A pending ownership resize picks up the latest report when due.
             if self.workspaces[wi].root.contains(size.id)
-                && let Some(p) = self.panes.get_mut(&size.id)
-                && p.resize(size.rows, size.cols)
+                && self.may_size(client, size.id)
+                && self.sizing.get(&size.id).is_none_or(|s| s.due.is_none())
             {
-                let (rows, cols) = p.size;
-                let epoch = p.epoch;
-                let now = Instant::now();
-                // Queue the resize at the same byte boundary that the server
-                // parser used, including bytes still awaiting coalescing.
-                self.flush_pane(size.id, now);
-                self.stream(
-                    size.id,
-                    &ServerMsg::Size {
-                        pane: size.id,
-                        rows,
-                        cols,
-                        epoch,
-                    },
-                    now,
-                );
-                changed = true;
+                changed |= self.resize_pty(size.id, size.rows, size.cols, now);
             }
         }
         if changed {
@@ -175,7 +309,38 @@ impl Server {
         }
     }
 
-    pub fn command(&mut self, command: Command) -> Result<(), String> {
+    /// Resize the PTY and its parser, and tell clients in stream order.
+    fn resize_pty(&mut self, pane: PaneId, rows: u16, cols: u16, now: Instant) -> bool {
+        if !self
+            .panes
+            .get_mut(&pane)
+            .is_some_and(|p| p.resize(rows, cols))
+        {
+            return false;
+        }
+        // Queue the resize at the same byte boundary that the server parser
+        // used, including bytes still awaiting coalescing.
+        self.flush_pane(pane, now);
+        self.announce_size(pane, now);
+        true
+    }
+
+    fn announce_size(&mut self, pane: PaneId, now: Instant) {
+        let Some(p) = self.panes.get(&pane) else {
+            return;
+        };
+        let (rows, cols) = p.size;
+        let message = ServerMsg::Size {
+            pane,
+            rows,
+            cols,
+            epoch: p.epoch,
+            owner: self.owner(pane),
+        };
+        self.stream(pane, &message, now);
+    }
+
+    pub fn command(&mut self, client: ClientId, command: Command) -> Result<(), String> {
         match command {
             Command::NewWorkspace {
                 preset,
@@ -205,6 +370,7 @@ impl Server {
                     self.spawn(&preset, cwd, rows, cols)?
                 };
                 let wi = self.add_workspace(pane, None, area);
+                self.own(client, pane);
                 self.spawned(pane, wi, true, false);
             }
             Command::Split {
@@ -218,6 +384,7 @@ impl Server {
                 let cwd = self.focused_cwd(Some(pane));
                 let id = self.spawn(&preset, cwd, rows, cols)?;
                 self.workspaces[wi].root.split(pane, id, split);
+                self.own(client, id);
                 self.spawned(id, wi, true, false);
             }
             Command::Close { pane } => self.close_pane(pane),
@@ -237,6 +404,14 @@ impl Server {
         Ok(())
     }
 
+    /// The client created the pane at its own layout's size.
+    fn own(&mut self, client: ClientId, pane: PaneId) {
+        if self.clients.contains_key(&client) {
+            self.active_client = Some(client);
+            self.sizing.entry(pane).or_default().owner = Some(client);
+        }
+    }
+
     pub(super) fn spawned(&mut self, pane: PaneId, wi: usize, activate: bool, agent: bool) {
         if activate {
             self.focused = Some(pane);
@@ -252,6 +427,7 @@ impl Server {
 
     pub fn attach(&mut self, id: ClientId, client: Client) {
         self.clients.insert(id, client);
+        self.views.insert(id, ClientView::default());
         self.send_to(
             id,
             ServerMsg::Welcome {
@@ -286,6 +462,20 @@ impl Server {
 
     pub fn detach(&mut self, id: ClientId) {
         self.clients.remove(&id);
+        self.forget_client(id);
+    }
+
+    /// Panes the client owned keep their size until another client claims them.
+    fn forget_client(&mut self, id: ClientId) {
+        self.views.remove(&id);
+        if self.active_client == Some(id) {
+            self.active_client = None;
+        }
+        for sizing in self.sizing.values_mut() {
+            if sizing.owner == Some(id) {
+                sizing.owner = None;
+            }
+        }
     }
 
     pub fn has_client(&self, id: ClientId) -> bool {
@@ -473,6 +663,10 @@ impl Server {
     pub fn close_pane(&mut self, id: PaneId) {
         let Some(wi) = self.ws_of(id) else { return };
         self.pending_output.remove(&id);
+        self.sizing.remove(&id);
+        for view in self.views.values_mut() {
+            view.sizes.remove(&id);
+        }
         for client in self.clients.values_mut() {
             client.unsubscribe(id);
         }
@@ -587,7 +781,15 @@ impl Server {
     }
 
     pub fn flush_streams(&mut self, now: Instant) {
-        self.clients.retain(|_, client| !client.timed_out(now));
+        let timed_out: Vec<ClientId> = self
+            .clients
+            .iter()
+            .filter(|(_, client)| client.timed_out(now))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in timed_out {
+            self.detach(id);
+        }
         for (pane, bytes) in std::mem::take(&mut self.pending_output) {
             self.stream(
                 pane,
@@ -819,9 +1021,204 @@ fn run_notification(mut command: ProcessCommand, timeout: Duration) -> io::Resul
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixStream;
     use std::os::unix::process::ExitStatusExt;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc::{self, Receiver};
 
+    use super::super::client::Packet;
     use super::*;
+    use crate::proto::{Area, PaneSize};
+
+    const A: ClientId = 1;
+    const B: ClientId = 2;
+
+    struct Fixture {
+        server: Server,
+        pane: PaneId,
+        _events: Receiver<ServerEvent>,
+        _clients: Vec<(UnixStream, Receiver<Packet>)>,
+    }
+
+    /// A server with one pane (10x40) and two attached clients, A and B.
+    fn fixture() -> Fixture {
+        let (events, rx) = mpsc::sync_channel(1024);
+        let missing = std::env::temp_dir().join(format!("perch-sizing-{}", std::process::id()));
+        let claude = ClaudeFiles {
+            settings: missing.join("settings.json"),
+            mcp: None,
+        };
+        let mut server = Server::new(
+            Config::default(),
+            events,
+            missing.join("test.sock"),
+            "test".into(),
+            claude,
+        );
+        let preset = Preset {
+            name: "sleep".into(),
+            command: vec!["sleep".into(), "30".into()],
+            claude_hooks: false,
+            env: Default::default(),
+        };
+        let pane = server
+            .spawn_preset(preset, None, 10, 40, None, None, None)
+            .unwrap();
+        server.add_workspace(pane, None, Rect::new(0, 0, 42, 12));
+        let mut clients = vec![];
+        for id in [A, B] {
+            let (socket, peer) = UnixStream::pair().unwrap();
+            let (writer, packets) = mpsc::sync_channel(1);
+            server.attach(
+                id,
+                Client::new(socket, writer, Arc::new(AtomicBool::new(true))),
+            );
+            clients.push((peer, packets));
+        }
+        Fixture {
+            server,
+            pane,
+            _events: rx,
+            _clients: clients,
+        }
+    }
+
+    impl Fixture {
+        fn report(&mut self, client: ClientId, rows: u16, cols: u16, now: Instant) {
+            let report = ResizeReport {
+                ws: self.pane,
+                area: Area {
+                    width: cols + 2,
+                    height: rows + 2,
+                },
+                panes: vec![PaneSize {
+                    id: self.pane,
+                    rows,
+                    cols,
+                }],
+            };
+            self.server.resize(client, report, now);
+        }
+
+        fn input(&mut self, client: ClientId, now: Instant) {
+            self.server.client_input(client, self.pane, b"x", now);
+        }
+
+        fn size(&self) -> (u16, u16) {
+            self.server.panes[&self.pane].size
+        }
+
+        fn epoch(&self) -> u32 {
+            self.server.panes[&self.pane].epoch
+        }
+    }
+
+    #[test]
+    fn input_makes_a_client_the_size_owner() {
+        let mut f = fixture();
+        let t0 = Instant::now();
+        f.report(A, 48, 198, t0);
+        f.report(B, 22, 78, t0);
+        f.input(A, t0);
+        assert_eq!(f.server.owner(f.pane), Some(A));
+        assert_eq!(f.size(), (48, 198));
+
+        f.input(B, t0 + OWNER_DEBOUNCE);
+        assert_eq!(f.server.owner(f.pane), Some(B));
+        assert_eq!(f.size(), (22, 78));
+        // The owner's own layout changes apply at once.
+        f.report(B, 20, 70, t0 + OWNER_DEBOUNCE);
+        assert_eq!(f.size(), (20, 70));
+    }
+
+    #[test]
+    fn a_watching_client_never_takes_the_size() {
+        let mut f = fixture();
+        let t0 = Instant::now();
+        f.report(A, 48, 198, t0);
+        f.input(A, t0);
+        for i in 1..5 {
+            f.report(B, 22 + i, 78, t0);
+        }
+        f.server.client_focus(B, f.pane, false, t0);
+        assert_eq!(f.server.owner(f.pane), Some(A));
+        assert_eq!(f.size(), (48, 198));
+        assert_eq!(f.server.workspaces[0].nominal, Rect::new(0, 0, 200, 50));
+
+        // Focusing the pane in a focused window is activity, like typing.
+        f.server.client_focus(B, f.pane, true, t0 + OWNER_DEBOUNCE);
+        assert_eq!(f.server.owner(f.pane), Some(B));
+        assert_eq!(f.size(), (26, 78));
+        // The detached owner's panes keep their size.
+        f.server.detach(B);
+        assert_eq!(f.server.owner(f.pane), None);
+        assert_eq!(f.size(), (26, 78));
+    }
+
+    #[test]
+    fn ownership_flips_within_the_debounce_resize_the_pty_once() {
+        let mut f = fixture();
+        let t0 = Instant::now();
+        f.report(A, 48, 198, t0);
+        f.report(B, 22, 78, t0);
+        f.input(A, t0);
+        let start = f.epoch();
+
+        let t1 = t0 + OWNER_DEBOUNCE;
+        f.input(B, t1);
+        assert_eq!((f.size(), f.epoch()), ((22, 78), start + 1));
+        f.input(A, t1 + Duration::from_millis(100));
+        f.input(B, t1 + Duration::from_millis(150));
+        f.input(A, t1 + Duration::from_millis(200));
+        assert_eq!(f.server.owner(f.pane), Some(A));
+        assert_eq!((f.size(), f.epoch()), ((22, 78), start + 1));
+        assert_eq!(f.server.next_due(), Some(t1 + OWNER_DEBOUNCE));
+
+        f.server
+            .resize_due(t1 + OWNER_DEBOUNCE - Duration::from_millis(1));
+        assert_eq!(f.epoch(), start + 1);
+        f.server.resize_due(t1 + OWNER_DEBOUNCE);
+        assert_eq!((f.size(), f.epoch()), ((48, 198), start + 2));
+        assert_eq!(f.server.next_due(), None);
+    }
+
+    #[test]
+    fn ring_ack_counts_only_from_a_client_looking_at_the_pane() {
+        let mut f = fixture();
+        let t0 = Instant::now();
+        let ring = |f: &Fixture| f.server.panes[&f.pane].ring.is_some();
+        f.server
+            .panes
+            .get_mut(&f.pane)
+            .unwrap()
+            .set_ring(RingKind::Attention, "needs you".into());
+
+        f.server.ack_ring(A, f.pane, false);
+        f.server.client_focus(B, f.pane, false, t0);
+        f.server.ack_ring(B, f.pane, false);
+        assert!(ring(&f));
+
+        let rev = f.server.rev;
+        f.server.client_focus(A, f.pane, true, t0);
+        f.server.ack_ring(A, f.pane, false);
+        assert!(!ring(&f));
+        // Cleared in the shared state that every client receives.
+        assert!(f.server.rev > rev);
+        let ServerMsg::State { panes, .. } = f.server.state_message() else {
+            unreachable!()
+        };
+        assert!(panes.iter().all(|p| p.ring.is_none()));
+
+        // Dismissing from the inbox needs no focus.
+        f.server
+            .panes
+            .get_mut(&f.pane)
+            .unwrap()
+            .set_ring(RingKind::Done, "done".into());
+        f.server.ack_ring(B, f.pane, true);
+        assert!(!ring(&f));
+    }
 
     #[test]
     fn notify_command_kills_and_reaps_timed_out_child() {

@@ -121,8 +121,13 @@ pub enum ClientMsg {
         pane: PaneId,
         window_focused: bool,
     },
+    /// Without `dismiss`, the daemon clears the ring only when this client
+    /// reported the pane as focused in a focused window.
     AckRing {
         pane: PaneId,
+        /// Explicitly dismissed (inbox), not just looked at.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dismiss: bool,
     },
     Cmd {
         id: u64,
@@ -178,6 +183,8 @@ pub enum ServerMsg {
         rows: u16,
         cols: u16,
         epoch: u32,
+        /// Client whose reports size the PTY.
+        owner: Option<u64>,
     },
     Error {
         message: String,

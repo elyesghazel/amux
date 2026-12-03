@@ -419,6 +419,7 @@ fn scripted_pty_output_matches_client_screen_across_resize_and_reattach() {
                 epoch,
                 rows,
                 cols,
+                ..
             } => {
                 view.as_mut().unwrap().resize(epoch, rows, cols);
             }

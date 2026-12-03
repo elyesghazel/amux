@@ -83,22 +83,30 @@ fn run(server: &mut Server, events: Receiver<ServerEvent>) -> Option<(Sender<Val
             server.tick();
             next_tick = now + TICK;
         }
-        let deadline = next_tick.min(next_output);
+        server.resize_due(Instant::now());
+        let deadline = next_tick
+            .min(next_output)
+            .min(server.next_due().unwrap_or(next_tick));
         match events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(ServerEvent::Attach(id, client)) => server.attach(id, client),
             Ok(ServerEvent::Detach(id)) => server.detach(id),
             Ok(ServerEvent::Client(id, message)) if server.has_client(id) => match message {
-                ClientMsg::Input { pane, bytes } => server.input(pane, &bytes),
+                ClientMsg::Input { pane, bytes } => {
+                    server.client_input(id, pane, &bytes, Instant::now())
+                }
                 ClientMsg::Subscribe { panes } => server.subscribe(id, panes),
                 ClientMsg::Unsubscribe { panes } => server.unsubscribe(id, panes),
-                ClientMsg::ResizeReport(report) => server.resize(report),
-                ClientMsg::Focus { pane, .. } => server.focus(pane),
-                ClientMsg::AckRing { pane } => server.ack_ring(pane),
+                ClientMsg::ResizeReport(report) => server.resize(id, report, Instant::now()),
+                ClientMsg::Focus {
+                    pane,
+                    window_focused,
+                } => server.client_focus(id, pane, window_focused, Instant::now()),
+                ClientMsg::AckRing { pane, dismiss } => server.ack_ring(id, pane, dismiss),
                 ClientMsg::Cmd {
                     id: request,
                     command,
                 } => {
-                    let result = server.command(command).map(|()| Value::Null);
+                    let result = server.command(id, command).map(|()| Value::Null);
                     server.send_to(
                         id,
                         ServerMsg::Reply {

@@ -63,10 +63,12 @@ impl PaneView {
 
     pub fn resize(&mut self, epoch: u32, rows: u16, cols: u16) {
         if let Some(position) = &mut self.position {
-            self.parser.set_size(
-                rows.max(1).try_into().unwrap(),
-                cols.max(1).try_into().unwrap(),
-            );
+            let size = (rows.max(1), cols.max(1));
+            let (current_rows, current_cols) = self.parser.screen().size();
+            if size != (current_rows.get(), current_cols.get()) {
+                self.parser
+                    .set_size(size.0.try_into().unwrap(), size.1.try_into().unwrap());
+            }
             position.epoch = epoch;
         }
     }

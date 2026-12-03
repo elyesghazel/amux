@@ -482,7 +482,10 @@ impl App {
             && let Some(pane) = self.focused()
             && self.views.get(&pane).is_some_and(|p| p.meta.ring.is_some())
         {
-            (self.send)(ClientMsg::AckRing { pane });
+            (self.send)(ClientMsg::AckRing {
+                pane,
+                dismiss: false,
+            });
         }
     }
 
@@ -702,7 +705,10 @@ impl App {
                 epoch,
                 rows,
                 cols,
+                ..
             } => {
+                // Every view follows the PTY size, also when another client
+                // owns it. The draw clips or pads it to the local rect.
                 if let Some(p) = self.views.get_mut(&pane) {
                     p.resize(epoch, rows, cols);
                 }
@@ -823,6 +829,10 @@ impl App {
             .retain(|ws, _| self.workspaces.iter().any(|w| w.id == *ws));
         if closed && !self.workspaces.is_empty() {
             self.on_focus();
+        } else if resubscribe {
+            // Attaching counts as activity, and the daemon needs this
+            // client's focus to accept its ring acknowledgements.
+            self.report_focus();
         }
         if layout_changed || resubscribe {
             self.layout(self.area);
@@ -1265,13 +1275,19 @@ impl App {
                     }
                     KeyCode::Char('c') => {
                         for (_, pane) in rings {
-                            (self.send)(ClientMsg::AckRing { pane });
+                            (self.send)(ClientMsg::AckRing {
+                                pane,
+                                dismiss: true,
+                            });
                         }
                         Overlay::None
                     }
                     KeyCode::Char('x') | KeyCode::Delete => {
                         if let Some(&(_, pane)) = rings.get(sel) {
-                            (self.send)(ClientMsg::AckRing { pane });
+                            (self.send)(ClientMsg::AckRing {
+                                pane,
+                                dismiss: true,
+                            });
                         }
                         Overlay::Inbox {
                             sel: sel.min(n.saturating_sub(2)),
@@ -1599,6 +1615,62 @@ mod tests {
         assert_eq!(app.scroll_offset(2), 8);
         assert_eq!(app.scroll_offset(1), 0);
         assert_eq!(app.scroll_offset(3), 0);
+    }
+
+    #[test]
+    fn views_follow_the_pty_size_not_the_local_rect() {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
+        let log = sent.clone();
+        let mut app = App::new(Config::default(), move |m| log.borrow_mut().push(m));
+        emit_state(&mut app, vec![workspace(1, 1, Node::Leaf(1))]);
+        app.layout(Rect::new(0, 0, 80, 24));
+        assert!(sent.borrow().iter().any(|m| matches!(
+            m,
+            ClientMsg::Focus {
+                pane: 1,
+                window_focused: true
+            }
+        )));
+        app.handle_message(ServerMsg::SnapshotBegin {
+            pane: 1,
+            epoch: 3,
+            offset: 5,
+            rows: 48,
+            cols: 198,
+        });
+        app.handle_message(ServerMsg::Snapshot {
+            pane: 1,
+            offset: 5,
+            bytes: b"hello".to_vec(),
+        });
+        let size = |app: &App| {
+            let (rows, cols) = app.views[&1].parser.screen().size();
+            (rows.get(), cols.get())
+        };
+        // Another client owns the PTY: the parser keeps its size.
+        app.layout(Rect::new(0, 0, 60, 20));
+        assert_eq!(size(&app), (48, 198));
+        app.handle_message(ServerMsg::Output {
+            pane: 1,
+            offset: 11,
+            bytes: b" world".to_vec(),
+        });
+        app.handle_message(ServerMsg::Size {
+            pane: 1,
+            rows: 22,
+            cols: 78,
+            epoch: 4,
+            owner: Some(9),
+        });
+        assert_eq!(size(&app), (22, 78));
+        assert_eq!(
+            app.views[&1].resume(),
+            Some(Resume {
+                epoch: 4,
+                offset: 11
+            })
+        );
+        assert_eq!(app.views[&1].parser.screen().contents(), "hello world");
     }
 
     #[test]
