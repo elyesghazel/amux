@@ -113,10 +113,12 @@ fn arg_pane(a: &Value) -> Result<u32> {
 
 fn call(name: &str, a: &Value) -> Result<Value> {
     let from = ipc::own_pane();
+    let token = ipc::own_token();
     Ok(match name {
         "spawn_agent" => {
             let req = SpawnReq {
                 from,
+                token,
                 name: arg_str(a, "name"),
                 task: arg_str(a, "task"),
                 preset: arg_str(a, "preset"),
@@ -165,6 +167,7 @@ fn call(name: &str, a: &Value) -> Result<Value> {
         "read_agent" => {
             let v = ipc::request(&Request::Read {
                 from,
+                token: token.clone(),
                 pane: arg_pane(a)?,
                 lines: a.get("lines").and_then(Value::as_u64).map(|n| n as usize),
             })?;
@@ -179,6 +182,7 @@ fn call(name: &str, a: &Value) -> Result<Value> {
             let enter = a.get("enter").and_then(Value::as_bool).unwrap_or(true);
             ipc::request(&Request::Send {
                 from,
+                token: token.clone(),
                 pane: arg_pane(a)?,
                 text,
                 enter,
@@ -188,6 +192,7 @@ fn call(name: &str, a: &Value) -> Result<Value> {
         "close_agent" => {
             ipc::request(&Request::Close {
                 from,
+                token: token.clone(),
                 pane: arg_pane(a)?,
             })?;
             json!({ "closed": true })

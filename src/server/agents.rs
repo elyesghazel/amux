@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::state::Server;
 use crate::layout::{PaneId, Split, inner};
-use crate::proto::{AgentState, Request, SpawnReq};
+use crate::proto::{AgentState, PaneToken, Request, SpawnReq};
 
 fn err(msg: impl Into<String>) -> Value {
     json!({ "ok": false, "error": msg.into() })
@@ -14,6 +14,16 @@ fn err(msg: impl Into<String>) -> Value {
 
 impl Server {
     pub fn request(&mut self, req: Request) -> Value {
+        let (from, token) = match &req {
+            Request::Spawn(s) => (s.from, s.token.as_ref()),
+            Request::Read { from, token, .. }
+            | Request::Send { from, token, .. }
+            | Request::Close { from, token, .. } => (*from, token.as_ref()),
+            Request::KillServer | Request::Notify(_) | Request::List => (None, None),
+        };
+        if let Err(e) = self.verify_caller(from, token) {
+            return err(e);
+        }
         match req {
             Request::KillServer => err("use perch kill-server to stop the daemon"),
             Request::Notify(m) => {
@@ -38,7 +48,9 @@ impl Server {
                     Err(e) => err(e),
                 }
             }
-            Request::Read { from, pane, lines } => {
+            Request::Read {
+                from, pane, lines, ..
+            } => {
                 if let Err(e) = self.may_control(from, pane) {
                     return err(e);
                 }
@@ -55,6 +67,7 @@ impl Server {
                 pane,
                 text,
                 enter,
+                ..
             } => {
                 if let Err(e) = self.may_control(from, pane) {
                     return err(e);
@@ -83,7 +96,7 @@ impl Server {
                 }
                 json!({ "ok": true })
             }
-            Request::Close { from, pane } => {
+            Request::Close { from, pane, .. } => {
                 if let Err(e) = self.may_control(from, pane) {
                     return err(e);
                 }
@@ -134,6 +147,35 @@ impl Server {
             }
         }
         d
+    }
+
+    /// Check a request's claim to come from pane `from`.
+    ///
+    /// Policy for cooperative agents, not a sandbox. Each pane gets a random
+    /// PERCH_PANE_TOKEN in its environment and a `from: Some(pane)` claim
+    /// counts only with that pane's token, so one pane can't pass itself off
+    /// as another (e.g. to control panes it didn't spawn). Limits: any process
+    /// in a pane can read its own token and act as that pane, and it can always
+    /// send `from: None`, which is the user: the socket is owner-only, so
+    /// anything that reaches it already runs as the user. The token stops one
+    /// pane impersonating another, not a pane acting as the user.
+    fn verify_caller(&self, from: Option<u32>, token: Option<&PaneToken>) -> Result<(), String> {
+        let Some(from) = from else { return Ok(()) };
+        let Some(token) = token else {
+            return Err(format!(
+                "request claims pane {from} without a pane token; \
+                 update the perch binary that sent it (it must send PERCH_PANE_TOKEN)"
+            ));
+        };
+        let pane = self
+            .panes
+            .get(&from)
+            .filter(|p| p.exited.is_none())
+            .ok_or_else(|| format!("pane {from} is unknown or closed"))?;
+        if !pane.token.matches(token) {
+            return Err(format!("pane token does not match pane {from}"));
+        }
+        Ok(())
     }
 
     /// Agents may only touch panes they (or their sub-agents) spawned, unless
@@ -278,5 +320,159 @@ impl Server {
             return Some((wi, leaf, split));
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::{self, Receiver};
+
+    use super::*;
+    use crate::config::Config;
+    use crate::server::ServerEvent;
+    use crate::server::claude::ClaudeFiles;
+
+    struct Fixture {
+        server: Server,
+        a: PaneId,
+        b: PaneId,
+        _events: Receiver<ServerEvent>,
+    }
+
+    /// A server with two idle panes, A and B (B spawned by A).
+    fn fixture() -> Fixture {
+        let (events, rx) = mpsc::sync_channel(1024);
+        let missing = std::env::temp_dir().join(format!("perch-token-{}", std::process::id()));
+        let claude = ClaudeFiles {
+            settings: missing.join("settings.json"),
+            mcp: None,
+        };
+        let mut server = Server::new(
+            Config::default(),
+            events,
+            missing.join("test.sock"),
+            "test".into(),
+            claude,
+        );
+        let mut spawn = |parent| {
+            server
+                .spawn_with("shell", None, 10, 40, None, Some("exec sleep 30"), parent)
+                .unwrap()
+        };
+        let a = spawn(None);
+        let b = spawn(Some(a));
+        Fixture {
+            server,
+            a,
+            b,
+            _events: rx,
+        }
+    }
+
+    impl Fixture {
+        fn token(&self, pane: PaneId) -> Option<PaneToken> {
+            Some(self.server.panes[&pane].token.clone())
+        }
+
+        fn read(&mut self, from: Option<u32>, token: Option<PaneToken>, pane: PaneId) -> Value {
+            self.server.request(Request::Read {
+                from,
+                token,
+                pane,
+                lines: Some(1),
+            })
+        }
+    }
+
+    fn error(v: &Value) -> &str {
+        assert_eq!(v["ok"], false);
+        v["error"].as_str().unwrap()
+    }
+
+    #[test]
+    fn panes_get_distinct_256_bit_tokens() {
+        let f = fixture();
+        let (a, b) = (f.token(f.a).unwrap(), f.token(f.b).unwrap());
+        assert_eq!(a.expose().len(), 43);
+        assert!(!a.matches(&b));
+        assert_eq!(format!("{a:?}"), "PaneToken(<redacted>)");
+    }
+
+    #[test]
+    fn correct_token_is_accepted() {
+        let mut f = fixture();
+        let token = f.token(f.a);
+        assert_eq!(f.read(Some(f.a), token.clone(), f.a)["ok"], true);
+        // A controls the pane it spawned.
+        assert_eq!(f.read(Some(f.a), token, f.b)["ok"], true);
+    }
+
+    #[test]
+    fn wrong_token_is_rejected() {
+        let mut f = fixture();
+        let bogus = Some(PaneToken::new("bogus".into()));
+        let v = f.read(Some(f.a), bogus, f.a);
+        assert_eq!(error(&v), format!("pane token does not match pane {}", f.a));
+    }
+
+    #[test]
+    fn another_panes_token_is_rejected() {
+        let mut f = fixture();
+        // B claims to be A (its parent) with its own token, to read A.
+        let v = f.read(Some(f.a), f.token(f.b), f.a);
+        assert!(error(&v).contains("does not match"));
+        // A's token doesn't make it B either.
+        let v = f.read(Some(f.b), f.token(f.a), f.b);
+        assert!(error(&v).contains("does not match"));
+    }
+
+    #[test]
+    fn missing_token_with_from_is_rejected() {
+        let mut f = fixture();
+        let v = f.read(Some(f.a), None, f.a);
+        assert!(error(&v).contains("without a pane token"));
+        for req in [
+            Request::Spawn(SpawnReq {
+                from: Some(f.a),
+                command: Some("true".into()),
+                ..Default::default()
+            }),
+            Request::Send {
+                from: Some(f.a),
+                token: None,
+                pane: f.b,
+                text: "x".into(),
+                enter: false,
+            },
+            Request::Close {
+                from: Some(f.a),
+                token: None,
+                pane: f.b,
+            },
+        ] {
+            assert!(error(&f.server.request(req)).contains("without a pane token"));
+        }
+        assert!(f.server.panes.contains_key(&f.b));
+    }
+
+    #[test]
+    fn unknown_or_closed_pane_is_rejected() {
+        let mut f = fixture();
+        let token = f.token(f.b);
+        if let Some(mut p) = f.server.panes.remove(&f.b) {
+            p.kill();
+        }
+        let v = f.read(Some(f.b), token, f.a);
+        assert!(error(&v).contains("unknown or closed"));
+        let v = f.read(Some(999), Some(PaneToken::new("x".into())), f.a);
+        assert!(error(&v).contains("unknown or closed"));
+    }
+
+    #[test]
+    fn from_none_is_the_user_and_needs_no_token() {
+        let mut f = fixture();
+        assert_eq!(f.read(None, None, f.a)["ok"], true);
+        assert_eq!(f.read(None, None, f.b)["ok"], true);
+        assert_eq!(f.server.request(Request::List)["ok"], true);
     }
 }

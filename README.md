@@ -57,6 +57,7 @@ A sub-agent that finishes doesn't ring, it gets a check mark: its parent collect
 
 - `max_agents = 12` running at once, `max_depth = 2` levels of agents starting agents.
 - An agent can only read and type into panes it started itself (or that its sub-agents started), unless you set `control_any = true`.
+- Each pane gets a secret `PERCH_PANE_TOKEN`, so an agent can't claim to be another pane. These guardrails keep cooperative agents in line, they are not a sandbox: anything running as you can still talk to perch as you.
 - `spawn_agent`, `send_to_agent` and `close_agent` go through Claude's normal permission prompt (`ask_before_spawn = true`). The read-only tools don't ask.
 - Each sub-agent is a normal Claude Code with your settings, so it asks for permissions like any other.
 

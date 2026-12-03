@@ -1,11 +1,14 @@
 //! Messages shared by the terminal client and the session server.
 
+use std::fmt;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ratatui::layout::Rect;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use subtle::ConstantTimeEq;
 
 use crate::config::Config;
 use crate::layout::{Dir, Node, PaneId, Split};
@@ -297,11 +300,49 @@ pub struct NotifyMsg {
     pub reply: Option<String>,
 }
 
+/// The secret a pane gets as `PERCH_PANE_TOKEN`: 256 random bits, base64url.
+/// The daemon keeps it in memory only and a request claiming `from: Some(pane)`
+/// must carry it. `Debug` never prints the value.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PaneToken(String);
+
+impl PaneToken {
+    pub fn generate() -> Result<Self, getrandom::Error> {
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes)?;
+        Ok(Self(URL_SAFE_NO_PAD.encode(bytes)))
+    }
+
+    pub fn new(value: String) -> Self {
+        Self(value)
+    }
+
+    /// The value, for the pane's environment only.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    /// Constant-time comparison.
+    pub fn matches(&self, other: &PaneToken) -> bool {
+        self.0.as_bytes().ct_eq(other.0.as_bytes()).into()
+    }
+}
+
+impl fmt::Debug for PaneToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PaneToken(<redacted>)")
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SpawnReq {
     /// Pane asking (PERCH_PANE of the caller). Becomes the parent.
     #[serde(default)]
     pub from: Option<u32>,
+    /// PERCH_PANE_TOKEN of the caller, proof that it really is pane `from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<PaneToken>,
     #[serde(default)]
     pub name: Option<String>,
     /// Prompt handed to the agent as its first message.
@@ -332,6 +373,8 @@ pub enum Request {
     Read {
         #[serde(default)]
         from: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<PaneToken>,
         pane: u32,
         #[serde(default)]
         lines: Option<usize>,
@@ -339,6 +382,8 @@ pub enum Request {
     Send {
         #[serde(default)]
         from: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<PaneToken>,
         pane: u32,
         text: String,
         #[serde(default = "yes")]
@@ -347,6 +392,8 @@ pub enum Request {
     Close {
         #[serde(default)]
         from: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<PaneToken>,
         pane: u32,
     },
 }

@@ -307,6 +307,30 @@ fn websocket_hello_output_and_legacy_requests_share_socket() {
 }
 
 #[test]
+fn panes_get_a_token_and_legacy_from_without_one_is_rejected() {
+    let daemon = TestDaemon::start(Config::default());
+    let pane = daemon.legacy(
+        r#"{"op":"spawn","command":"sh -c 'echo len=${#PERCH_PANE_TOKEN}; exec sleep 30'"}"#,
+    )["pane"]["id"]
+        .as_u64()
+        .unwrap();
+    daemon.screen_contains(pane as PaneId, "len=43");
+
+    let reply = daemon.legacy(&format!(r#"{{"op":"read","from":{pane},"pane":{pane}}}"#));
+    assert_eq!(reply["ok"], false);
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("without a pane token")
+    );
+    let reply = daemon.legacy(&format!(
+        r#"{{"op":"read","from":{pane},"token":"bogus","pane":{pane}}}"#
+    ));
+    assert_eq!(reply["ok"], false);
+}
+
+#[test]
 fn daemon_exits_after_closing_its_last_pane_by_default() {
     let mut daemon = TestDaemon::start(Config::default());
     let pane = daemon.legacy(r#"{"op":"spawn","command":"exec sleep 30"}"#)["pane"]["id"]

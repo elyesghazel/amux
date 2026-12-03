@@ -95,6 +95,7 @@ fn with_reply(mut p: Value) -> Value {
     }
     if let Ok(r) = ipc::request(&Request::Read {
         from: ipc::own_pane(),
+        token: ipc::own_token(),
         pane: id as u32,
         lines: Some(25),
     }) {
@@ -115,10 +116,12 @@ fn pane_id(s: Option<&String>) -> Result<u32> {
 
 pub fn run(cmd: &str, args: &[String]) -> Result<()> {
     let from = ipc::own_pane();
+    let token = ipc::own_token();
     match cmd {
         "spawn" => {
             let mut req = SpawnReq {
                 from,
+                token,
                 ..Default::default()
             };
             let mut task = vec![];
@@ -184,7 +187,12 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
                 .position(|a| a == "--lines")
                 .and_then(|i| args.get(i + 1))
                 .and_then(|n| n.parse().ok());
-            let v = ipc::request(&Request::Read { from, pane, lines })?;
+            let v = ipc::request(&Request::Read {
+                from,
+                token,
+                pane,
+                lines,
+            })?;
             if args.iter().any(|a| a == "--reply") {
                 println!("{}", v["reply"].as_str().unwrap_or(""));
             } else {
@@ -201,6 +209,7 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
                 .collect();
             ipc::request(&Request::Send {
                 from,
+                token,
                 pane,
                 text: text.join(" "),
                 enter,
@@ -208,7 +217,7 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
         }
         "close" => {
             let pane = pane_id(args.first())?;
-            ipc::request(&Request::Close { from, pane })?;
+            ipc::request(&Request::Close { from, token, pane })?;
         }
         "wait" => {
             let (mut any, mut timeout, mut ids) = (false, 3600u64, vec![]);

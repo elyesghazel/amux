@@ -1,6 +1,7 @@
 //! Control socket. `perch notify`, agent hooks, `perch spawn/ls/read/...` and the
 //! `perch mcp` tool server all talk to the running perch through it. Its path is
-//! exported to every pane as PERCH_SOCKET, the pane's id as PERCH_PANE.
+//! exported to every pane as PERCH_SOCKET, the pane's id as PERCH_PANE and its
+//! secret as PERCH_PANE_TOKEN (sent along with every `from` claim).
 //!
 //! One JSON request per connection, one JSON reply line back.
 
@@ -18,7 +19,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
-pub use crate::proto::{NotifyMsg, Request, SpawnReq};
+pub use crate::proto::{NotifyMsg, PaneToken, Request, SpawnReq};
 
 static ENV_OVERRIDE: OnceLock<String> = OnceLock::new();
 const START_TIMEOUT: Duration = Duration::from_secs(2);
@@ -146,7 +147,7 @@ pub fn connect_or_start(env: &str) -> Result<UnixStream> {
 
     let mut child = Command::new(std::env::current_exe()?);
     child.args(["serve", "--env", env]);
-    for name in ["SOCKET", "PANE", "PARENT"] {
+    for name in ["SOCKET", "PANE", "PANE_TOKEN", "PARENT"] {
         for var in crate::compat::env_names(name) {
             child.env_remove(var);
         }
@@ -248,6 +249,12 @@ pub fn own_pane() -> Option<u32> {
         return None;
     }
     crate::compat::env_var("PANE").and_then(|p| p.parse().ok())
+}
+
+/// The token proving [`own_pane`] to the daemon (PERCH_PANE_TOKEN).
+pub fn own_token() -> Option<PaneToken> {
+    own_pane()?;
+    crate::compat::env_var("PANE_TOKEN").map(PaneToken::new)
 }
 
 /// `perch notify --hook`: map a Claude Code hook payload (JSON on stdin) to a ring.

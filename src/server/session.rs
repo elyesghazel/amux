@@ -9,7 +9,7 @@ use std::time::{Instant, SystemTime};
 use anyhow::{Context, Result};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
-use crate::proto::{AgentState, PaneMeta, Resume, Ring, RingKind, ServerMsg};
+use crate::proto::{AgentState, PaneMeta, PaneToken, Resume, Ring, RingKind, ServerMsg};
 
 use super::ServerEvent;
 use crate::layout::PaneId;
@@ -137,6 +137,8 @@ pub struct Session {
     pub state: AgentState,
     /// Final message of the agent's last turn (from the Stop hook transcript).
     pub reply: Option<String>,
+    /// This pane's PERCH_PANE_TOKEN. In memory only, gone with the pane.
+    pub token: PaneToken,
 }
 
 pub struct SpawnSpec<'a> {
@@ -191,6 +193,12 @@ impl Session {
         for (k, v) in spec.env {
             cmd.env(k, v);
         }
+        // Set last, so neither an inherited value nor a preset's env can pick it.
+        let token = PaneToken::generate().context("pane token")?;
+        for var in crate::compat::env_names("PANE_TOKEN") {
+            cmd.env_remove(var);
+        }
+        cmd.env("PERCH_PANE_TOKEN", token.expose());
 
         let child = pair
             .slave
@@ -250,6 +258,7 @@ impl Session {
             parent: None,
             state: AgentState::Starting,
             reply: None,
+            token,
         })
     }
 

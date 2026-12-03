@@ -40,7 +40,7 @@ The daemon keeps a `vt100::Parser` per pane: `agents.rs` Read (`screen_text`), S
 
 ## 2. Process model
 
-- **Socket:** `$XDG_RUNTIME_DIR/perch/<env>.sock`, falling back to `/tmp/perch-<uid>/`, in a 0700 directory. Replaces the per-pid `ipc::socket_path()`. Panes still get `PERCH_SOCKET`, `PERCH_PANE`, `PERCH_PARENT`.
+- **Socket:** `$XDG_RUNTIME_DIR/perch/<env>.sock`, falling back to `/tmp/perch-<uid>/`, in a 0700 directory. Replaces the per-pid `ipc::socket_path()`. Panes still get `PERCH_SOCKET`, `PERCH_PANE`, `PERCH_PARENT`, plus `PERCH_PANE_TOKEN` (section 4).
 - **Environments:** `perch -L work` / `PERCH_ENV=work`, like `tmux -L`. Each has its own socket, Claude files and optional TCP port.
 - **Auto-start:**
   1. `perch` connects to the socket.
@@ -109,8 +109,9 @@ WebSocket everywhere: tokio-tungstenite over a `UnixStream` locally, axum on TCP
 - The legacy line-JSON path keeps hooks from older installs working.
 - The 10s `recv_timeout` in `listen` moves into the actor.
 - Optional: a daemon-side `Request::Wait` that subscribes to state changes, replacing the 500ms poll in `cli::wait`.
-- **Pane identity:** `may_control` trusts the `from` field today. Add `PERCH_PANE_TOKEN` (random per pane, passed in the env) and require it for any `from` claim. `from: None` stays "the user" on the local socket. The guardrails are policy for cooperative agents, not a sandbox; the docs say so.
-- Remote clients may send `request` with `from: None`. MCP stays local stdio.
+- **Pane identity:** every pane gets a random 256-bit `PERCH_PANE_TOKEN` in its environment at spawn. The daemon keeps it per pane, in memory only, and drops it with the pane. The CLI and `perch mcp` read it from the env and send it as `token` next to `from`. A request claiming `from: Some(pane)` is accepted only when `token` matches that pane's token (constant-time compare); a wrong token, another pane's token, an unknown or exited pane, or a `from` without any token (an older perch binary) is rejected before `may_control` runs. `from: None` stays "the user" and needs no token.
+- **Limits of that policy:** the guardrails (`may_control`, `max_agents`, `max_depth`) are policy for cooperative agents, not a sandbox. A process in a pane can read its own token and act as that pane. It can also always send `from: None` and act as the user, because the socket is owner-only and anything that reaches it already runs as the user. The token stops one pane impersonating another pane, not a pane acting as the user.
+- Remote clients may send `request` with `from: None`; a remote `from` claim needs the pane's token like a local one. MCP stays local stdio.
 
 ## 5. Remote security
 
