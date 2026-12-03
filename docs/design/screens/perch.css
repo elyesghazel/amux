@@ -1,0 +1,287 @@
+/* perch identity layer, on top of the v2 preview styles.
+   Rings for state, amber for "needs you", warm surfaces, Bricolage Grotesque for UI, mono only for code. */
+
+.amux-ui {
+  --f-ui: "Bricolage Grotesque", -apple-system, "Segoe UI", system-ui, sans-serif;
+  --a-canvas: #13110e;
+  --a-chrome: #191612;
+  --a-raised: #201c17;
+  --a-raised-2: #2b251e;
+  --a-float: #231e18;
+  --a-inset: #0e0c0a;
+  --a-hover: rgba(255, 236, 210, 0.05);
+  --a-sel: rgba(255, 236, 210, 0.085);
+  --a-line: rgba(255, 236, 210, 0.08);
+  --a-line-2: rgba(255, 236, 210, 0.13);
+  --a-text: #f1eade;
+  --a-text-2: #b3a796;
+  --a-text-3: #8a7e6e;
+  --a-btn: #f1eade;
+  --a-btn-ink: #1a150f;
+  --a-btn-2: #2c261f;
+  --a-need: #e0b056;
+  --a-need-soft: rgba(224, 176, 86, 0.13);
+  --a-work: #d9cfc1;
+  --a-work-soft: rgba(217, 207, 193, 0.16);
+  --a-ok: #8cc49a;
+  --a-bad: #ec6f62;
+  --a-shadow: 0 14px 36px rgba(8, 5, 2, 0.55), 0 0 0 1px rgba(255, 236, 210, 0.08);
+  font-feature-settings: normal;
+  font-optical-sizing: auto;
+  letter-spacing: 0.005em;
+}
+[data-theme="light"] .amux-ui {
+  --a-canvas: #fcfaf6;
+  --a-chrome: #f5f0e8;
+  --a-raised: #f0e9de;
+  --a-raised-2: #e7decf;
+  --a-float: #fffdf9;
+  --a-inset: #f7f2ea;
+  --a-hover: rgba(60, 40, 10, 0.04);
+  --a-sel: rgba(60, 40, 10, 0.07);
+  --a-line: rgba(60, 40, 10, 0.09);
+  --a-line-2: rgba(60, 40, 10, 0.15);
+  --a-text: #1f1a13;
+  --a-text-2: #5b5044;
+  --a-text-3: #7f7366;
+  --a-btn: #1f1a13;
+  --a-btn-ink: #fffdf9;
+  --a-btn-2: #fffdf9;
+  --a-need: #b07a12;
+  --a-need-soft: rgba(224, 176, 86, 0.2);
+  --a-work: #5b5044;
+  --a-work-soft: rgba(91, 80, 68, 0.18);
+  --a-ok: #2d8048;
+  --a-bad: #c4362a;
+  --a-shadow: 0 12px 32px rgba(60, 40, 10, 0.12), 0 0 0 1px rgba(60, 40, 10, 0.1);
+}
+
+/* mono only for terminals and code */
+.amux-ui .a-path, .amux-ui .a-wt-n, .amux-ui .a-ag-t, .amux-ui .oc-t, .amux-ui .m-live .t, .amux-ui .m-tool .t,
+.amux-ui .sr-g .r, .amux-ui .sr-hit .t, .amux-ui .sc-i .t, .amux-ui .home-rec .a-ag-w, .amux-ui .m-ask-o .kn,
+.pg-num, .gal .gt .n, .amux-ui .a-ag-m.a-mono, .amux-ui .oc-out, .amux-ui .a-kbd {
+  font-family: var(--f-ui); font-variant-numeric: tabular-nums;
+}
+.amux-ui .a-path { font-size: 11.5px; }
+.pg-title { font-weight: 600; letter-spacing: -0.01em; }
+
+/* ---------- logo */
+.amux-ui .mark { width: 16px; height: 16px; flex: none; color: var(--a-text); }
+.amux-ui .tb-mark { width: 12px; height: 12px; color: var(--a-text-2); }
+.amux-ui .a-mark { gap: 8px; font-weight: 600; letter-spacing: -0.01em; }
+.amux-ui .a-logo { box-shadow: none !important; background: url(img/mark.svg) center / contain no-repeat; border-radius: 0; }
+.home-mark { display: flex; justify-content: center; margin: 0 0 14px; }
+.amux-ui .home-ring { width: 40px; height: 40px; color: var(--a-text-3); }
+.amux-ui .home-h { font-weight: 600; letter-spacing: -0.015em; }
+
+/* ---------- rings: state around the avatar */
+.amux-ui .av { --ring: transparent; outline: none !important; }
+.amux-ui .av::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 2px solid var(--ring); pointer-events: none; }
+.amux-ui .av.need { --ring: var(--a-need); }
+.amux-ui .av.done { --ring: color-mix(in srgb, var(--a-ok) 75%, transparent); }
+.amux-ui .av.err { --ring: var(--a-bad); }
+.amux-ui .av.paused::after { border: 2px dashed var(--a-text-3); }
+.amux-ui .av.work::before { inset: -4px; border: 2px solid transparent; border-top-color: var(--a-work); border-right-color: var(--a-work); border-bottom-color: var(--a-work); }
+[data-perm].is-answered .av.need { --ring: color-mix(in srgb, var(--a-ok) 75%, transparent); }
+.amux-ui .av-xs::after, .amux-ui .av-xs.work::before { inset: -3px; border-width: 1.5px; }
+.app-ui[data-density="compact"] .a-ag .av::after { inset: -3px; }
+
+.amux-ui .sd { width: 9px; height: 9px; background: transparent !important; border: 2px solid var(--a-text-3); box-shadow: none !important; box-sizing: border-box; }
+.amux-ui .sd.need { border-color: var(--a-need); background: var(--a-need-soft) !important; }
+.amux-ui .sd.done { border-color: var(--a-ok); }
+.amux-ui .sd.work { border-color: var(--a-work); border-left-color: transparent; }
+.amux-ui .sd.err, .amux-ui .sd.bad { border-color: var(--a-bad); }
+.amux-ui .sd.idle { border-color: var(--a-line-2); }
+.amux-ui .sd.paused { border: 2px dashed var(--a-text-3); }
+.amux-ui .a-status .sd, .amux-ui .a-subchip .sd, .amux-ui .ov-f .sd { width: 8px; height: 8px; border-width: 1.75px; }
+
+/* ---------- ring gauges */
+.amux-ui .g { width: 14px; height: 14px; flex: none; }
+.amux-ui .g circle { fill: none; stroke-width: 2.4; }
+.amux-ui .g .g-t { stroke: var(--a-line-2); }
+.amux-ui .g .g-v { stroke: var(--a-text-2); stroke-linecap: round; }
+.amux-ui .g.is-hi .g-v, .amux-ui .g2 .g-v { stroke: var(--a-need); }
+.amux-ui .g2 { width: 18px; height: 18px; }
+.amux-ui .g2 circle { stroke-width: 2.2; }
+.amux-ui .g.is-l { width: 34px; height: 34px; }
+.amux-ui .g.is-l circle { stroke-width: 2; }
+.amux-ui .pm .g { width: 13px; height: 13px; margin-right: -2px; }
+
+/* ---------- top bar: usage pill next to Inbox */
+.amux-ui .a-top { position: relative; }
+.amux-ui .u-pill { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 11px 0 6px; margin-right: 4px; border: 0; border-radius: 14px; background: var(--a-need-soft); color: var(--a-need); font: 500 12.5px var(--f-ui); }
+.amux-ui .u-pill.is-open { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--a-need) 55%, transparent); }
+.amux-ui .a-inbox .a-count { background: var(--a-need); color: #1b1300; }
+.amux-ui .u-pop { position: absolute; z-index: 40; top: calc(100% + 6px); right: 92px; width: 330px; padding: 6px; border-radius: 12px; background: var(--a-float); box-shadow: var(--a-shadow); text-align: left; }
+.u-pop-h { display: flex; align-items: center; padding: 8px 10px 6px; font-size: 13px; font-weight: 600; }
+.u-pop-h .a-faint { font-weight: 400; font-size: 11px; }
+.u-p { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: 9px; }
+.u-p + .u-p { margin-top: 2px; }
+.u-p.is-full { background: var(--a-need-soft); }
+.u-pt { display: grid; gap: 2px; font-size: 11.5px; color: var(--a-text-3); }
+.u-pt b { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--a-text); }
+.u-pt b .pv { width: 13px; height: 13px; }
+.u-amb { color: var(--a-need); }
+.u-n { margin-left: auto; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.u-pop-f { padding: 8px 10px 6px; font-size: 11px; color: var(--a-text-3); }
+
+/* ---------- sidebar: machines first, amber for what needs you */
+.amux-ui .mx { display: flex; gap: 4px; padding: 10px 10px 6px; }
+.amux-ui .mx-m { flex: 1; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 9px; border: 0; border-radius: 9px; background: transparent; box-shadow: inset 0 0 0 1px var(--a-line); color: var(--a-text-2); font: 12px var(--f-ui); }
+.amux-ui .mx-m b { font-weight: 600; color: var(--a-text); }
+.amux-ui .mx-m span:last-child { margin-left: auto; color: var(--a-text-3); font-variant-numeric: tabular-nums; }
+.amux-ui .mx-m.is-on { background: var(--a-raised-2); box-shadow: inset 0 0 0 1px var(--a-line-2); }
+.amux-ui .mx-add { flex: none; width: 30px; padding: 0; justify-content: center; }
+.amux-ui .mx-add svg { width: 14px; height: 14px; }
+.amux-ui .a-group-need { color: var(--a-need) !important; }
+.amux-ui .a-group-need .a-count { background: var(--a-need); color: #1b1300; }
+.amux-ui .a-pin .a-ag { margin: 2px 8px; padding-left: 8px; border-radius: 9px; background: var(--a-need-soft); }
+.amux-ui .a-pin .a-ag .a-ag-m { color: color-mix(in srgb, var(--a-need) 80%, var(--a-text-2)); }
+.amux-ui .a-ag.is-active { box-shadow: inset 2px 0 0 var(--a-need); }
+.amux-ui .a-ag .a-ag-n { font-weight: 500; }
+.amux-ui .a-wt-h svg { width: 12px; height: 12px; flex: none; color: var(--a-text-3); margin-right: 6px; }
+.amux-ui .a-wt-n { font-size: 12.5px; }
+.amux-ui .a-diff { margin-left: 8px; font-size: 11px; }
+.amux-ui .a-proj-n { font-weight: 600; }
+.amux-ui .a-off { font-size: 11px; }
+
+/* ---------- status bar: slimmer, no usage */
+.amux-ui .a-status { height: 24px; min-height: 24px; gap: 14px; font-size: 11px; }
+.amux-ui .a-st-env { gap: 6px !important; }
+.amux-ui .st-need { color: var(--a-need); }
+
+/* ---------- primary actions that need you go amber */
+.amux-ui .m-perm .ab:first-child, .amux-ui .ab.is-need { background: var(--a-need); color: #1b1300; }
+
+/* ---------- light variant block on screen pages */
+.light-var { margin-top: 28px; }
+.light-var [data-theme="light"] .amux-ui, .light-var .amux-ui { background: transparent; }
+
+/* ---------- identity note on the index */
+.idn { margin: 8px 0 34px; padding: 18px 20px; border-radius: 14px; background: var(--a-raised); box-shadow: inset 0 0 0 1px var(--a-line); }
+.idn h2 { display: flex; align-items: center; gap: 10px; margin: 0 0 4px; font-size: 18px; font-weight: 600; letter-spacing: -0.01em; }
+.idn h2 .mark { width: 22px; height: 22px; }
+.idn > p { margin: 0 0 12px; color: var(--a-text-2); font-size: 13px; }
+.idn ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 10px; }
+.idn li { display: grid; grid-template-columns: 34px 1fr; gap: 10px; font-size: 13px; color: var(--a-text-2); line-height: 1.5; }
+.idn li > span { font-weight: 600; color: var(--a-need); }
+.idn li b { color: var(--a-text); font-weight: 600; }
+.idn .demo { display: inline-flex; align-items: center; gap: 14px; margin: 6px 0 2px; color: var(--a-text-3); font-size: 12px; }
+.idn .demo > span { display: inline-flex; align-items: center; gap: 7px; }
+body.amux-ui { background: #0d0b09; }
+.home-mark { width: 100%; max-width: 720px; justify-content: flex-start; }
+.amux-ui .home { padding-top: 64px; }
+.amux-ui .mx-m { white-space: nowrap; padding: 0 8px; gap: 5px; min-width: 0; }
+.amux-ui .mx { margin-bottom: 4px; }
+.amux-ui .a-ag.is-active { box-shadow: none; }
+.amux-ui .home-rec .a-ag-w { margin-left: auto; }
+.amux-ui .ab-pri { background: var(--a-need); color: #1b1300; }
+.amux-ui .set-r .inp { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.amux-ui .set-r .inp .cv { margin-left: auto; }
+.amux-ui .oc-plan, .amux-ui .m-plan-h { display: inline-flex; align-items: center; gap: 6px; }
+/* usage popover: fixed grid so long values never overflow */
+.amux-ui .u-pop { width: 372px; box-sizing: border-box; }
+.amux-ui .u-p { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; column-gap: 12px; }
+.amux-ui .u-pt { min-width: 0; }
+.amux-ui .u-pt > span { overflow-wrap: anywhere; }
+.amux-ui .u-n { margin-left: 0; white-space: nowrap; min-width: 40px; text-align: right; }
+.u-pop-h { gap: 8px; }
+.u-pop-h .a-faint { white-space: nowrap; }
+.amux-ui .chip.mic svg { color: var(--a-text-2); }
+.ph-cmp-b .chip.mic { width: 34px; height: 34px; justify-content: center; padding: 0; }
+.ph-cmp-b .chip.mic svg { width: 18px; height: 18px; }
+
+/* ---------- dictation */
+.amux-ui .cmp.is-rec { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--a-need) 55%, transparent); }
+.amux-ui .dict { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 10px 14px 4px; }
+.amux-ui .rec-dot { width: 10px; height: 10px; flex: none; border-radius: 50%; background: var(--a-need); box-shadow: 0 0 0 4px var(--a-need-soft); }
+.amux-ui .dict-t { font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--a-text); white-space: nowrap; }
+.amux-ui .wave { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; height: 34px; overflow: hidden; }
+.amux-ui .wave i { flex: 1; min-width: 2px; max-width: 4px; border-radius: 2px; background: var(--a-need); opacity: .85; }
+.amux-ui .wave i:nth-last-child(-n+14) { opacity: .25; }
+.amux-ui .dict-h { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--a-text-3); white-space: nowrap; }
+.amux-ui .tr-ring { width: 16px; height: 16px; flex: none; border-radius: 50%; border: 2px solid var(--a-need); border-left-color: transparent; }
+.amux-ui .caret { display: inline-block; width: 1.5px; height: 1.1em; margin-left: 1px; vertical-align: -2px; background: var(--a-need); }
+.amux-ui .dict-note { display: flex; align-items: center; gap: 5px; margin-top: 6px; font-size: 11px; color: var(--a-text-3); }
+.amux-ui .dict-note svg { width: 12px; height: 12px; }
+.amux-ui .ph-rec { display: grid; justify-items: center; gap: 10px; padding: 14px 16px 26px; margin-top: auto; background: var(--a-chrome); border-top: 1px solid var(--a-line); }
+.amux-ui .ph-rec-w { display: flex; align-items: center; gap: 10px; width: 100%; }
+.amux-ui .ph-rec-hint { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--a-text-3); }
+.amux-ui .ph-rec-hint svg { width: 12px; height: 12px; transform: rotate(180deg); }
+.amux-ui .ph-mic { display: grid; place-items: center; width: 84px; height: 84px; border-radius: 50%; background: var(--a-need); color: #1b1300; box-shadow: 0 0 0 10px var(--a-need-soft), 0 0 0 20px color-mix(in srgb, var(--a-need) 6%, transparent); }
+.amux-ui .ph-mic svg { width: 32px; height: 32px; }
+.amux-ui .ph-rec-f { font-size: 12px; color: var(--a-text-3); }
+
+/* ---------- settings parts */
+.amux-ui .set-opt { display: flex; gap: 10px; padding: 10px 12px; border-radius: 9px; box-shadow: inset 0 0 0 1px var(--a-line); }
+.amux-ui .set-opt.is-on { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--a-need) 60%, transparent); background: var(--a-need-soft); }
+.amux-ui .set-opt .radio { width: 14px; height: 14px; flex: none; margin-top: 2px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--a-text-3); }
+.amux-ui .set-opt.is-on .radio { box-shadow: inset 0 0 0 4px var(--a-need); }
+.amux-ui .set-opt > div { display: grid; gap: 2px; min-width: 0; }
+.amux-ui .set-opt b { display: flex; align-items: center; gap: 8px; color: var(--a-text); font-weight: 500; font-size: 13px; }
+.amux-ui .set-opt span { font-size: 12px; color: var(--a-text-3); }
+.amux-ui .set-sub { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--a-text-2); }
+.amux-ui .rec { padding: 1px 7px; border-radius: 9px; background: var(--a-need); color: #1b1300 !important; font-size: 10.5px !important; font-weight: 600; }
+.amux-ui .seg3 { display: inline-flex; padding: 2px; border-radius: 7px; background: var(--a-raised); box-shadow: inset 0 0 0 1px var(--a-line); font-size: 12px; }
+.amux-ui .seg3 span { padding: 3px 10px; border-radius: 5px; color: var(--a-text-3); white-space: nowrap; }
+.amux-ui .seg3 .is-on { background: var(--a-raised-2); color: var(--a-text); }
+.amux-ui .set-note { display: flex; align-items: flex-start; gap: 8px; margin: 12px 0 0; padding: 9px 11px; border-radius: 8px; background: var(--a-raised); font-size: 12px; color: var(--a-text-2); }
+.amux-ui .set-note svg { width: 13px; height: 13px; flex: none; margin-top: 2px; color: var(--a-need); }
+.amux-ui .set-chks { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.amux-ui .set-chk { display: flex; gap: 9px; padding: 8px 10px; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--a-line); }
+.amux-ui .set-chk input { accent-color: #e0b056; margin-top: 2px; }
+.amux-ui .set-chk > span { display: grid; gap: 1px; }
+.amux-ui .set-chk b { font-weight: 500; font-size: 12.5px; color: var(--a-text); }
+.amux-ui .set-chk span span { font-size: 11px; color: var(--a-text-3); }
+.amux-ui .tray-prev { display: inline-flex; gap: 14px; font-size: 11px; color: var(--a-text-3); }
+.amux-ui .tray-prev > span { display: inline-flex; align-items: center; gap: 6px; }
+.amux-ui .ti { width: 16px; height: 16px; color: var(--a-text); flex: none; }
+.amux-ui .ti-idle { color: var(--a-text-2); }
+.amux-ui .set-url { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 6px 0 10px; border-radius: 8px; background: var(--a-inset); box-shadow: inset 0 0 0 1px var(--a-line); }
+.amux-ui .set-url svg { width: 13px; height: 13px; color: var(--a-text-3); }
+.amux-ui .pair-row { display: flex; gap: 14px; align-items: center; }
+.amux-ui .qr-s { width: 84px; height: 84px; padding: 5px; flex: none; }
+.amux-ui .pair-c { display: grid; gap: 10px; font-size: 12px; }
+.amux-ui .dev { display: flex; align-items: center; gap: 10px; padding: 6px 2px; }
+.amux-ui .dev > svg { width: 16px; height: 16px; color: var(--a-text-3); }
+.amux-ui .dev > div { display: grid; }
+.amux-ui .dev b { font-weight: 500; font-size: 13px; }
+.amux-ui .dev span { font-size: 11.5px; color: var(--a-text-3); }
+.amux-ui .ab-sm svg { width: 12px; height: 12px; }
+
+/* ---------- tray */
+.amux-ui .tray-i .ti { width: 14px; height: 14px; color: #eee; }
+.amux-ui .tray-menu .a-menu-h { display: flex; align-items: center; gap: 6px; }
+.amux-ui .tray-menu .a-count { background: var(--a-need); color: #1b1300; }
+.amux-ui .tm-u { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; font-size: 13px; }
+.amux-ui .tm-u .pv { width: 13px; height: 13px; }
+.amux-ui .tm-u > span:last-child { margin-left: auto; font-size: 11px; white-space: nowrap; }
+.amux-ui .tray-legend { position: absolute; right: 16px; top: 410px; display: flex; gap: 16px; padding: 8px 12px; border-radius: 8px; background: rgba(20,16,12,.85); font-size: 11.5px; color: #cfc6b8; }
+.amux-ui .tray-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.amux-ui .tray-legend .ti { color: #eee; }
+.amux-ui .a-dlg-set { max-height: none !important; }
+.amux-ui .a-dlg-set .set-main { height: auto !important; max-height: 690px; padding-top: 0; }
+.amux-ui .a-dlg-set .set-g { padding: 11px 0; gap: 6px; }
+.amux-ui .a-dlg-set .set-opt { padding: 8px 12px; }
+.amux-ui .a-dlg-set .set-note { margin-top: 4px; padding: 7px 10px; }
+.amux-ui .tray-legend { top: auto; right: auto; left: 60px; bottom: 60px; }
+/* round 2: popover text wraps, free resets */
+.amux-ui .u-pop, .amux-ui .u-pop * { white-space: normal; }
+.amux-ui .u-pop .u-n, .amux-ui .u-pop .ab, .amux-ui .u-pop-h > span:first-child { white-space: nowrap; }
+.amux-ui .u-pop-f { line-height: 1.45; overflow-wrap: anywhere; }
+.amux-ui .u-pop-h { flex-wrap: wrap; row-gap: 2px; }
+.amux-ui .u-pop-h .spacer { display: none; }
+.amux-ui .u-pop-h .a-faint { margin-left: auto; }
+.amux-ui .u-free { grid-column: 2 / -1; display: flex; align-items: center; gap: 10px; margin-top: 8px; padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--a-need) 25%, transparent); }
+.amux-ui .u-free-t { display: grid; gap: 1px; min-width: 0; flex: 1; font-size: 11.5px; color: var(--a-text-2); line-height: 1.4; }
+.amux-ui .u-free-t b { font-size: 12px; font-weight: 600; color: var(--a-need); }
+.amux-ui .u-free .ab { flex: none; }
+.amux-ui .ab.is-pressed { box-shadow: 0 0 0 2px color-mix(in srgb, var(--a-need) 45%, transparent); }
+.amux-ui .u-conf { grid-column: 1 / -1; margin-top: 10px; padding: 12px; border-radius: 10px; background: var(--a-float); box-shadow: var(--a-shadow); font-size: 12px; color: var(--a-text-2); }
+.amux-ui .u-conf-h { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; color: var(--a-text); }
+.amux-ui .u-conf-h .pv { width: 13px; height: 13px; }
+.amux-ui .u-conf p { margin: 6px 0 0; line-height: 1.45; }
+.amux-ui .u-conf-b { display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px; }
+.amux-ui .tm-free { color: var(--a-need) !important; }
+.amux-ui .tm-free svg { color: var(--a-need) !important; }
+.amux-ui .tray-menu .tm-free .a-faint { white-space: nowrap; }
