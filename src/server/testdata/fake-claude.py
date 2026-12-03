@@ -77,11 +77,12 @@ for line in sys.stdin:
                     {"type": "setMode", "mode": "acceptEdits", "destination": "session"},
                     {"type": "setMode", "mode": "bypassPermissions", "destination": "session"},
                     {"type": "setMode", "mode": "plan", "destination": "session"}]}})
-        elif text == "limit":
+        elif text == "limit" or text.startswith("limit "):
             # Claude Code 2.1: a rejected rate_limit_event, then the turn's
             # assistant message carrying error "rate_limit" and api_error
             # "usage_limit_reached", then an error result.
-            info = {"status": "rejected", "resetsAt": 1767225600, "rateLimitType": "five_hour"}
+            resets = int(text.split()[1]) if " " in text else 1767225600
+            info = {"status": "rejected", "resetsAt": resets, "rateLimitType": "five_hour"}
             out({"type": "rate_limit_event", "rate_limit_info": info, "uuid": str(uuid.uuid4()),
                  "session_id": session})
             out({"type": "assistant", "session_id": session, "error": "rate_limit",

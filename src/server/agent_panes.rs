@@ -288,6 +288,14 @@ impl Server {
             agent.remember(event, json);
         }
         agent.last_id = agent.last_id.max(stored.last_id);
+        // Parked at a usage limit (#31): still parked, and resumed on time
+        // when it was going to be, as long as it runs the same provider.
+        agent.limit = stored
+            .limit
+            .as_deref()
+            .and_then(|l| serde_json::from_str::<crate::proto::AgentLimit>(l).ok())
+            .filter(|l| l.provider == agent.spec.provider);
+        let parked = agent.limit.is_some();
         let (rows, cols) = (40, 120);
         let session = Session::agent(
             id,
@@ -313,6 +321,8 @@ impl Server {
             .collect();
         let text = if lost {
             "perch restarted while a permission request was open; it is lost. Send a prompt to continue."
+        } else if parked {
+            "perch restarted; this session stays parked at its usage limit."
         } else {
             "perch restarted; the next prompt resumes this session."
         };
@@ -328,6 +338,9 @@ impl Server {
             if stored.session_id.is_some() {
                 self.ensure_running(id)?;
             }
+        } else if parked {
+            let p = self.panes.get_mut(&id).unwrap();
+            p.set_ring(RingKind::Attention, "parked at a usage limit".into());
         }
         Ok(())
     }
@@ -370,7 +383,14 @@ impl Server {
     pub fn agent_prompt(&mut self, pane: PaneId, text: &str) -> Result<(), String> {
         self.agent_mut(pane)?;
         self.ensure_running(pane)?;
-        let event = self.agent_mut(pane)?.prompt(text)?;
+        let agent = self.agent_mut(pane)?;
+        let parked = agent.limit.is_some();
+        let event = agent.prompt(text)?;
+        if parked && let Some(store) = self.store.as_mut() {
+            // A prompt ends the parking (#31).
+            let id = &self.panes[&pane].agent.as_deref().unwrap().id;
+            store.set_limit(id, None);
+        }
         let p = self.panes.get_mut(&pane).unwrap();
         p.ring = None;
         p.state = AgentState::Working;
@@ -466,6 +486,12 @@ impl Server {
                 return Some(Err(super::state::IN_PANE.into()));
             }
             return Some(self.trust_folder(pane));
+        }
+        if text == "/resume" {
+            if !outside {
+                return Some(Err(super::state::IN_PANE.into()));
+            }
+            return Some(self.agent_resume(pane, false));
         }
         let (word, rest) = text.split_once(' ').unwrap_or((text, ""));
         if word == "/handoff" {
@@ -690,6 +716,10 @@ impl Server {
         self.agent_state(pane, &events, before != after);
         if events.iter().any(|e| e["kind"] == "limit") {
             self.auto_fallback(pane);
+            // Not handed over: parked until the limit resets (#31).
+            if self.agent_mut(pane).is_ok_and(|a| a.limit.is_some()) {
+                self.park(pane);
+            }
         }
     }
 

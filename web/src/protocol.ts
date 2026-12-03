@@ -91,6 +91,8 @@ export interface AgentLimit {
   reason: string;
   /** Unix seconds, when the provider said. */
   resets_at?: number;
+  /** Unix seconds: when perch resumes the parked session by itself. */
+  resume_at?: number;
 }
 
 /** One structured agent event; `kind` picks the other fields. */
@@ -142,6 +144,7 @@ export type Command =
   | { op: "agent_interrupt"; pane: PaneId }
   | { op: "trust_folder"; pane: PaneId }
   | { op: "agent_handoff"; pane: PaneId; provider: string }
+  | { op: "agent_resume"; pane: PaneId }
   | {
       op: "agent_answer";
       pane: PaneId;

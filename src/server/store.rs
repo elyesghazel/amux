@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS pending (
     event INTEGER NOT NULL,
     PRIMARY KEY (agent, request_id)
 ) WITHOUT ROWID;
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 ";
 
 /// An agent that was open when the daemon stopped.
@@ -70,6 +70,8 @@ pub struct StoredAgent {
     pub pending: Vec<String>,
     /// The current preset and the parked providers after a handoff (#55), as JSON.
     pub legs: Option<String>,
+    /// The usage limit the agent is parked at (#31), as `AgentLimit` JSON.
+    pub limit: Option<String>,
 }
 
 pub struct Store {
@@ -124,6 +126,14 @@ impl Store {
             .exists([])?;
         if !has_legs {
             db.execute_batch("ALTER TABLE agents ADD COLUMN legs TEXT;")
+                .context("upgrading the agent store")?;
+        }
+        // Version 3 (#31): the usage limit an agent is parked at.
+        let has_limit = db
+            .prepare("SELECT 1 FROM pragma_table_info('agents') WHERE name = 'parked_limit'")?
+            .exists([])?;
+        if !has_limit {
+            db.execute_batch("ALTER TABLE agents ADD COLUMN parked_limit TEXT;")
                 .context("upgrading the agent store")?;
         }
         let store = Self {
@@ -194,7 +204,7 @@ impl Store {
         let session = session.filter(|s| super::agent::valid_session_id(s));
         let result = self.db.execute(
             "UPDATE agents SET provider = ?2, program = ?3, model = ?4, permission_mode = ?5,
-                 session_id = ?6, legs = ?7 WHERE id = ?1",
+                 session_id = ?6, legs = ?7, parked_limit = NULL WHERE id = ?1",
             params![
                 agent,
                 spec.provider,
@@ -206,6 +216,15 @@ impl Store {
             ],
         );
         self.check("saving a handoff", result);
+    }
+
+    /// The usage limit `agent` is parked at (#31), or None once it goes on.
+    pub fn set_limit(&mut self, agent: &str, limit: Option<&str>) {
+        let result = self.db.execute(
+            "UPDATE agents SET parked_limit = ?2 WHERE id = ?1",
+            params![agent, limit],
+        );
+        self.check("saving a usage limit", result);
     }
 
     /// Append numbered events and track which permission requests are open,
@@ -386,7 +405,7 @@ impl Store {
         let result = (|| {
             let mut query = self.db.prepare(
                 "SELECT id, label, provider, program, cwd, model, permission_mode, session_id,
-                        (SELECT MAX(id) FROM events WHERE agent = agents.id), legs
+                        (SELECT MAX(id) FROM events WHERE agent = agents.id), legs, parked_limit
                  FROM agents WHERE closed_ms IS NULL ORDER BY created_ms, id",
             )?;
             let agents = query
@@ -408,6 +427,7 @@ impl Store {
                         last_id: row.get::<_, Option<i64>>(8)?.unwrap_or(0) as u64,
                         pending: Vec::new(),
                         legs: row.get(9)?,
+                        limit: row.get(10)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

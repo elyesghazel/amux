@@ -82,6 +82,10 @@ pub(super) struct Server {
     pub(super) store: Option<super::store::Store>,
     /// Folders whose project settings agent panes load.
     pub(super) trust: super::trust::TrustedFolders,
+    /// A fixed wall clock in ms (tests); None reads the system clock.
+    pub(super) clock: Option<u64>,
+    /// Local time for schedules and reset times (tests use UTC).
+    pub(super) zone: super::cron::Zone,
 }
 
 impl Server {
@@ -119,6 +123,8 @@ impl Server {
             rev: 1,
             store: None,
             trust: Default::default(),
+            clock: None,
+            zone: super::cron::local,
         }
     }
 
@@ -391,6 +397,7 @@ impl Server {
                 | Command::AgentAnswer { .. }
                 | Command::TrustFolder { .. }
                 | Command::AgentHandoff { .. }
+                | Command::AgentResume { .. }
         ) && self.client_in_pane(client)
         {
             return Err(IN_PANE.into());
@@ -494,6 +501,7 @@ impl Server {
             Command::AgentHandoff { pane, provider } => {
                 self.agent_handoff(pane, &provider, false)?
             }
+            Command::AgentResume { pane } => self.agent_resume(pane, false)?,
             Command::AgentAnswer {
                 pane,
                 request_id,
@@ -1126,6 +1134,7 @@ impl Server {
 
     /// Refresh process info and detect agents that have gone idle.
     pub fn tick(&mut self) {
+        self.resume_due();
         let mut changed = false;
         if self.last_info.elapsed() >= Duration::from_secs(1) {
             self.last_info = Instant::now();

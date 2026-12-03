@@ -4,7 +4,7 @@
 import { type ReactNode } from "react";
 import { visible } from "./agent";
 import { Icon } from "./icons";
-import { type Activity, type InboxItem, type ProjectView, activity, activityLabel } from "./model";
+import { type Activity, type InboxItem, type ProjectView, activity, activityLabel, parkedNote } from "./model";
 import type { PaneId, PaneMeta } from "./protocol";
 
 /** The last two folders of a path: "~/src/perch" stays, "/a/b/c/d" is "…/c/d". */
@@ -152,7 +152,8 @@ export function AgentTree({ projects, selectedWs, focused, onWorkspace, onPane }
                       {w.agents.map(({ pane, depth }) => {
                         const state = activity(pane);
                         const current = selected && pane.id === focused;
-                        const note = visible(pane.ring?.message || pane.last_message || "");
+                        const note =
+                          state === "parked" ? parkedNote(pane) : visible(pane.ring?.message || pane.last_message || "");
                         return (
                           <li key={pane.id}>
                             <button

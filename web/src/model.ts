@@ -3,10 +3,11 @@
 
 import { type PaneId, type PaneMeta, type WorkspaceMeta, leaves } from "./protocol";
 
-export type Activity = "needs" | "working" | "done" | "idle" | "exited";
+export type Activity = "needs" | "parked" | "working" | "done" | "idle" | "exited";
 
 export const activityLabel: Record<Activity, string> = {
   needs: "needs you",
+  parked: "parked",
   working: "working",
   done: "done",
   idle: "idle",
@@ -14,9 +15,11 @@ export const activityLabel: Record<Activity, string> = {
 };
 
 /** Most urgent first, for sorting and for a workspace's summary dot. */
-const rank: Record<Activity, number> = { needs: 0, working: 1, done: 2, idle: 3, exited: 4 };
+const rank: Record<Activity, number> = { needs: 0, parked: 1, working: 2, done: 3, idle: 4, exited: 5 };
 
 export function activity(pane: PaneMeta): Activity {
+  // Stopped at a usage limit, waiting for it to reset (or for "Resume now").
+  if (pane.agent?.limit && !pane.agent.busy && pane.agent.pending.length === 0) return "parked";
   if (pane.ring?.kind === "attention" || pane.state === "needs_input") return "needs";
   if (pane.exited !== null || pane.state === "exited") return "exited";
   if (pane.working || pane.state === "working") return "working";
@@ -164,9 +167,23 @@ export function inboxItems(
     .flatMap((project) =>
       project.workspaces.flatMap((w) =>
         w.agents
-          .filter((a) => activity(a.pane) === "needs" && !hiddenBy(a.pane, dismissed.get(a.pane.id)))
+          .filter((a) => ["needs", "parked"].includes(activity(a.pane)) && !hiddenBy(a.pane, dismissed.get(a.pane.id)))
           .map((a) => ({ pane: a.pane, ws: w.ws, wsLabel: w.label })),
       ),
     )
     .sort((a, b) => ringTime(b.pane) - ringTime(a.pane));
+}
+
+/** Unix seconds as a short local time ("Tue 09:01"). */
+export function shortTime(seconds: number): string {
+  return new Date(seconds * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+/** What a parked agent waits for: its resume time, or you. */
+export function parkedNote(pane: PaneMeta): string {
+  const limit = pane.agent?.limit;
+  if (!limit) return "";
+  if (limit.resume_at) return `parked · resumes ${shortTime(limit.resume_at)}`;
+  if (limit.resets_at) return `parked · resets ${shortTime(limit.resets_at)}, resume by hand`;
+  return "parked · resume when the limit resets";
 }

@@ -12,6 +12,7 @@ import {
   type ProjectView,
   activity,
   activityLabel,
+  parkedNote,
   basename,
   byUrgency,
   ringTime,
@@ -115,7 +116,7 @@ function AgentCard({ card, live, actions }: { card: Card; live: boolean; actions
       </p>
       {message ? <p className="message">{visible(message)}</p> : <p className="message muted">No message yet.</p>}
       {details.length > 0 && <p className="details muted">{details.join(" · ")}</p>}
-      {card.activity === "needs" && pane.agent && (
+      {(card.activity === "needs" || card.activity === "parked") && pane.agent && (
         <AgentActions pane={pane} live={live} actions={actions} />
       )}
       {card.activity === "needs" && !pane.agent && (
@@ -153,8 +154,10 @@ function AgentActions({ pane, live, actions }: { pane: PaneMeta; live: boolean; 
   const first = pane.agent?.pending[0];
   const answer = actions.answer(pane.id);
   const allow = first !== undefined && quickAllow(first);
+  const parked = !first && pane.agent?.limit ? parkedNote(pane) : "";
   return (
     <>
+      {parked && <p className="asked muted">{parked}</p>}
       {first && (
         <p className="asked">
           <span className="tool-name">{visible(first.tool_name)}</span> <code>{inputSummary(first.input, first.tool_name)}</code>
@@ -175,6 +178,11 @@ function AgentActions({ pane, live, actions }: { pane: PaneMeta; live: boolean; 
         {first && (
           <button type="button" className="button deny" disabled={!live} onClick={() => void answer(first, "deny")}>
             Deny
+          </button>
+        )}
+        {parked && (
+          <button type="button" className="button quiet" disabled={!live} onClick={() => void actions.resume(pane.id)}>
+            Resume now
           </button>
         )}
         <button

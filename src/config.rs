@@ -142,6 +142,11 @@ pub struct AgentsConfig {
     /// goes to the other vendor as soon as a limit hits, without a click.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fallback: Vec<String>,
+    /// Resume an agent parked at a usage limit once the limit resets (#31),
+    /// when the provider said when; otherwise the pane offers "Resume now".
+    pub auto_resume: bool,
+    /// Seconds after the reported reset before perch resumes.
+    pub resume_margin_secs: u64,
 }
 
 impl Default for AgentsConfig {
@@ -155,6 +160,8 @@ impl Default for AgentsConfig {
             control_any: false,
             ask_before_spawn: true,
             fallback: Vec::new(),
+            auto_resume: true,
+            resume_margin_secs: 60,
         }
     }
 }

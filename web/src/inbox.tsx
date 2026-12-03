@@ -20,6 +20,8 @@ export interface InboxActions {
   answer(pane: PaneId): Answer;
   /** Continue an agent pane's thread on another provider. */
   handoff(pane: PaneId, provider: string): Promise<ReplyResult>;
+  /** Resume an agent parked at a usage limit now. */
+  resume(pane: PaneId): Promise<ReplyResult>;
 }
 
 interface InboxProps {
@@ -82,10 +84,18 @@ function AgentAsk({ item, live, actions }: { item: InboxItem; live: boolean; act
   // Every provider but the limited one (the daemon checks the name).
   const offers = limit ? ["claude", "codex"].filter((p) => p !== limit.provider) : [];
   const when = limit ? resetsAt(limit.resets_at) : "";
+  const resumes = limit ? resetsAt(limit.resume_at) : "";
+  async function resume() {
+    setError(null);
+    setSwitching(true);
+    const failed = failure(await actions.resume(pane.id));
+    setSwitching(false);
+    if (failed) setError(failed);
+  }
   return (
     <li className="ask needs agent-ask" data-pane={pane.id}>
       <div className="ask-head">
-        <Avatar pane={pane} state="needs" />
+        <Avatar pane={pane} state={limit && pending.length === 0 ? "parked" : "needs"} />
         <span className="title">{pane.title}</span>
         <span className="where muted">{wsLabel}</span>
       </div>
@@ -94,7 +104,8 @@ function AgentAsk({ item, live, actions }: { item: InboxItem; live: boolean; act
       )}
       {limit && (
         <p className="question">
-          {providerName(limit.provider)} hit its usage limit{when ? ` (resets ${when})` : ""}.
+          Parked at {providerName(limit.provider)}'s usage limit{when ? ` (resets ${when})` : ""}.{" "}
+          {resumes ? `perch resumes it ${resumes}.` : "Resume it once the limit has reset."}
         </p>
       )}
       {pending.map((p) => (
@@ -106,6 +117,16 @@ function AgentAsk({ item, live, actions }: { item: InboxItem; live: boolean; act
         />
       ))}
       <div className="actions">
+        {limit && pending.length === 0 && (
+          <button
+            type="button"
+            className={`button ${resumes ? "quiet" : "primary"}`}
+            disabled={!live || switching}
+            onClick={() => void resume()}
+          >
+            Resume now
+          </button>
+        )}
         {offers.map((p) => (
           <button
             key={p}

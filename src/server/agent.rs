@@ -360,6 +360,7 @@ impl AgentPane {
             event: 0,
             reason: reason.clone(),
             resets_at,
+            resume_at: None,
         });
         let offer: Vec<&str> = PROVIDERS
             .iter()

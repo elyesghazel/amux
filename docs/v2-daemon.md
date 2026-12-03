@@ -270,6 +270,26 @@ only that agent.
     sequence per agent. The store keeps the current provider, settings and session in `agents` and the
     parked legs as JSON in `agents.legs` (schema version 2; preset env never stored), so a restarted
     daemon brings the pane back on the provider it was on with the others parked.
+- Usage-limit resume (#31): a `limit` the pane was not handed over from (no `[agents] fallback` took it)
+  parks the pane: `AgentMeta.limit` stays set and gets `resume_at` (Unix seconds) when perch will resume by
+  itself, a notice says when (local time), and the pane keeps its attention ring. Clients show the state as
+  "parked" (sidebar, overview, inbox) with that time.
+  - Auto resume: only when the provider said when the limit resets (Claude's `resetsAt`; Codex says
+    nothing), the pane has a session id, `[agents] auto_resume` is on (default) and the reset is at most 31
+    days away. `resume_at` = the reset (or now, if it passed) + `[agents] resume_margin_secs` (default 60,
+    at most 3600). The daemon checks every tick (100 ms) and sends the same session the prompt "The usage
+    limit has reset. Continue where you left off." as a `user` event, after an info notice; a process that
+    died meanwhile starts with `--resume=<id>` / `thread/resume` first. One attempt: a failure leaves it
+    parked without a time, with an error notice and a ring.
+  - Without a time (or with auto resume off) nothing runs by itself; `cmd{op:"agent_resume", pane}` (the
+    "Resume now" button, `/resume` typed into the pane) sends the same prompt. It is a command (full scope,
+    view devices refused) and refused from inside a pane, like `agent_handoff`.
+  - Only the provider the pane runs now is ever resumed: a handoff clears the limit, a parked leg (#55)
+    has no timer, and a stored limit for another provider is dropped on restore. Any prompt ends the
+    parking.
+  - The limit is stored as JSON in `agents.parked_limit` (store v3) and cleared by a prompt or handoff, so a
+    restarted daemon brings the pane back parked, with its ring, and resumes it on time (or at once when
+    the time passed while it was down).
 - Config: a preset with `agent = "claude"` (plus optional `model`, `permission_mode`) starts an agent pane
   wherever a preset is used (`new_workspace`, `split`, `perch spawn --preset`). The default config has
   `claude-agent` and `codex-agent`. A Claude preset's `command` may add arguments, but none that perch sets or that weaken prompting: an
@@ -281,7 +301,7 @@ only that agent.
   warning notice and is not resumed. It is passed as one argument, `--resume=<id>`.
 - `PaneMeta.agent` (left out for terminal panes): `{id, provider, session_id?, model?, permission_mode,
   last_event, untrusted?, busy, running, pending:[{request_id, number, tool_use_id, tool_name, description, input, blocked_path,
-  suggestions, event, truncated?, needs_review?}], limit?:{provider, event, reason, resets_at?},
+  suggestions, event, truncated?, needs_review?}], limit?:{provider, event, reason, resets_at?, resume_at?},
   parked?:[provider]}`. `number` counts the agent's requests from 1 (the
   terminal view answers by it). `truncated`: `input` here is clipped to 16 KiB (the `permission` event has it
   whole). `needs_review`: the input is truncated, longer than 1 KiB, has a string with a line break, or has
@@ -349,8 +369,8 @@ only that agent.
   `PERCH_PANE_TOKEN`: nothing in it needs them (no hooks, no perch MCP server), and with `PERCH_PANE` but no
   token a `perch` call from its tools is rejected instead of acting as the pane. Prompts and agent output are
   never written to the daemon log.
-- Not from inside a pane: `agent_answer`, `new_agent`, `trust_folder`, `agent_handoff` and `config_set`,
-  and `/allow`, `/deny`, `/always`, `/trust`, `/handoff` typed into an agent pane, are refused when the WebSocket peer on the local socket is a pane's process or a
+- Not from inside a pane: `agent_answer`, `new_agent`, `trust_folder`, `agent_handoff`, `agent_resume` and `config_set`,
+  and `/allow`, `/deny`, `/always`, `/trust`, `/handoff`, `/resume` typed into an agent pane, are refused when the WebSocket peer on the local socket is a pane's process or a
   descendant of one (terminal or agent pane), the same `SO_PEERCRED` + `/proc` walk as for `perch pair`
   (section 5), decided once per connection and failing closed. A process in a pane could otherwise approve its
   own agent's requests through the socket. A prompt typed or sent from a pane still works (that is how a

@@ -3,7 +3,7 @@
 // text (never as HTML), and JSON inputs are shown with JSON.stringify.
 
 import { type FormEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { AgentDecision, AgentEvent, PaneId, PaneMeta, PendingPermission, ReplyResult } from "./protocol";
+import type { AgentDecision, AgentEvent, AgentLimit, PaneId, PaneMeta, PendingPermission, ReplyResult } from "./protocol";
 
 const KEEP_EVENTS = 2000;
 
@@ -56,6 +56,8 @@ export interface AgentHost {
   trust(pane: PaneId): Promise<ReplyResult>;
   /** Continue the thread on another provider, or switch back to one it ran on. */
   handoff(pane: PaneId, provider: string): Promise<ReplyResult>;
+  /** Resume a session parked at a usage limit now. */
+  resume(pane: PaneId): Promise<ReplyResult>;
 }
 
 /** A provider's name for people. */
@@ -340,6 +342,18 @@ export function ChatView({
     </button>
   );
   const back = (agent.parked ?? []).filter((p) => p !== agent.provider);
+  async function resume() {
+    setError(null);
+    setSwitching(true);
+    const failed = failure(await host.resume(pane));
+    setSwitching(false);
+    if (failed) setError(failed);
+  }
+  const resumeNow = (
+    <button key="resume" type="button" className="button quiet" disabled={!host.live || switching} onClick={() => void resume()}>
+      Resume now
+    </button>
+  );
 
   return (
     <div className="chat" data-agent={agent.id}>
@@ -368,12 +382,18 @@ export function ChatView({
           <ChatItem
             key={item.id}
             item={item}
+            parked={item.type === "limit" && agent.limit?.event === item.id ? agent.limit : undefined}
             open={item.type === "permission" && open.has(str(item.event.request_id))}
             answer={
               item.type === "permission" && open.has(str(item.event.request_id))
                 ? permissions?.render?.(meta, str(item.event.request_id))
                 : item.type === "limit" && agent.limit?.event === item.id
-                  ? (item.event.offer as unknown[] | undefined)?.filter((p): p is string => typeof p === "string").map(offer)
+                  ? [
+                      ...((item.event.offer as unknown[] | undefined) ?? [])
+                        .filter((p): p is string => typeof p === "string")
+                        .map(offer),
+                      resumeNow,
+                    ]
                   : null
             }
           />
@@ -420,7 +440,18 @@ export function ChatView({
   );
 }
 
-function ChatItem({ item, open, answer }: { item: Item; open: boolean; answer: React.ReactNode }) {
+function ChatItem({
+  item,
+  open,
+  answer,
+  parked,
+}: {
+  item: Item;
+  open: boolean;
+  answer: React.ReactNode;
+  /** The pane's current parking, shown under its own `limit` event. */
+  parked?: AgentLimit;
+}) {
   switch (item.type) {
     case "user":
       return <div className="msg user" data-event={item.id}>{visible(item.text)}</div>;
@@ -467,6 +498,13 @@ function ChatItem({ item, open, answer }: { item: Item; open: boolean; answer: R
             <strong>{providerName(str(e.provider))} hit its usage limit.</strong>
             {when ? ` It resets ${when}.` : ""} Continue this thread on another provider, or wait and send again.
           </p>
+          {parked && (
+            <p className="parked-note">
+              {parked.resume_at
+                ? `Parked: perch resumes this session ${resetsAt(parked.resume_at)}.`
+                : "Parked: Resume now continues this session once the limit has reset."}
+            </p>
+          )}
           {answer && <div className="limit-actions">{answer}</div>}
         </div>
       );

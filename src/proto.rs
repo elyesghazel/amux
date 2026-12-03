@@ -166,6 +166,12 @@ pub enum Command {
         pane: PaneId,
         provider: String,
     },
+    /// Resume agent pane `pane`, parked at a usage limit, now (#31): its
+    /// session continues with a short continuation prompt. Full scope, and
+    /// never from inside a pane.
+    AgentResume {
+        pane: PaneId,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -380,6 +386,10 @@ pub struct AgentLimit {
     /// When the limit resets (Unix seconds), when the provider said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<u64>,
+    /// When perch resumes the parked session by itself (Unix seconds, #31):
+    /// the reset plus a margin. None: only "Resume now" (`agent_resume`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_at: Option<u64>,
 }
 
 /// A tool call the agent waits on you for (`can_use_tool`). Strings are the

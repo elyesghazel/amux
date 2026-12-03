@@ -61,6 +61,7 @@ A sub-agent that finishes doesn't ring, it gets a check mark: its parent collect
 - `spawn_agent`, `send_to_agent` and `close_agent` go through Claude's normal permission prompt (`ask_before_spawn = true`). The read-only tools don't ask.
 - Each sub-agent is a normal Claude Code with your settings, so it asks for permissions like any other.
 - `fallback = ["codex"]` continues an agent pane on another provider when its provider hits a usage limit, without a click (off by default: the pane only offers it). The other provider gets a transcript of the conversation, including tool output the old one saw (file contents, command output), so turning it on sends that to the other vendor whenever a limit hits.
+- `auto_resume = true` (default) resumes an agent parked at a usage limit once the limit resets (when the provider says when, plus `resume_margin_secs = 60`), with a short continuation prompt in the same session; off, the pane only offers "Resume now".
 
 The same works from a shell or a script, from inside any pane:
 
