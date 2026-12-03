@@ -458,3 +458,65 @@ fn codex_switches_modes_by_restarting_its_thread_and_has_no_bypass() {
             .any(|v| v["request"] == "thread/resume" && v["params"]["sandbox"] == "read-only")
     });
 }
+
+#[test]
+fn an_agent_in_auto_or_bypass_is_never_resumed_unattended() {
+    const RESETS: u64 = 1_800_000_000;
+    for (mode, confirm) in [("auto", false), ("bypassPermissions", true)] {
+        let mut h = Harness::new(&format!("mode-resume-{mode}"));
+        h.server.clock = Some((RESETS - 3600) * 1000);
+        h.attach(8);
+        h.server
+            .command(8, new_agent(Some(mode), confirm, &h))
+            .unwrap();
+        let pane = *h.server.panes.keys().max().unwrap();
+        h.pump("init", |s| running_now(s, pane));
+        h.server
+            .agent_prompt(pane, &format!("limit {RESETS}"))
+            .unwrap();
+        h.pump("usage limit", |s| {
+            s.panes[&pane].agent.as_deref().unwrap().limit.is_some()
+        });
+        let limit = |h: &Harness| {
+            h.server.panes[&pane]
+                .agent
+                .as_deref()
+                .unwrap()
+                .limit
+                .clone()
+        };
+        assert_eq!(limit(&h).unwrap().resume_at, None, "{mode}");
+        let notice = h
+            .events(pane)
+            .into_iter()
+            .rfind(|e| e["kind"] == "notice")
+            .unwrap();
+        assert!(
+            notice["text"]
+                .as_str()
+                .unwrap()
+                .contains("never resumes unattended"),
+            "{notice}"
+        );
+        // Even with a resume time (a switch into the mode while parked).
+        h.server
+            .panes
+            .get_mut(&pane)
+            .unwrap()
+            .agent
+            .as_deref_mut()
+            .unwrap()
+            .limit
+            .as_mut()
+            .unwrap()
+            .resume_at = Some(RESETS + 60);
+        let prompts = log(&h, "prompt").len();
+        h.server.clock = Some((RESETS + 3600) * 1000);
+        h.server.tick();
+        assert!(limit(&h).is_some(), "{mode}: still parked");
+        assert_eq!(log(&h, "prompt").len(), prompts, "{mode}: no resume prompt");
+        // Resume now, from outside every pane, still works.
+        h.server.command(8, Command::AgentResume { pane }).unwrap();
+        assert!(limit(&h).is_none());
+    }
+}

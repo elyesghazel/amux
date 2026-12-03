@@ -69,6 +69,7 @@ impl Server {
             return;
         };
         let resumable = agent.session_id.is_some();
+        let unattended = unattended_mode(&agent.spec);
         // The parking episode so far: an automatic resume that ran into the
         // limit again right away counts against `MAX_QUICK_LIMITS`.
         let previous = agent.auto_resumed.map(|r| AutoResumed {
@@ -86,13 +87,17 @@ impl Server {
         let resets = limit
             .resets_at
             .filter(|&at| at <= now.saturating_add(MAX_WAIT_SECS));
-        let stopped = match previous {
-            Some(r) if r.count >= MAX_QUICK_LIMITS => Some(format!(
+        let stopped = match (unattended, previous) {
+            // Nobody watches an automatic resume: never in Auto or Bypass (#62).
+            (Some(mode), _) => Some(format!(
+                "it runs in {mode}, which perch never resumes unattended"
+            )),
+            (_, Some(r)) if r.count >= MAX_QUICK_LIMITS => Some(format!(
                 "{} automatic resumes in a row hit the limit again right away",
                 r.count
             )),
             // The provider still names a reset perch already waited for.
-            Some(r) if resets.is_some_and(|at| at <= r.resume_at) => {
+            (_, Some(r)) if resets.is_some_and(|at| at <= r.resume_at) => {
                 Some("the provider still reports a reset time that has passed".to_string())
             }
             _ => None,
@@ -143,6 +148,11 @@ impl Server {
         }
         if !agent.pending.is_empty() {
             return Err("the agent has open requests".into());
+        }
+        if auto && let Some(mode) = unattended_mode(&agent.spec) {
+            return Err(format!(
+                "perch never resumes an agent in {mode} by itself: Resume now continues it"
+            ));
         }
         let text = if auto {
             "The usage limit has reset; perch resumes this session."
@@ -223,6 +233,14 @@ impl Server {
             }
         }
     }
+}
+
+/// The label of the Auto or Bypass mode `spec` runs in: perch never resumes
+/// an agent in one by itself (#62).
+fn unattended_mode(spec: &super::agent::AgentSpec) -> Option<String> {
+    (spec.provider != "codex"
+        && super::agent::ELEVATED_MODES.contains(&spec.permission_mode.as_str()))
+    .then(|| super::agent::mode_label(&spec.provider, &spec.permission_mode))
 }
 
 #[cfg(test)]
