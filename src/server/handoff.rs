@@ -389,15 +389,17 @@ impl Server {
         // The target's settings: from its preset as it is now, checked like a
         // new agent's. A handoff takes no command line or flags of its own,
         // and a parked leg's stored mode never outlives its preset.
-        let (preset, mut spec, session, after) = match parked {
+        let (preset, mut spec, session, after, left_mode) = match parked {
             Some(p) => {
                 let spec = self.refresh_spec(&p.preset, p.spec.clone());
                 let session = p.session_id.filter(|s| agent::valid_session_id(s));
-                (p.preset, spec, session, p.left_at)
+                // A mode picked for that leg ended when it was parked (#62).
+                let left_mode = Some(p.spec.permission_mode).filter(|m| *m != spec.permission_mode);
+                (p.preset, spec, session, p.left_at, left_mode)
             }
             None => {
                 let (name, spec) = self.resolve_agent(Some(provider.into()), None, None, None)?;
-                (name, spec, None, 0)
+                (name, spec, None, 0, None)
             }
         };
         spec.cwd = cwd.clone();
@@ -513,7 +515,9 @@ impl Server {
         // The new provider's context, tokens and compactions are its own.
         agent.meters.new_session();
         let untrusted = !agent.spec.project_settings;
-        let events = vec![json!({
+        let mode = left_mode
+            .map(|from| json!({"kind": "mode", "from": from, "to": agent.spec.permission_mode}));
+        let mut events = vec![json!({
             "kind": "handoff",
             "from": from,
             "to": provider,
@@ -523,6 +527,7 @@ impl Server {
             "reason": reason,
             "transcript_bytes": text.len(),
         })];
+        events.extend(mode);
         self.agent_emit(pane, events);
         let agent = self.agent_mut(pane)?;
         let left_at = agent.last_id;
@@ -1255,6 +1260,14 @@ mod tests {
         let a = agent(&h, pane);
         assert_eq!(a.spec.permission_mode, "read-only");
         assert_eq!(a.spec.model.as_deref(), Some("preset-model"));
+        // The chat says the leg's mode changed (#62).
+        let mark = h
+            .events(pane)
+            .into_iter()
+            .rfind(|e| e["kind"] == "mode")
+            .expect("a mode marker");
+        assert_eq!(mark["from"], "default");
+        assert_eq!(mark["to"], "read-only");
 
         // With the preset gone, a looser stored mode falls back to default
         // and a stricter one stays.
