@@ -191,8 +191,9 @@ only that agent.
   driver (`codex app-server`) can emit the same kinds and a thread can later move between providers.
 - Limits: stdout lines over 4 MiB are dropped (a notice says so), texts are clipped to 32 KiB and tool inputs
   to 16 KiB in events and metadata, at most 16 open permission requests per agent (more are denied), the
-  agent's stdin queue is bounded and never blocks the daemon, and each agent keeps its newest 1000 events in
-  memory.
+  agent's stdin queue is bounded and never blocks the daemon, at most 4 lines per agent wait in the daemon's
+  event queue (its reader waits beyond that, so a flooding agent holds at most 16 MiB there), and each agent
+  keeps its newest 1000 events in memory.
 - Processes: each agent runs in its own session (`setsid`, so also its own process group): closing the pane
   stops the tools it started, and the pane check below finds tools that daemonized by their session. An
   agent pane gets `PERCH_ENV`, `PERCH`, `PERCH_PANE` and `PERCH_PARENT`, but neither `PERCH_SOCKET` nor

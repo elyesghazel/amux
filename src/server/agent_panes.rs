@@ -613,6 +613,7 @@ impl Server {
         if agent.generation != generation {
             return;
         }
+        agent.line_handled();
         let before = (agent.busy, agent.pending.len(), agent.session_id.clone());
         let events = match line {
             Line::Json(message) => agent.ingest(message),
@@ -1306,6 +1307,41 @@ pub(super) mod tests {
         drop(db);
         let h = h.restart();
         assert!(h.server.panes.is_empty(), "refused, not restored");
+    }
+
+    #[test]
+    fn an_agent_has_only_a_few_lines_waiting_in_the_daemon() {
+        let mut h = Harness::new("agent-flood");
+        let pane = h.new_agent();
+        h.pump("init", |s| {
+            s.panes[&pane].agent.as_ref().unwrap().session_id.is_some()
+        });
+        h.server.agent_prompt(pane, "flood 50").unwrap();
+        // Without the daemon handling them, only LINES_IN_FLIGHT lines queue.
+        let mut held = Vec::new();
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < deadline {
+            if let Ok(ServerEvent::AgentLine(p, generation, line)) =
+                h.rx.recv_timeout(Duration::from_millis(20))
+            {
+                held.push((p, generation, line));
+            }
+        }
+        assert_eq!(held.len(), agent::LINES_IN_FLIGHT);
+        // Handling them lets the rest through, in order.
+        for (p, generation, line) in held {
+            h.server.agent_line(p, generation, line);
+        }
+        h.pump("done", |s| s.panes[&pane].state == AgentState::Done);
+        let texts: Vec<String> = h
+            .events(pane)
+            .iter()
+            .filter(|e| e["kind"] == "text")
+            .map(|e| e["text"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(texts.len(), 51);
+        assert_eq!(texts[0], "line 0");
+        assert_eq!(texts[49], "line 49");
     }
 
     #[test]

@@ -76,6 +76,12 @@ for line in sys.stdin:
                     {"type": "setMode", "mode": "acceptEdits", "destination": "session"},
                     {"type": "setMode", "mode": "bypassPermissions", "destination": "session"},
                     {"type": "setMode", "mode": "plan", "destination": "session"}]}})
+        elif text.startswith("flood "):
+            # Many lines at once, as fast as perch takes them.
+            for i in range(int(text.split()[1])):
+                out({"type": "assistant", "session_id": session,
+                     "message": {"content": [{"type": "text", "text": f"line {i}"}]}})
+            finish("flooded")
         else:
             finish("echo: " + text)
     elif kind == "control_response":

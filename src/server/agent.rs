@@ -13,7 +13,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -210,7 +210,14 @@ pub struct Pending {
 struct Proc {
     child: Child,
     stdin: SyncSender<Vec<u8>>,
+    /// One entry per line read but not yet handled (see `LINES_IN_FLIGHT`).
+    lines: Receiver<()>,
 }
+
+/// Lines (each up to `MAX_LINE`) one agent may have waiting in the daemon's
+/// event queue. Its reader waits for the daemon beyond that, so a flooding
+/// agent holds at most this many lines in memory and can't crowd others out.
+pub const LINES_IN_FLIGHT: usize = 4;
 
 pub struct AgentPane {
     /// Stable id: event cursors and the store are keyed by it, not the pane.
@@ -311,9 +318,15 @@ impl AgentPane {
         let mut stderr = child.stderr.take().unwrap();
 
         let reader_events = events.clone();
+        let (line_slot, lines) = mpsc::sync_channel::<()>(LINES_IN_FLIGHT);
         thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             while let Ok(Some(line)) = read_line(&mut reader) {
+                // Waits while LINES_IN_FLIGHT lines are queued; fails once
+                // the process was replaced or stopped.
+                if line_slot.send(()).is_err() {
+                    return;
+                }
                 if reader_events
                     .send(ServerEvent::AgentLine(pane, generation, line))
                     .is_err()
@@ -345,7 +358,11 @@ impl AgentPane {
                 }
             }
         });
-        self.proc = Some(Proc { child, stdin: tx });
+        self.proc = Some(Proc {
+            child,
+            stdin: tx,
+            lines,
+        });
         self.busy = false;
         self.send(&json!({
             "type": "control_request",
@@ -722,6 +739,13 @@ impl AgentPane {
                 .cloned()
                 .collect(),
         )
+    }
+
+    /// A line of the current process was handled: its reader may queue another.
+    pub fn line_handled(&mut self) {
+        if let Some(proc) = &self.proc {
+            let _ = proc.lines.try_recv();
+        }
     }
 
     /// Drop the memory tail. Ids go on from `last_id`.
