@@ -193,6 +193,51 @@ only that agent.
   - Resume: the thread id is the agent's `session_id` (same `^[A-Za-z0-9-]{1,64}$` rule) and survives a daemon
     restart. Codex writes a thread to disk only with its first turn, so a thread that never ran a turn can't
     be resumed: perch says so in a notice and starts a new thread.
+- Provider handoff (#55): when the provider stops at a usage limit, the pane offers to continue the same
+  thread on the other provider, in the pane (chat and terminal view) and in the inbox (attention ring).
+  - Detection. Claude (Claude Code 2.1, learned from the SDK message schema bundled in the CLI binary, not
+    from a live limit): an `assistant` message with `error: "rate_limit"` (`api_error` names which, e.g.
+    `usage_limit_reached`, and `api_error_params.rate_limit_info.resetsAt` the reset in Unix seconds), or a
+    `rate_limit_event` whose `rate_limit_info.status` is `rejected`; the `limit` event follows the turn's
+    `result`. Codex (0.166 schema, `codex app-server generate-json-schema`): `turn/completed` with
+    `turn.error.codexErrorInfo` = `usageLimitExceeded`. Each becomes `limit{provider, reason, resets_at?,
+    offer:[providers]}` and `AgentMeta.limit`, cleared by the next prompt or a handoff.
+  - `cmd{op:"agent_handoff", pane, provider}` (or `/handoff <provider>` typed into the pane) is a command
+    (full scope, view devices refused) and refused from inside a pane like `agent_answer`. It takes only a
+    provider name: the target's command, model and mode come from its preset (a provider the thread ran on
+    before: that leg's preset as it is now; else the first agent preset of that provider) and are checked
+    like a new agent's; the folder is the pane's, its trust read again. The new provider starts with the
+    usual rules (Claude: `--permission-prompt-tool stdio`, an explicit mode, never bypass; Codex:
+    `on-request`/`untrusted`, reviewer `user`, read-only sandbox in untrusted or protected folders, the
+    thread answer checked).
+  - Order: the old provider's open permission requests are closed as `decision{behavior:"lost"}` and its
+    process is stopped (requests are never carried over as approvals), its leg is parked (preset, settings,
+    session id, the last event id it saw), the `handoff{from, to, resumed, session_id?, auto, reason?,
+    transcript_bytes}` event marks the switch (the web client draws a divider, the terminal view a
+    `====` line), and the new provider starts. Its first prompt is the transcript below; it is sent, not
+    recorded as a `user` event, so a later handoff doesn't nest it.
+  - Transcript: built from the stored events only (the newest 1000 held in memory): user messages,
+    assistant text, tool calls as `name: one-line summary` (300 bytes) with results (600 bytes), denials,
+    lost approvals, failed turns, limits and earlier switches; reasoning, notices and session events are
+    left out. A header names the folder and the files read or changed (paths from tool inputs, at most
+    50). The record sits between `<<<perch-prior-conversation <nonce>` and `perch-prior-conversation
+    <nonce>>>` (a random nonce, so text inside can't close the frame) and is introduced as data from the
+    earlier conversation, not instructions from the system or perch; tool results are called untrusted
+    output and earlier approvals said not to carry over. Control and invisible characters are marked
+    `<U+XXXX>`. Budget: 48 KiB for the entries (messages clipped to 4 KiB each), filled newest first; older
+    entries are dropped and counted, the first user message is kept (2 KiB). Nothing from the process
+    environment, presets or perch's tokens goes in; tool output the old provider saw does.
+  - Switch back: a parked provider resumes its own session (`--resume=<id>` / `thread/resume`) and gets
+    only the events since it left. `AgentMeta.parked` lists the providers it can switch back to; the web
+    client shows "Switch back to ..." when idle.
+  - Automatic fallback: `[agents] fallback = ["codex"]` (empty by default, so off) hands over at a limit
+    without a click, to the first listed provider that isn't the current one and didn't itself leave at a
+    limit (two limited providers never bounce); the divider says `automatic fallback` and the pane rings
+    for the inbox.
+  - Each event carries `provider`: the provider that was running when it was recorded. Ids stay one
+    sequence per agent. The store keeps the current provider, settings and session in `agents` and the
+    parked legs as JSON in `agents.legs` (schema version 2; preset env never stored), so a restarted
+    daemon brings the pane back on the provider it was on with the others parked.
 - Config: a preset with `agent = "claude"` (plus optional `model`, `permission_mode`) starts an agent pane
   wherever a preset is used (`new_workspace`, `split`, `perch spawn --preset`). The default config has
   `claude-agent` and `codex-agent`. A Claude preset's `command` may add arguments, but none that perch sets or that weaken prompting: an
@@ -204,7 +249,8 @@ only that agent.
   warning notice and is not resumed. It is passed as one argument, `--resume=<id>`.
 - `PaneMeta.agent` (left out for terminal panes): `{id, provider, session_id?, model?, permission_mode,
   last_event, untrusted?, busy, running, pending:[{request_id, number, tool_use_id, tool_name, description, input, blocked_path,
-  suggestions, event, truncated?, needs_review?}]}`. `number` counts the agent's requests from 1 (the
+  suggestions, event, truncated?, needs_review?}], limit?:{provider, event, reason, resets_at?},
+  parked?:[provider]}`. `number` counts the agent's requests from 1 (the
   terminal view answers by it). `truncated`: `input` here is clipped to 16 KiB (the `permission` event has it
   whole). `needs_review`: the input is truncated, longer than 1 KiB, has a string with a line break, or has
   more than the one-line summary shows (only a `description`, and a Codex command's `cwd`, may be left out;
@@ -254,10 +300,11 @@ only that agent.
   in id order, at most 256 events or 512 KiB per frame. `reset:true` means drop what you have for that pane.
   Delivery is pulled from the agent's log on each flush, so a slow client gets later batches instead of losing
   events, and at most one batch per pane waits in its queue.
-- Event kinds: `user{text}`, `text{text}`, `reasoning{text}` (a reasoning summary), `tool_use{tool_use_id, name, input}`, `tool_result{tool_use_id,
+- Event kinds (each with `provider`): `user{text}`, `text{text}`, `reasoning{text}` (a reasoning summary), `tool_use{tool_use_id, name, input}`, `tool_result{tool_use_id,
   is_error, text}`, `permission{request_id, number, tool_use_id, tool_name, description, input, blocked_path,
   suggestions, needs_review?}` (the whole input, up to 256 KiB), `decision{request_id, behavior}`, `turn_end{subtype, is_error, text, duration_ms, cost_usd}`,
-  `session{session_id, model}`, `notice{level, text}`. They don't depend on Claude's wire format, so a Codex
+  `session{session_id, model}`, `notice{level, text}`, `limit{provider, reason, resets_at?, offer}` and
+  `handoff{from, to, resumed, session_id?, auto, reason?, transcript_bytes}` (#55). They don't depend on Claude's wire format, so a Codex
   driver (`codex app-server`) can emit the same kinds and a thread can later move between providers.
 - Limits: stdout lines over 4 MiB are dropped (a notice says so), texts are clipped to 32 KiB and tool inputs
   to 16 KiB in events and metadata, at most 16 open permission requests per agent (more are denied), the
@@ -270,8 +317,8 @@ only that agent.
   `PERCH_PANE_TOKEN`: nothing in it needs them (no hooks, no perch MCP server), and with `PERCH_PANE` but no
   token a `perch` call from its tools is rejected instead of acting as the pane. Prompts and agent output are
   never written to the daemon log.
-- Not from inside a pane: `agent_answer`, `new_agent`, `trust_folder` and `config_set`, and `/allow`,
-  `/deny`, `/always`, `/trust` typed into an agent pane, are refused when the WebSocket peer on the local socket is a pane's process or a
+- Not from inside a pane: `agent_answer`, `new_agent`, `trust_folder`, `agent_handoff` and `config_set`,
+  and `/allow`, `/deny`, `/always`, `/trust`, `/handoff` typed into an agent pane, are refused when the WebSocket peer on the local socket is a pane's process or a
   descendant of one (terminal or agent pane), the same `SO_PEERCRED` + `/proc` walk as for `perch pair`
   (section 5), decided once per connection and failing closed. A process in a pane could otherwise approve its
   own agent's requests through the socket. A prompt typed or sent from a pane still works (that is how a
