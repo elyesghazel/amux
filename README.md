@@ -243,6 +243,37 @@ cargo build --release
 
 `npm run build` type-checks, bundles with Vite and gzips the assets.
 
+### Desktop app
+
+`desktop/` is a Tauri 2 window onto that same web client. It doesn't bundle
+the web UI: it opens the URL of a daemon, local or remote, so app and daemon
+never drift apart. It is its own Cargo workspace, so a `cargo build` at the
+repository root never builds it.
+
+Linux needs the WebKitGTK development files (Debian/Ubuntu:
+`libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev`, Arch: `webkit2gtk-4.1`):
+
+```sh
+cd desktop && cargo build --release
+./target/release/perch-desktop vps                  # an environment from environments.toml
+./target/release/perch-desktop --url https://vps.tail1234.ts.net/#pair=CODE
+./target/release/perch-desktop --url http://127.0.0.1:7878   # a local daemon with [server] listen
+```
+
+Without arguments it opens the `default` environment. URLs follow the CLI's
+rules: `https://` (or `wss://`) to any host, plain `http://` only to loopback.
+Installers (`.deb`, AppImage, MSI) come from `cargo install tauri-cli` and
+`cargo tauri build` in `desktop/`.
+
+The window runs the page on the daemon's own origin, so pairing works as in a
+browser tab (the device token goes into the daemon's HttpOnly cookie) and the
+daemon's CSP and Origin/Host checks stay exactly as they are; no extra origin
+has to be allowed. The page is treated as remote content: it gets no Tauri
+commands (no capabilities, no shell or file plugins), it can't navigate away
+from the daemon's origin, and other web links open in the system browser. The
+daemon's cookie is a session cookie, so the app may have to pair again after
+a restart.
+
 ## Config
 
 `~/.config/perch/config.toml`. Every key is optional, `perch config default` prints all of them. Most can be changed live in the settings (`ctrl+b s`) and saved with `s`.
