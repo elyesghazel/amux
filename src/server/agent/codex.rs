@@ -169,6 +169,7 @@ fn notice(level: &str, text: &str) -> Value {
 
 impl AgentPane {
     /// A Codex agent whose thread is open (prompts go out at once).
+    #[cfg(test)]
     pub fn codex_ready(&self) -> bool {
         self.codex.as_ref().is_some_and(|c| c.ready)
     }
