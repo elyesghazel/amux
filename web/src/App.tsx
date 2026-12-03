@@ -530,9 +530,9 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     }
   }
 
-  async function newAgent() {
+  async function newAgent(provider: "claude" | "codex") {
     expectSpawn.current = true;
-    const result = await command({ op: "new_agent", provider: "claude", cwd_from: focused, area: newArea() });
+    const result = await command({ op: "new_agent", provider, cwd_from: focused, area: newArea() });
     if ("Err" in result) {
       expectSpawn.current = false;
       setNotice(result.Err);
@@ -581,7 +581,15 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       label: "New Claude agent",
       hint: "chat with tool approvals",
       opens: true,
-      run: () => void newAgent(),
+      run: () => void newAgent("claude"),
+    },
+    {
+      id: "new-codex-agent",
+      group: "New",
+      label: "New Codex agent",
+      hint: "codex app-server, chat with approvals",
+      opens: true,
+      run: () => void newAgent("codex"),
     },
     ...(presets?.presets ?? [])
       .filter((p) => p.name !== defaultPreset)

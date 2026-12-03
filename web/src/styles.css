@@ -1577,6 +1577,13 @@ kbd {
   align-self: stretch;
   line-height: 1.6;
 }
+.msg.reasoning {
+  align-self: stretch;
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--raised);
+  font-size: 0.9em;
+  line-height: 1.5;
+}
 .tool,
 .permission {
   min-width: 0;

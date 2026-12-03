@@ -73,6 +73,14 @@ export function visible(text: string): string {
   return text.replace(INVISIBLE, (c) => `<U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}>`);
 }
 
+/** The files a Codex file change touches, or null for other inputs. */
+function changedPaths(input: unknown): string[] | null {
+  if (!input || typeof input !== "object") return null;
+  const changes = (input as Record<string, unknown>).changes;
+  if (!Array.isArray(changes)) return null;
+  return changes.map((c) => (c && typeof c === "object" ? str((c as Record<string, unknown>).path) : "")).filter(Boolean);
+}
+
 /** The field a summary shows, when the input has one. */
 function mainText(input: unknown): string | null {
   if (input && typeof input === "object") {
@@ -87,6 +95,12 @@ function mainText(input: unknown): string | null {
 /** A one-line summary of a tool input, like the terminal view's. Lines it
  * leaves out are counted, never hidden. */
 export function inputSummary(input: unknown): string {
+  const changes = changedPaths(input);
+  if (changes !== null) {
+    const first = changes[0] ?? "(no files)";
+    const more = changes.length - 1;
+    return visible(more > 0 ? `edit ${first} (+${more} more file${more === 1 ? "" : "s"})` : `edit ${first}`);
+  }
   const main = mainText(input);
   if (main !== null) {
     const lines = main.split(/\r\n|\r|\n/);
@@ -109,6 +123,7 @@ export function prettyJson(value: unknown): string {
 type Item =
   | { type: "user"; id: number; text: string }
   | { type: "text"; id: number; text: string }
+  | { type: "reasoning"; id: number; text: string }
   | { type: "tool"; id: number; name: string; input: unknown; result?: { text: string; error: boolean }; useId: string | null }
   | { type: "permission"; id: number; event: AgentEvent; decision?: string }
   | { type: "turn"; id: number; event: AgentEvent }
@@ -127,6 +142,9 @@ function toItems(events: AgentEvent[]): Item[] {
         break;
       case "text":
         items.push({ type: "text", id: e.id, text: str(e.text) });
+        break;
+      case "reasoning":
+        items.push({ type: "reasoning", id: e.id, text: str(e.text) });
         break;
       case "tool_use": {
         const item = { type: "tool" as const, id: e.id, name: str(e.name), input: e.input, useId: str(e.tool_use_id) || null };
@@ -307,6 +325,8 @@ function ChatItem({ item, open, answer }: { item: Item; open: boolean; answer: R
       return <div className="msg user" data-event={item.id}>{visible(item.text)}</div>;
     case "text":
       return <div className="msg assistant" data-event={item.id}>{visible(item.text)}</div>;
+    case "reasoning":
+      return <div className="msg reasoning muted" data-event={item.id}>{visible(item.text)}</div>;
     case "tool":
       return (
         <details className={`tool${item.result?.error ? " failed" : ""}`} data-event={item.id}>
@@ -347,7 +367,8 @@ const decisionLabel: Record<string, string> = {
   lost: "Lost: the agent stopped while this was open",
 };
 
-/** A readable label for one of Claude's `permission_suggestions`. */
+/** A readable label for one of Claude's `permission_suggestions`, or Codex's
+ * "for this session" approval. */
 export function suggestionLabel(s: unknown): string {
   return visible(rawSuggestionLabel(s));
 }
@@ -370,6 +391,8 @@ function rawSuggestionLabel(s: unknown): string {
       return `add directory ${(Array.isArray(o.directories) ? o.directories : []).map(str).join(", ")} (${where})`;
     case "setMode":
       return `switch to ${str(o.mode)} mode (${where})`;
+    case "acceptForSession":
+      return "allow for the rest of this session";
     default:
       return inputSummary(s);
   }
