@@ -212,11 +212,21 @@ pub fn worktree(args: &[String]) -> Result<()> {
             if force && !remove_worktree {
                 bail!("--force only goes with --remove");
             }
-            ipc::request(&Request::CloseWorkspace {
+            let v = ipc::reply(&Request::CloseWorkspace {
                 ws,
                 remove_worktree,
                 force,
             })?;
+            if v["ok"] != true {
+                let error = v["error"].as_str().unwrap_or("request failed");
+                match v["refusal"] == "work_loss" {
+                    true => bail!("{error} (--force removes it anyway)"),
+                    false => bail!("{error}"),
+                }
+            }
+            if let Some(note) = v["note"].as_str() {
+                println!("{note}");
+            }
             println!(
                 "closed workspace {ws}{}",
                 if remove_worktree {

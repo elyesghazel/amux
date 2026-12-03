@@ -231,6 +231,24 @@ pub fn request(req: &Request) -> Result<Value> {
 }
 
 pub fn request_at(path: &Path, req: &Request) -> Result<Value> {
+    let v = reply_at(path, req)?;
+    if v.get("ok").and_then(Value::as_bool) != Some(true) {
+        bail!(
+            "{}",
+            v.get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("request failed")
+        );
+    }
+    Ok(v)
+}
+
+/// The daemon's reply to `req`, `{ok:false, ...}` included.
+pub fn reply(req: &Request) -> Result<Value> {
+    reply_at(&request_path()?, req)
+}
+
+fn reply_at(path: &Path, req: &Request) -> Result<Value> {
     let mut s =
         UnixStream::connect(path).with_context(|| format!("connecting {}", path.display()))?;
     let mut line = serde_json::to_string(req)?;
@@ -242,16 +260,7 @@ pub fn request_at(path: &Path, req: &Request) -> Result<Value> {
     if reply == "ok" {
         return Ok(json!({"ok": true}));
     }
-    let v: Value = serde_json::from_str(reply).with_context(|| format!("bad reply: {reply}"))?;
-    if v.get("ok").and_then(Value::as_bool) != Some(true) {
-        bail!(
-            "{}",
-            v.get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("request failed")
-        );
-    }
-    Ok(v)
+    serde_json::from_str(reply).with_context(|| format!("bad reply: {reply}"))
 }
 
 /// Ring a pane. Sent as a bare message (no "op"), which every perch version
