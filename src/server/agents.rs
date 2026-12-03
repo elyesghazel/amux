@@ -25,7 +25,8 @@ impl Server {
             | Request::Presets
             | Request::Pair { .. }
             | Request::Devices
-            | Request::Revoke { .. } => (None, None),
+            | Request::Revoke { .. }
+            | Request::AgentsPurge { .. } => (None, None),
         };
         if let Err(e) = self.verify_caller(from, token) {
             return err(e);
@@ -47,6 +48,11 @@ impl Server {
                 self.notify(m);
                 json!({ "ok": true })
             }
+            Request::AgentsPurge { pane, all } => match (pane, all) {
+                (Some(pane), false) => self.agents_purge(Some(pane)).unwrap_or_else(err),
+                (None, true) => self.agents_purge(None).unwrap_or_else(err),
+                _ => err("name one agent pane or all"),
+            },
             Request::List => {
                 let panes: Vec<Value> = self
                     .all_panes()

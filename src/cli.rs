@@ -114,6 +114,26 @@ fn pane_id(s: Option<&String>) -> Result<u32> {
         .context("pane id must be a number")
 }
 
+/// `perch agents purge ID|--all`.
+pub fn agents(args: &[String]) -> Result<()> {
+    let req = match args {
+        [purge, all] if purge == "purge" && all == "--all" => Request::AgentsPurge {
+            pane: None,
+            all: true,
+        },
+        [purge, pane] if purge == "purge" => Request::AgentsPurge {
+            pane: Some(pane_id(Some(pane))?),
+            all: false,
+        },
+        _ => bail!("usage: perch agents purge ID|--all"),
+    };
+    let v = ipc::request(&req)?;
+    let deleted = v.get("deleted_events").and_then(Value::as_u64).unwrap_or(0);
+    let panes = v.get("panes").and_then(Value::as_array).map_or(0, Vec::len);
+    println!("purged {deleted} stored events; cleared {panes} agent pane(s)");
+    Ok(())
+}
+
 pub fn run(cmd: &str, args: &[String]) -> Result<()> {
     let from = ipc::own_pane();
     let token = ipc::own_token();

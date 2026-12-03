@@ -212,8 +212,18 @@ only that agent.
   model, permission_mode, session_id, created_ms, closed_ms)`, `events(agent, id, ts, kind, body)` keyed by
   `(agent, id)`, and `pending(agent, request_id, event)` for open permission requests. Event ids are numbered
   per agent from 1 and never reused; they have nothing to do with pty byte offsets. Preset `env` is never
-  stored (it is read from the preset again). Each agent keeps its newest 50 000 events, closed agents are
-  dropped after 30 days, and a store that fails to open or write leaves the daemon running in memory only.
+  stored (it is read from the preset again). Each agent keeps its newest 50 000 events and at most 64 MiB of
+  them (checked after every 1 MiB written; the oldest go first), closed agents are dropped after 30 days, and
+  a store that fails to open or write leaves the daemon running in memory only. `secure_delete` is on, so
+  pruned and purged events are overwritten in the file instead of lingering in free pages.
+- Purge: `perch agents purge ID` deletes the stored events of agent pane `ID`, `perch agents purge --all`
+  those of every agent plus the rows of closed agents. It is the legacy request
+  `{op:"agents_purge", pane?, all?}` (also accepted as `request` from a full-scope client), refused from
+  inside a pane like `agent_answer`. The daemon deletes the events, truncates the WAL
+  (`wal_checkpoint(TRUNCATE)`), drops the agents' memory tails, clears their pane screens and scrollback,
+  adds one `History purged.` notice and starts every subscriber over with `reset:true`. Open agents stay
+  open with their session ids and open requests (Claude Code's own transcript of the session is Claude's,
+  not perch's, and is not touched); event ids go on from where they were.
 - Reconnect: a cursor older than the 1000 events in memory is served from the store, still from the
   client's `after`, without a reset. Only a cursor older than what the store keeps gets `reset:true`.
 - Daemon restart: the agent panes that were open come back (each in its own workspace) with their history

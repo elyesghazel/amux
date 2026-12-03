@@ -103,6 +103,9 @@ agents:
                              an agent's screen, or its last reply
   perch send ID TEXT [--no-enter]
   perch close ID
+  perch agents purge ID|--all
+                             delete an agent pane's stored history (events
+                             and screen), or every agent's; from outside perch
   perch mcp                   MCP server with these as tools (Claude panes get
                              it automatically)
 
@@ -241,6 +244,10 @@ fn real_main() -> Result<()> {
             return pairing::devices(&args[1..]);
         }
         Some("mcp") => return mcp::serve(),
+        Some("agents") => {
+            attach_only("agents")?;
+            return cli::agents(&args[1..]);
+        }
         Some(c @ ("spawn" | "ls" | "list" | "read" | "send" | "wait" | "close")) => {
             attach_only(c)?;
             return cli::run(c, &args[1..]);

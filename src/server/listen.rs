@@ -676,6 +676,9 @@ fn legacy(mut stream: UnixStream, shared: &Shared) -> Result<()> {
                           credentials. Run perch pair from a shell outside perch",
             })
         }
+        Ok(Request::AgentsPurge { .. }) if peer_in_pane(&stream, shared) => {
+            json!({"ok": false, "error": super::state::IN_PANE})
+        }
         Ok(req @ (Request::Pair { .. } | Request::Devices | Request::Revoke { .. })) => {
             devices_request(req, shared)
         }

@@ -724,6 +724,11 @@ impl AgentPane {
         )
     }
 
+    /// Drop the memory tail. Ids go on from `last_id`.
+    pub fn forget(&mut self) {
+        self.tail.clear();
+    }
+
     /// The oldest event id still in memory.
     pub fn oldest_in_memory(&self) -> Option<u64> {
         self.tail.front().map(|(id, _)| *id)

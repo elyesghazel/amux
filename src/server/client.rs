@@ -126,6 +126,13 @@ impl Client {
         self.agents.insert(pane, AgentSub { sent, reset });
     }
 
+    /// Start a subscription to `pane` over with a reset, if there is one.
+    pub fn agent_reset(&mut self, pane: PaneId) {
+        if self.agents.contains_key(&pane) {
+            self.agent_subscribe(pane, 0, true);
+        }
+    }
+
     pub fn agent_unsubscribe(&mut self, pane: PaneId) {
         self.agents.remove(&pane);
         self.queue.retain(|entry| {

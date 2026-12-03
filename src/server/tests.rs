@@ -1433,6 +1433,54 @@ with open(sys.argv[2], "w") as out:
         assert_eq!(request(&mut socket, 1, Request::Devices)["ok"], false);
     }
 
+    #[test]
+    fn purging_agent_history_is_refused_from_inside_a_pane() {
+        let daemon = TestDaemon::start(Config::default());
+        let dir = daemon.socket.parent().unwrap();
+        let script = dir.join("purge.py");
+        let out = dir.join("purge.out");
+        std::fs::write(
+            &script,
+            r#"import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+s.sendall(b'{"op":"agents_purge","all":true}\n')
+with open(sys.argv[2], "w") as out:
+    out.write(s.makefile().readline())
+    out.write("end\n")
+"#,
+        )
+        .unwrap();
+        let command = format!(
+            "sh -c 'python3 -I \"{}\" \"{}\" \"{}\"; exec sleep 30'",
+            script.display(),
+            daemon.socket.display(),
+            out.display()
+        );
+        daemon.legacy(&json!({"op": "spawn", "command": command}).to_string());
+        let deadline = Instant::now() + TIMEOUT;
+        let reply = loop {
+            if let Ok(text) = std::fs::read_to_string(&out)
+                && text.ends_with("end\n")
+            {
+                break text;
+            }
+            assert!(Instant::now() < deadline, "pane did not finish");
+            thread::sleep(Duration::from_millis(20));
+        };
+        let refused: Value = serde_json::from_str(reply.lines().next().unwrap()).unwrap();
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert!(
+            refused["error"]
+                .as_str()
+                .unwrap()
+                .contains("inside a perch pane")
+        );
+        // From outside, the same request purges.
+        let reply = daemon.legacy(r#"{"op":"agents_purge","all":true}"#);
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
+
     /// A minimal WebSocket client in Python: hello, then each message, and
     /// the `reply`/`error` each one got, one JSON line per message.
     const WS_PY: &str = r#"import base64, json, os, socket, struct, sys
@@ -1488,9 +1536,10 @@ with open(sys.argv[2], "w") as out:
         let new_agent = json!({"t": "cmd", "id": 2, "op": "new_agent",
             "area": {"width": 80, "height": 24}});
         let config = json!({"t": "config_set", "cfg": Config::default()});
+        let purge = json!({"t": "request", "id": 4, "req": {"op": "agents_purge", "all": true}});
         let quote = |v: &Value| format!("'{v}'");
         let command = format!(
-            "sh -c 'python3 -I \"{}\" \"{}\" \"{}\" {} {} {} {}; exec sleep 30'",
+            "sh -c 'python3 -I \"{}\" \"{}\" \"{}\" {} {} {} {} {}; exec sleep 30'",
             script.display(),
             daemon.socket.display(),
             out.display(),
@@ -1498,6 +1547,7 @@ with open(sys.argv[2], "w") as out:
             quote(&answer).replace('\'', "'\\''"),
             quote(&new_agent).replace('\'', "'\\''"),
             quote(&config).replace('\'', "'\\''"),
+            quote(&purge).replace('\'', "'\\''"),
         );
         daemon.legacy(&json!({"op": "spawn", "command": command}).to_string());
         let deadline = Instant::now() + TIMEOUT;
@@ -1512,10 +1562,10 @@ with open(sys.argv[2], "w") as out:
         };
         let replies: Vec<Value> = replies
             .lines()
-            .take(3)
+            .take(4)
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(replies.len(), 3, "{replies:?}");
+        assert_eq!(replies.len(), 4, "{replies:?}");
         for refused in &replies[..2] {
             let error = refused["result"]["Err"].as_str().unwrap_or_default();
             assert!(error.contains("inside a perch pane"), "{refused}");
@@ -1523,6 +1573,14 @@ with open(sys.argv[2], "w") as out:
         assert_eq!(replies[2]["t"], "error");
         assert!(
             replies[2]["message"]
+                .as_str()
+                .unwrap()
+                .contains("inside a perch pane")
+        );
+        let purge = &replies[3]["result"]["Ok"];
+        assert_eq!(purge["ok"], false, "{purge}");
+        assert!(
+            purge["error"]
                 .as_str()
                 .unwrap()
                 .contains("inside a perch pane")

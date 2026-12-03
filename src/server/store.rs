@@ -6,6 +6,7 @@
 //! Only the actor thread touches it. A failing write is reported once and the
 //! daemon carries on with memory only; the store never takes the daemon down.
 
+use std::collections::HashMap;
 use std::fs::{OpenOptions, Permissions};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -22,6 +23,11 @@ const KEEP_EVENTS: u64 = 50_000;
 const PRUNE_EVERY: u64 = 1_000;
 /// Closed agents are kept this long (for later history search), then dropped.
 const KEEP_CLOSED_MS: i64 = 30 * 24 * 3600 * 1000;
+/// Bytes of events kept per agent; the oldest go first. With 32 KiB texts
+/// and 256 KiB permission inputs, the event count alone doesn't bound it.
+const KEEP_BYTES: u64 = 64 << 20;
+/// Check an agent's total after about this many new bytes.
+const CHECK_BYTES_EVERY: u64 = 1 << 20;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS agents (
@@ -67,6 +73,10 @@ pub struct StoredAgent {
 pub struct Store {
     db: Connection,
     failed: bool,
+    /// Bytes appended per agent since its total was last checked.
+    unchecked: HashMap<String, u64>,
+    keep_bytes: u64,
+    check_every: u64,
 }
 
 /// One numbered event, as `agent_emit` hands it over.
@@ -102,9 +112,17 @@ impl Store {
         let db = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
+        // Deleted events are overwritten with zeros, not left in free pages.
+        db.pragma_update(None, "secure_delete", "ON")?;
         db.execute_batch(SCHEMA)
             .context("creating the agent store")?;
-        let store = Self { db, failed: false };
+        let store = Self {
+            db,
+            failed: false,
+            unchecked: HashMap::new(),
+            keep_bytes: KEEP_BYTES,
+            check_every: CHECK_BYTES_EVERY,
+        };
         store.prune_closed()?;
         Ok(store)
     }
@@ -198,6 +216,64 @@ impl Store {
             tx.commit()
         })();
         self.check("saving agent events", result);
+        let added: u64 = rows.iter().map(|r| r.body.len() as u64).sum();
+        let unchecked = self.unchecked.entry(agent.to_string()).or_default();
+        *unchecked += added;
+        if *unchecked >= self.check_every {
+            self.unchecked.remove(agent);
+            let result = self.cap_bytes(agent);
+            self.check("pruning agent events", result);
+        }
+    }
+
+    /// Drop an agent's oldest events until the rest fit in `keep_bytes`.
+    fn cap_bytes(&mut self, agent: &str) -> rusqlite::Result<()> {
+        let mut query = self.db.prepare_cached(
+            "SELECT id FROM (
+                 SELECT id, SUM(length(CAST(body AS BLOB))) OVER (ORDER BY id DESC) AS newer
+                 FROM events WHERE agent = ?1
+             ) WHERE newer > ?2 ORDER BY id DESC LIMIT 1",
+        )?;
+        let cut: Option<i64> = query
+            .query_map(params![agent, self.keep_bytes as i64], |row| row.get(0))?
+            .next()
+            .transpose()?;
+        drop(query);
+        if let Some(cut) = cut {
+            self.db.execute(
+                "DELETE FROM events WHERE agent = ?1 AND id <= ?2",
+                params![agent, cut],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Delete the stored events of `agent`, or of every agent along with the
+    /// closed agents' rows, then truncate the write-ahead log so no copy stays there.
+    /// Returns the events deleted.
+    pub fn purge(&mut self, agent: Option<&str>) -> Result<usize, String> {
+        let result = (|| {
+            let tx = self.db.transaction()?;
+            let deleted = match agent {
+                // Open requests stay tracked: a restart still reports them lost.
+                Some(agent) => tx.execute("DELETE FROM events WHERE agent = ?1", params![agent])?,
+                None => {
+                    tx.execute("DELETE FROM agents WHERE closed_ms IS NOT NULL", [])?;
+                    tx.execute("DELETE FROM events", [])?
+                }
+            };
+            tx.commit()?;
+            self.db
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+            Ok::<_, rusqlite::Error>(deleted)
+        })();
+        match agent {
+            Some(agent) => {
+                self.unchecked.remove(agent);
+            }
+            None => self.unchecked.clear(),
+        }
+        result.map_err(|e| format!("purging the agent store: {e}"))
     }
 
     /// Events after `after`, oldest first, at most `limit`.
@@ -411,6 +487,113 @@ mod tests {
         }
         assert_eq!(store.event_count("a1"), KEEP_EVENTS);
         assert_eq!(store.events_after("a1", 0, 1)[0].0, PRUNE_EVERY + 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn append_bodies(store: &mut Store, agent: &str, from: u64, bodies: &[String]) {
+        let rows: Vec<Row> = bodies
+            .iter()
+            .enumerate()
+            .map(|(i, body)| Row {
+                id: from + i as u64,
+                ts: 0,
+                kind: "text",
+                body,
+            })
+            .collect();
+        store.append(agent, &rows, &[], &[]);
+    }
+
+    #[test]
+    fn each_agent_keeps_a_bounded_number_of_bytes() {
+        let dir = super::super::agent_panes::tests::scratch("store-bytes");
+        let mut store = Store::open(&Store::path(&dir, "test")).unwrap();
+        store.keep_bytes = 10_000;
+        store.check_every = 3_000;
+        store.add_agent("a1", "x", &spec(), 1);
+        store.add_agent("a2", "x", &spec(), 1);
+        append_bodies(&mut store, "a2", 1, &["b".repeat(1000)]);
+        // 30 events of 1000 bytes, appended 2 at a time: checked every 3 KB.
+        let body = vec!["a".repeat(1000); 2];
+        for i in 0..15 {
+            append_bodies(&mut store, "a1", 1 + i * 2, &body);
+        }
+        let ids: Vec<u64> = store
+            .events_after("a1", 0, 100)
+            .iter()
+            .map(|e| e.0)
+            .collect();
+        assert!(
+            ids.len() <= 10 + 3,
+            "at most the cap plus what came since the check: {ids:?}"
+        );
+        assert_eq!(*ids.last().unwrap(), 30, "the newest stay");
+        assert_eq!(store.event_count("a2"), 1, "other agents are untouched");
+        let secure: i64 = store
+            .db
+            .query_row("PRAGMA secure_delete", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(secure, 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn purge_deletes_events_from_the_file_and_its_log() {
+        let dir = super::super::agent_panes::tests::scratch("store-purge");
+        let path = Store::path(&dir, "test");
+        let mut store = Store::open(&path).unwrap();
+        for agent in ["a1", "a2", "gone"] {
+            store.add_agent(agent, "x", &spec(), 1);
+        }
+        let secret = |agent: &str| vec![format!("{{\"text\":\"marker-{agent}-0123456789\"}}")];
+        for agent in ["a1", "a2", "gone"] {
+            append_bodies(&mut store, agent, 1, &secret(agent));
+        }
+        store.append(
+            "a1",
+            &[Row {
+                id: 2,
+                ts: 0,
+                kind: "permission",
+                body: "{}",
+            }],
+            &[("req", 2)],
+            &[],
+        );
+        store.close_agent("gone", 5);
+        let on_disk = |needle: &str| {
+            ["sqlite", "sqlite-wal"].iter().any(|ext| {
+                std::fs::read(path.with_extension(ext))
+                    .is_ok_and(|bytes| bytes.windows(needle.len()).any(|w| w == needle.as_bytes()))
+            })
+        };
+        assert!(on_disk("marker-a1"));
+
+        assert_eq!(store.purge(Some("a1")).unwrap(), 2);
+        assert_eq!(store.event_count("a1"), 0);
+        assert_eq!(store.event_count("a2"), 1);
+        assert!(!on_disk("marker-a1"), "no copy left in the file or the log");
+        assert!(on_disk("marker-a2"));
+        let open = store.open_agents();
+        assert_eq!(open.len(), 2, "purging keeps open agents");
+        assert_eq!(
+            open[0].pending,
+            ["req"],
+            "and still knows their open requests"
+        );
+
+        assert_eq!(store.purge(None).unwrap(), 2);
+        assert!(!on_disk("marker-a2") && !on_disk("marker-gone"));
+        assert_eq!(store.open_agents().len(), 2);
+        let closed: i64 = store
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM agents WHERE closed_ms IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(closed, 0, "closed agents are gone");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

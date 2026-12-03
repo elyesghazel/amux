@@ -593,6 +593,14 @@ pub enum Request {
     Revoke {
         device: String,
     },
+    /// Delete the stored history of one agent pane, or of all agents (`all`).
+    /// Refused from inside a pane.
+    AgentsPurge {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pane: Option<u32>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all: bool,
+    },
 }
 
 fn full_scope() -> Scope {

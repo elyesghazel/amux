@@ -717,6 +717,48 @@ impl Server {
         }
     }
 
+    /// Delete the history of one agent pane (`Some`) or of every agent: the
+    /// store's events, the memory tail and the pane's screen. Open agents stay
+    /// open and their ids go on; subscribers start over.
+    pub fn agents_purge(&mut self, pane: Option<PaneId>) -> Result<Value, String> {
+        let panes: Vec<PaneId> = match pane {
+            Some(pane) => {
+                self.agent_mut(pane)?;
+                vec![pane]
+            }
+            None => self
+                .panes
+                .iter()
+                .filter(|(_, p)| p.agent.is_some())
+                .map(|(&id, _)| id)
+                .collect(),
+        };
+        let mut deleted = 0;
+        if let Some(store) = self.store.as_mut() {
+            match pane {
+                Some(pane) => {
+                    let id = self.panes[&pane].agent.as_ref().unwrap().id.clone();
+                    deleted = store.purge(Some(&id))?;
+                }
+                None => deleted = store.purge(None)?,
+            }
+        }
+        for &pane in &panes {
+            self.agent_mut(pane)?.forget();
+            // Clear the screen and its scrollback before the notice.
+            self.output(pane, b"\x1b[H\x1b[2J\x1b[3J".to_vec());
+            self.agent_emit(
+                pane,
+                vec![json!({"kind": "notice", "level": "info", "text": "History purged."})],
+            );
+            for client in self.clients.values_mut() {
+                client.agent_reset(pane);
+            }
+        }
+        self.publish_state();
+        Ok(json!({"ok": true, "panes": panes, "deleted_events": deleted}))
+    }
+
     pub fn agent_subscribe(&mut self, client: ClientId, cursors: Vec<AgentCursor>) {
         for cursor in cursors {
             let Some(agent) = self.panes.get(&cursor.id).and_then(|p| p.agent.as_deref()) else {
@@ -843,7 +885,7 @@ pub(super) mod tests {
     use super::super::client::{Client, Packet};
     use super::*;
     use crate::config::Config;
-    use crate::proto::{Area, Command};
+    use crate::proto::{Area, Command, Request};
 
     pub const FAKE: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -953,8 +995,9 @@ pub(super) mod tests {
 
         pub fn events(&self, pane: PaneId) -> Vec<Value> {
             let agent = self.server.panes[&pane].agent.as_deref().unwrap();
+            let after = agent.oldest_in_memory().map_or(0, |id| id - 1);
             agent
-                .in_memory(0, 10_000)
+                .in_memory(after, 10_000)
                 .unwrap()
                 .iter()
                 .map(|(_, json)| serde_json::from_str(json).unwrap())
@@ -1263,6 +1306,79 @@ pub(super) mod tests {
         drop(db);
         let h = h.restart();
         assert!(h.server.panes.is_empty(), "refused, not restored");
+    }
+
+    #[test]
+    fn purging_an_agent_clears_its_history_everywhere() {
+        let mut h = Harness::with_store("agent-purge");
+        let pane = h.new_agent();
+        let other = h.new_agent();
+        for p in [pane, other] {
+            h.server.agent_prompt(p, &format!("secret-{p}")).unwrap();
+            h.pump("reply", |s| s.panes[&p].state == AgentState::Done);
+        }
+        let before = h.server.panes[&pane].agent.as_ref().unwrap().last_id;
+        h.attach(1);
+        h.server.agent_subscribe(
+            1,
+            vec![AgentCursor {
+                id: pane,
+                agent: None,
+                after: None,
+            }],
+        );
+        assert!(!h.agent_events(0).is_empty());
+
+        let reply = h.server.request(Request::AgentsPurge {
+            pane: Some(pane),
+            all: false,
+        });
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(reply["deleted_events"].as_u64().unwrap() >= before);
+        // Memory, store and screen hold only the notice now; ids go on.
+        let events = h.events(pane);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["text"], "History purged.");
+        assert_eq!(events[0]["id"], before + 1);
+        let secret = format!("secret-{pane}");
+        assert!(!h.server.panes[&pane].screen_text(40).contains(&secret));
+        let id = h.server.panes[&pane].agent.as_ref().unwrap().id.clone();
+        let stored = h.server.store.as_mut().unwrap().events_after(&id, 0, 100);
+        assert_eq!(stored.len(), 1);
+        // The subscriber starts over with just the notice.
+        let batches = h.agent_events(0);
+        assert_eq!(batches.len(), 1);
+        assert!(batches[0].0, "reset");
+        assert_eq!(batches[0].1.len(), 1);
+        // The other agent kept its history, until --all.
+        assert!(h.events(other).len() > 1);
+        let reply = h.server.request(Request::AgentsPurge {
+            pane: None,
+            all: true,
+        });
+        assert_eq!(reply["panes"].as_array().unwrap().len(), 2);
+        assert_eq!(h.events(other).len(), 1);
+        assert!(
+            h.server.request(Request::AgentsPurge {
+                pane: Some(pane),
+                all: true
+            })["error"]
+                .as_str()
+                .unwrap()
+                .contains("one agent pane or all")
+        );
+
+        // After a restart nothing older than the purge comes back.
+        let h = h.restart();
+        for p in h.server.panes.values() {
+            let agent = p.agent.as_deref().unwrap();
+            let after = agent.oldest_in_memory().unwrap() - 1;
+            let all = agent.in_memory(after, 100).unwrap();
+            assert!(
+                all.iter().all(|(_, json)| !json.contains("secret-")),
+                "{all:?}"
+            );
+        }
     }
 
     #[test]

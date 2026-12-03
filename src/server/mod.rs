@@ -217,7 +217,13 @@ fn run(
                     );
                 }
                 ClientMsg::Request { id: request, req } => {
-                    let response = server.request(req);
+                    let response = if matches!(req, Request::AgentsPurge { .. })
+                        && server.client_in_pane(id)
+                    {
+                        json!({"ok": false, "error": state::IN_PANE})
+                    } else {
+                        server.request(req)
+                    };
                     server.send_to(
                         id,
                         ServerMsg::Reply {
