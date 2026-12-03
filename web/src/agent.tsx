@@ -882,7 +882,11 @@ function ChatItem({
         <div className="mode-mark" data-event={item.id} role="separator">
           <Icon name="shield" />
           Mode changed: {modeLabel(provider, str(e.from))} &rarr; {modeLabel(provider, to)}
-          <span className="faint">from the next tool call on; a running command is not affected</span>
+          <span className="faint">
+            {str(e.from) === BYPASS
+              ? "Bypass is off; the agent restarts without it between turns"
+              : "from the next tool call on; a running command is not affected"}
+          </span>
         </div>
       );
     }
