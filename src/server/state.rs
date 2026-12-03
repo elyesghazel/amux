@@ -491,6 +491,12 @@ impl Server {
         }
     }
 
+    /// Pids of the processes the panes started, exited ones included: their
+    /// orphans keep the session.
+    pub fn pane_pids(&self) -> Vec<u32> {
+        self.panes.values().filter_map(Session::pid).collect()
+    }
+
     pub fn has_client(&self, id: ClientId) -> bool {
         self.clients.contains_key(&id)
     }

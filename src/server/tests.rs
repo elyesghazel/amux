@@ -1341,6 +1341,95 @@ mod tcp {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn descends_from_pane_walks_parents_and_sessions() {
+        use super::listen::descends_from_pane;
+        use std::process::{Command, Stdio};
+
+        // sh -> sleep: the sleep is a descendant of the sh "pane".
+        let mut shell = Command::new("sh")
+            .args(["-c", "sleep 30 & echo $!; wait"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(shell.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let sleep: u32 = line.trim().parse().unwrap();
+        let pane = shell.id();
+        assert!(descends_from_pane(sleep, &[pane]));
+        assert!(descends_from_pane(pane, &[pane]));
+        assert!(!descends_from_pane(std::process::id(), &[pane]));
+        assert!(!descends_from_pane(sleep, &[]));
+        // A process that is gone counts as inside: fail closed.
+        assert!(descends_from_pane(u32::MAX - 1, &[pane]));
+        let _ = Command::new("kill").arg(sleep.to_string()).status();
+        let _ = shell.wait();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pairing_is_refused_from_inside_a_pane() {
+        let daemon = TestDaemon::start_tcp();
+        let dir = daemon.socket.parent().unwrap();
+        let script = dir.join("pair.py");
+        let out = dir.join("pair.out");
+        std::fs::write(
+            &script,
+            r#"import socket, sys
+with open(sys.argv[2], "w") as out:
+    for line in ['{"op":"pair","label":"agent"}', '{"op":"revoke","device":"x"}', '{"op":"devices"}']:
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(sys.argv[1])
+        s.sendall(line.encode() + b"\n")
+        out.write(s.makefile().readline())
+    out.write("end\n")
+"#,
+        )
+        .unwrap();
+        // Run it in a pane through a shell, so the requester is a grandchild.
+        let command = format!(
+            "sh -c 'python3 -I \"{}\" \"{}\" \"{}\"; exec sleep 30'",
+            script.display(),
+            daemon.socket.display(),
+            out.display()
+        );
+        daemon.legacy(&json!({"op": "spawn", "command": command}).to_string());
+        let deadline = Instant::now() + TIMEOUT;
+        let replies = loop {
+            if let Ok(text) = std::fs::read_to_string(&out)
+                && text.ends_with("end\n")
+            {
+                break text;
+            }
+            assert!(Instant::now() < deadline, "pane did not finish");
+            thread::sleep(Duration::from_millis(20));
+        };
+        let replies: Vec<Value> = replies
+            .lines()
+            .take(3)
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        for refused in &replies[..2] {
+            assert_eq!(refused["ok"], false, "{refused}");
+            assert!(
+                refused["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Run perch pair from a shell outside perch"),
+                "{refused}"
+            );
+        }
+        assert_eq!(replies[2]["ok"], true, "devices ls stays allowed");
+
+        // The same request from outside any pane still pairs.
+        let (token, authority) = pair(&daemon, "outside", "full");
+        let mut socket = attach(&authority, &token);
+        assert_eq!(request(&mut socket, 1, Request::Devices)["ok"], false);
+    }
+
     #[test]
     fn device_requests_need_the_tcp_listener_and_the_local_socket() {
         let daemon = TestDaemon::start(Config::default());

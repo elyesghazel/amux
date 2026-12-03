@@ -536,7 +536,7 @@ fn first_byte(stream: &UnixStream) -> io::Result<Option<u8>> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn same_user(stream: &UnixStream) -> bool {
+fn peer_cred(stream: &UnixStream) -> Option<libc::ucred> {
     let mut creds: libc::ucred = unsafe { std::mem::zeroed() };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     // The kernel fills a ucred for the connected Unix peer.
@@ -549,7 +549,12 @@ fn same_user(stream: &UnixStream) -> bool {
             &mut len,
         )
     };
-    rc == 0 && len as usize == std::mem::size_of::<libc::ucred>() && creds.uid == ipc::uid()
+    (rc == 0 && len as usize == std::mem::size_of::<libc::ucred>()).then_some(creds)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn same_user(stream: &UnixStream) -> bool {
+    peer_cred(stream).is_some_and(|creds| creds.uid == ipc::uid())
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -559,6 +564,69 @@ fn same_user(stream: &UnixStream) -> bool {
     // BSD and Darwin expose peer credentials as a uid and gid.
     let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) };
     rc == 0 && uid == ipc::uid()
+}
+
+/// Deepest process tree walked when looking for a pane ancestor.
+#[cfg(target_os = "linux")]
+const MAX_ANCESTORS: usize = 128;
+
+/// Whether the peer runs inside a pane, so must not mint or revoke network
+/// credentials. Fails closed when the peer or the panes cannot be read.
+#[cfg(target_os = "linux")]
+fn peer_in_pane(stream: &UnixStream, shared: &Shared) -> bool {
+    let Some(pid) = peer_cred(stream).and_then(|creds| u32::try_from(creds.pid).ok()) else {
+        return true;
+    };
+    let (send, reply) = mpsc::channel();
+    if shared.events.send(ServerEvent::PanePids(send)).is_err() {
+        return true;
+    }
+    match reply.recv_timeout(Duration::from_secs(10)) {
+        Ok(panes) => descends_from_pane(pid, &panes),
+        Err(_) => true,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn peer_in_pane(_stream: &UnixStream, _shared: &Shared) -> bool {
+    false
+}
+
+/// Whether `pid` runs inside one of `panes` (the processes the panes started,
+/// each a session leader): it or an ancestor is one of them, or belongs to the
+/// session one of them leads, which a reparented orphan keeps. A process that
+/// detaches into a new session of its own is not caught.
+#[cfg(target_os = "linux")]
+pub(super) fn descends_from_pane(pid: u32, panes: &[u32]) -> bool {
+    if panes.is_empty() {
+        return false;
+    }
+    let mut current = pid;
+    for _ in 0..MAX_ANCESTORS {
+        let Some((parent, session)) = proc_stat(current) else {
+            return true;
+        };
+        if panes.contains(&current) || panes.contains(&session) {
+            return true;
+        }
+        if parent <= 1 {
+            return false;
+        }
+        current = parent;
+    }
+    true
+}
+
+/// The parent pid and session id from `/proc/<pid>/stat`.
+#[cfg(target_os = "linux")]
+fn proc_stat(pid: u32) -> Option<(u32, u32)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The command name may contain spaces and parentheses: skip past the last ')'.
+    let mut fields = stat.get(stat.rfind(')')? + 1..)?.split_whitespace();
+    // state, ppid, pgrp, session
+    let parent = fields.nth(1)?.parse().ok()?;
+    let session = fields.nth(1)?.parse().ok()?;
+    Some((parent, session))
 }
 
 fn legacy(mut stream: UnixStream, shared: &Shared) -> Result<()> {
@@ -574,6 +642,13 @@ fn legacy(mut stream: UnixStream, shared: &Shared) -> Result<()> {
         }
     });
     let reply = match parsed {
+        Ok(Request::Pair { .. } | Request::Revoke { .. }) if peer_in_pane(&stream, shared) => {
+            json!({
+                "ok": false,
+                "error": "refused inside a perch pane: an agent must not mint or revoke device \
+                          credentials. Run perch pair from a shell outside perch",
+            })
+        }
         Ok(req @ (Request::Pair { .. } | Request::Devices | Request::Revoke { .. })) => {
             devices_request(req, shared)
         }

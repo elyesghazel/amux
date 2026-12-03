@@ -480,6 +480,11 @@ impl Session {
         self.idle_armed = false;
     }
 
+    /// The pid of the process the pane started (a session leader).
+    pub fn pid(&self) -> Option<u32> {
+        self.child.process_id()
+    }
+
     pub fn meta(&self) -> PaneMeta {
         PaneMeta {
             id: self.id,

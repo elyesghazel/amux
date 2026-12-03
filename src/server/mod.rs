@@ -39,6 +39,8 @@ enum ServerEvent {
     Request(Request, Sender<Value>),
     /// A device was revoked: drop its connections.
     Revoked(String),
+    /// The pids of the processes the panes started.
+    PanePids(Sender<Vec<u32>>),
 }
 
 /// `local` is the auto-started daemon, which never opens TCP.
@@ -147,6 +149,9 @@ fn run(
                 }
             }
             Ok(ServerEvent::Revoked(device)) => server.drop_device(&device),
+            Ok(ServerEvent::PanePids(reply)) => {
+                let _ = reply.send(server.pane_pids());
+            }
             Ok(ServerEvent::Detach(id)) => server.detach(id),
             Ok(ServerEvent::Client(id, message)) if server.has_client(id) => match message {
                 ClientMsg::Input { pane, bytes } => {
