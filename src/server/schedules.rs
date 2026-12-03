@@ -739,21 +739,43 @@ impl Server {
         }
     }
 
-    /// History was purged: run summaries of those agents go too.
+    /// History was purged: run summaries of those agents go too, and so do
+    /// failure reasons taken from their output.
     pub(super) fn runs_forget(&mut self, agents: Option<&[String]>) {
         let forget: Vec<RunMeta> = self
             .schedules
             .runs
             .iter()
-            .filter(|r| r.summary.is_some())
+            .filter(|r| r.summary.is_some() || agent_reason(r))
             .filter(|r| agents.is_none_or(|a| r.agent.as_ref().is_some_and(|id| a.contains(id))))
             .cloned()
             .collect();
         for mut run in forget {
             run.summary = None;
+            if agent_reason(&run) {
+                run.reason = Some(PURGED_REASON.into());
+            }
             self.put_run(run);
         }
     }
+}
+
+/// Reasons perch itself gives a run that had an agent; any other reason on
+/// such a run is the agent's own text (a failed turn's message).
+const PERCH_REASONS: [&str; 4] = [
+    "the pane was closed",
+    "the agent stopped",
+    "perch restarted during the run",
+    PURGED_REASON,
+];
+const PURGED_REASON: &str = "the turn failed (details purged with the history)";
+
+fn agent_reason(run: &RunMeta) -> bool {
+    run.agent.is_some()
+        && run
+            .reason
+            .as_deref()
+            .is_some_and(|r| !PERCH_REASONS.contains(&r))
 }
 
 #[cfg(test)]
@@ -1118,10 +1140,30 @@ mod tests {
         at(&mut h, T0);
         wait_status(&mut h, id, RunStatus::Done);
         assert!(runs(&h, id)[0].summary.is_some());
+        // A failed turn keeps the agent's error text as its reason.
+        let mut failed = runs(&h, id)[0].clone();
+        failed.id = 99;
+        failed.status = RunStatus::Failed;
+        failed.reason = Some("API error: secret token abc".into());
+        h.server.put_run(failed);
+        let mut closed = runs(&h, id)[0].clone();
+        closed.id = 100;
+        closed.status = RunStatus::Failed;
+        closed.summary = None;
+        closed.reason = Some("the pane was closed".into());
+        h.server.put_run(closed);
         h.server.agents_purge(None).unwrap();
-        assert!(runs(&h, id)[0].summary.is_none());
+        let r = runs(&h, id);
+        assert!(r.iter().all(|r| r.summary.is_none()), "{r:?}");
+        assert_eq!(r[1].reason.as_deref(), Some(PURGED_REASON));
+        assert_eq!(r[2].reason.as_deref(), Some("the pane was closed"));
         let h = h.restart();
-        assert!(h.server.schedules.runs[0].summary.is_none());
+        let r = &h.server.schedules.runs;
+        assert!(r.iter().all(|r| r.summary.is_none()));
+        assert!(
+            !r.iter()
+                .any(|r| r.reason.as_deref().is_some_and(|t| t.contains("secret")))
+        );
     }
 
     #[test]
