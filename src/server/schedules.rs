@@ -34,6 +34,9 @@ const SENT_RUNS: usize = 20;
 const MAX_GRACE_SECS: u64 = 24 * 3600;
 const MAX_NAME: usize = 80;
 const MAX_SUMMARY: usize = 600;
+/// Prompt characters sent to watchers (view devices included); the whole
+/// prompt takes a full-scope `schedule_get`.
+const SENT_PROMPT: usize = 200;
 
 /// A schedule as the daemon keeps it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -184,17 +187,31 @@ impl Server {
                 ScheduleMeta {
                     spec: s.spec.clone(),
                     next_run,
+                    prompt_clipped: false,
                     runs,
                 }
             })
             .collect()
     }
 
+    /// What watchers get: prompts cut to `SENT_PROMPT` characters, so every
+    /// watching client doesn't receive each full prompt on every change.
+    fn watched_metas(&self) -> Vec<ScheduleMeta> {
+        let mut metas = self.schedule_metas();
+        for meta in &mut metas {
+            if let Some((cut, _)) = meta.spec.prompt.char_indices().nth(SENT_PROMPT) {
+                meta.spec.prompt.truncate(cut);
+                meta.prompt_clipped = true;
+            }
+        }
+        metas
+    }
+
     pub(super) fn publish_schedules(&mut self) {
         if self.schedules.watchers.is_empty() {
             return;
         }
-        let schedules = self.schedule_metas();
+        let schedules = self.watched_metas();
         let watchers: Vec<ClientId> = self.schedules.watchers.iter().copied().collect();
         for client in watchers {
             if self.clients.contains_key(&client) {
@@ -209,7 +226,7 @@ impl Server {
     pub fn schedule_subscribe(&mut self, client: ClientId) {
         self.schedules.watchers.insert(client);
         let message = ServerMsg::Schedules {
-            schedules: self.schedule_metas(),
+            schedules: self.watched_metas(),
         };
         self.send_to(client, message);
     }
@@ -1141,6 +1158,7 @@ mod tests {
             .refused_in_pane()
         );
         assert!(!Request::ScheduleList.refused_in_pane());
+        assert!(!Request::ScheduleGet { id }.refused_in_pane());
         assert_eq!(
             super::super::remote::access(&ClientMsg::ScheduleSubscribe),
             crate::auth::Access::Read
@@ -1169,6 +1187,34 @@ mod tests {
         let reason = run.reason.unwrap();
         assert!(reason.contains("now resolves to"), "{reason}");
         assert!(h.server.panes.is_empty());
+    }
+
+    #[test]
+    fn watchers_get_clipped_prompts_and_get_has_the_whole_one() {
+        let mut h = harness("sched-clip", false);
+        let long = "é".repeat(300);
+        let id = add(&mut h, "long", "0 8 * * *", &long);
+        add(&mut h, "short", "0 8 * * *", "short");
+        let watched = h.server.watched_metas();
+        assert_eq!(watched[0].spec.prompt.chars().count(), SENT_PROMPT);
+        assert!(watched[0].prompt_clipped);
+        assert_eq!(watched[1].spec.prompt, "short");
+        assert!(!watched[1].prompt_clipped);
+        let wire = serde_json::to_value(&watched[1]).unwrap();
+        assert!(wire.get("prompt_clipped").is_none());
+        let reply = h.server.request(Request::ScheduleGet { id });
+        assert_eq!(reply["schedule"]["prompt"], long.as_str());
+        assert!(reply["schedule"].get("prompt_clipped").is_none());
+        // Fetching the whole prompt is a request: full scope only.
+        let msg = ClientMsg::Request {
+            id: 1,
+            req: Request::ScheduleGet { id },
+        };
+        assert!(
+            crate::auth::Scope::View
+                .check(super::super::remote::access(&msg))
+                .is_err()
+        );
     }
 
     #[test]

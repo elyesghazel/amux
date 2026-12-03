@@ -31,6 +31,7 @@ impl Server {
             | Request::ScheduleSave { .. }
             | Request::ScheduleDelete { .. }
             | Request::ScheduleRun { .. }
+            | Request::ScheduleGet { .. }
             | Request::ScheduleEnable { .. } => (None, None),
         };
         if let Err(e) = self.verify_caller(from, token) {
@@ -54,6 +55,16 @@ impl Server {
                 json!({ "ok": true })
             }
             Request::ScheduleList => json!({ "ok": true, "schedules": self.schedule_metas() }),
+            Request::ScheduleGet { id } => {
+                match self
+                    .schedule_metas()
+                    .into_iter()
+                    .find(|m| m.spec.id == Some(id))
+                {
+                    Some(schedule) => json!({ "ok": true, "schedule": schedule }),
+                    None => err(format!("no schedule {id}")),
+                }
+            }
             Request::ScheduleSave { schedule } => match self.schedule_save(schedule) {
                 Ok(schedule) => json!({ "ok": true, "schedule": schedule }),
                 Err(e) => err(e),

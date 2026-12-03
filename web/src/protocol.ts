@@ -168,6 +168,7 @@ export type Request =
   | { op: "schedule_save"; schedule: ScheduleSpec }
   | { op: "schedule_delete"; id: number; rev?: number }
   | { op: "schedule_run"; id: number; rev?: number }
+  | { op: "schedule_get"; id: number }
   | { op: "schedule_enable"; id: number; enabled: boolean; rev: number };
 
 /** A schedule as created or edited (#26): an agent preset, a prompt and a
@@ -207,6 +208,8 @@ export interface ScheduleMeta extends ScheduleSpec {
   id: number;
   /** Unix ms. */
   next_run?: number;
+  /** `prompt` is cut short; `schedule_get` has the whole one. */
+  prompt_clipped?: boolean;
   /** Newest first. */
   runs: RunMeta[];
 }

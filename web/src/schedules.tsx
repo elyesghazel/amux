@@ -16,6 +16,8 @@ export interface ScheduleActions {
   runNow(id: number, rev?: number): Promise<string | null>;
   /** Switch on or off only, so a toggle never resends an old copy. */
   enable(id: number, enabled: boolean, rev: number): Promise<string | null>;
+  /** The schedule with its whole prompt, or an error message. */
+  load(id: number): Promise<ScheduleSpec | string>;
   open(pane: PaneId): void;
 }
 
@@ -138,7 +140,7 @@ export function Schedules({ schedules, presets, live, actions, create }: Props) 
       )}
       <ul className="sched-list">
         {schedules.map((s) => (
-          <ScheduleCard key={s.id} schedule={s} live={live} actions={actions} onEdit={() => setEditing({ ...s })} />
+          <ScheduleCard key={s.id} schedule={s} live={live} actions={actions} onEdit={setEditing} />
         ))}
       </ul>
     </div>
@@ -154,7 +156,7 @@ function ScheduleCard({
   schedule: ScheduleMeta;
   live: boolean;
   actions: ScheduleActions;
-  onEdit(): void;
+  onEdit(spec: ScheduleSpec): void;
 }) {
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
@@ -162,6 +164,14 @@ function ScheduleCard({
   async function act(p: Promise<string | null>) {
     setError(null);
     setError(await p);
+  }
+  // Watchers get prompts cut short: edit the whole one.
+  async function edit() {
+    setError(null);
+    if (!s.prompt_clipped) return onEdit({ ...s });
+    const full = await actions.load(s.id);
+    if (typeof full === "string") setError(full);
+    else onEdit(full);
   }
   const { runs, next_run } = s;
   const shown = all ? runs : runs.slice(0, 5);
@@ -190,12 +200,15 @@ function ScheduleCard({
         <span>{visible(s.preset)}</span>
         <code>{visible(s.cwd)}</code>
       </p>
-      <p className="sched-prompt">{visible(s.prompt)}</p>
+      <p className="sched-prompt">
+        {visible(s.prompt)}
+        {s.prompt_clipped ? "…" : ""}
+      </p>
       <div className="actions">
         <button type="button" className="button quiet" disabled={!live} onClick={() => void act(actions.runNow(s.id, s.rev))}>
           Run now
         </button>
-        <button type="button" className="button quiet" disabled={!live} onClick={onEdit}>
+        <button type="button" className="button quiet" disabled={!live} onClick={() => void edit()}>
           Edit
         </button>
         {confirm ? (

@@ -19,6 +19,7 @@ import {
   type ReplyResult,
   type Request,
   type ScheduleMeta,
+  type ScheduleSpec,
   type WorkspaceMeta,
   inputFrame,
   leaves,
@@ -203,6 +204,13 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     return {
       save: async (schedule) => outcome(await request({ op: "schedule_save", schedule })),
       remove: async (id, rev) => outcome(await request({ op: "schedule_delete", id, rev })),
+      load: async (id) => {
+        const result = await request({ op: "schedule_get", id });
+        const error = outcome(result);
+        if (error || !("Ok" in result)) return error ?? "failed";
+        const schedule = (result.Ok as { schedule?: ScheduleSpec }).schedule;
+        return schedule ?? "failed";
+      },
       enable: async (id, enabled, rev) => outcome(await request({ op: "schedule_enable", id, enabled, rev })),
       runNow: async (id, rev) => {
         const result = await request({ op: "schedule_run", id, rev });

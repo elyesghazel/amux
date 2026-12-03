@@ -669,6 +669,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<u64>,
     },
+    /// One schedule with its full prompt (watchers get it clipped).
+    ScheduleGet {
+        id: u64,
+    },
     /// Switch a schedule on or off and change nothing else, when it is still
     /// at revision `rev`. Refused from inside a pane.
     ScheduleEnable {
@@ -724,6 +728,10 @@ pub struct ScheduleMeta {
     /// The next run, Unix ms (None while disabled or never).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_run: Option<u64>,
+    /// `prompt` is cut short (`schedules` to watchers); `schedule_get` has
+    /// the whole one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompt_clipped: bool,
     /// The newest runs first.
     pub runs: Vec<RunMeta>,
 }
