@@ -1709,6 +1709,49 @@ with open(sys.argv[2], "w") as out:
         tungstenite::client(request, stream).unwrap().0
     }
 
+    #[test]
+    fn upgrade_head_split_across_reads_reaches_the_handshake() {
+        let daemon = TestDaemon::start_tcp();
+        let (token, authority) = pair(&daemon, "browser", "full");
+        // Half the head, a pause, then the rest: the daemon reads the head in
+        // pieces and replays all of it to the handshake.
+        let head = format!(
+            "GET / HTTP/1.1\r\nHost: {authority}\r\nOrigin: http://{authority}\r\n\
+             Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {KEY}\r\n\
+             Sec-WebSocket-Version: 13\r\n\r\n"
+        );
+        let (first, rest) = head.as_bytes().split_at(24);
+        let mut stream = TcpStream::connect(&authority).unwrap();
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        stream.write_all(first).unwrap();
+        thread::sleep(Duration::from_millis(150));
+        stream.write_all(rest).unwrap();
+
+        // Take the 101 byte by byte so no frame byte is consumed with it.
+        let mut response = Vec::new();
+        while !response.ends_with(b"\r\n\r\n") {
+            let mut byte = [0u8];
+            stream.read_exact(&mut byte).unwrap();
+            response.push(byte[0]);
+        }
+        let response = String::from_utf8(response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 101"), "{response}");
+        let mut socket =
+            WebSocket::from_raw_socket(stream, tungstenite::protocol::Role::Client, None);
+        socket
+            .send(
+                transport::encode_client(&ClientMsg::Hello {
+                    proto: PROTOCOL_VERSION,
+                    kind: "web".into(),
+                    name: "test".into(),
+                    token: Some(token),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        assert!(matches!(receive(&mut socket), ServerMsg::Welcome { .. }));
+    }
+
     /// Send a device request that needs a reply and return its JSON result.
     fn request(socket: &mut WebSocket<impl Read + Write>, id: u64, req: Request) -> Value {
         socket

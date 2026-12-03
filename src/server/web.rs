@@ -6,7 +6,6 @@
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use rust_embed::RustEmbed;
@@ -28,55 +27,78 @@ struct Bundle;
 /// A request head larger than this goes to the WebSocket handshake, which
 /// refuses it as before.
 const MAX_HEAD: usize = 16 * 1024;
-const PEEK_POLL: Duration = Duration::from_millis(5);
 
 /// What the next request on a TCP connection is, judged from its head.
-pub enum Peeked {
-    /// The peer closed (or the gate shut the connection) before a full head.
+pub enum Incoming {
+    /// The peer closed, the gate shut the connection, or the head deadline
+    /// passed before a full head arrived.
     Closed,
-    /// A plain HTTP request whose head is this many bytes long.
-    Static(usize),
-    /// A WebSocket upgrade, or a head the handshake should judge.
-    Upgrade,
+    /// A plain HTTP request: its complete head.
+    Static(Vec<u8>),
+    /// A WebSocket upgrade, or a head the handshake should judge: every byte
+    /// read so far, to be replayed to the handshake.
+    Upgrade(Vec<u8>),
 }
 
-/// Peek at the request head without consuming it, so an upgrade still reaches
-/// the WebSocket handshake untouched. The connection's gate bounds the wait:
-/// it shuts the socket at the head deadline, and peek then returns 0.
-pub fn peek(stream: &TcpStream, deadline: Duration) -> io::Result<Peeked> {
+/// A socket a request head is read from, each read bounded by a timeout.
+pub trait HeadSource: Read {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
+}
+
+impl HeadSource for &TcpStream {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        TcpStream::set_read_timeout(self, timeout)
+    }
+}
+
+impl<T: HeadSource> HeadSource for &mut T {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        (**self).set_read_timeout(timeout)
+    }
+}
+
+/// Read the request head once, with blocking reads that each wait at most
+/// until `deadline`, so a peer that sends half a head costs one sleeping
+/// read, not a poll loop. The gate also shuts the socket at the head
+/// deadline, which ends a blocked read. Bytes past the head stay in an
+/// upgrade's buffer, so the handshake judges exactly what the peer sent.
+pub fn read_head(mut stream: impl HeadSource, deadline: Instant) -> io::Result<Incoming> {
     let mut buf = vec![0u8; MAX_HEAD];
-    let start = Instant::now();
-    let mut seen = 0;
+    let mut len = 0;
     loop {
-        let n = stream.peek(&mut buf)?;
-        if n == 0 {
-            return Ok(Peeked::Closed);
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(Incoming::Closed);
         }
-        if let Some(end) = find_head_end(&buf[..n]) {
-            let head = String::from_utf8_lossy(&buf[..end]);
-            let upgrade = head
-                .split("\r\n")
-                .skip(1)
-                .filter_map(|line| line.split_once(':'))
-                .any(|(name, _)| name.trim().eq_ignore_ascii_case("upgrade"));
-            return Ok(if upgrade {
-                Peeked::Upgrade
-            } else {
-                Peeked::Static(end)
-            });
+        stream.set_read_timeout(Some(left))?;
+        let n = match stream.read(&mut buf[len..]) {
+            Ok(0) => return Ok(Incoming::Closed),
+            Ok(n) => n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Ok(Incoming::Closed);
+            }
+            Err(error) => return Err(error),
+        };
+        // The end marker may straddle the previous read.
+        let from = len.saturating_sub(3);
+        len += n;
+        if let Some(end) = find_head_end(&buf[from..len]).map(|end| from + end) {
+            buf.truncate(len);
+            if is_upgrade(&buf[..end]) {
+                return Ok(Incoming::Upgrade(buf));
+            }
+            buf.truncate(end);
+            return Ok(Incoming::Static(buf));
         }
-        if n == MAX_HEAD {
-            return Ok(Peeked::Upgrade);
+        if len == MAX_HEAD {
+            return Ok(Incoming::Upgrade(buf));
         }
-        if start.elapsed() >= deadline {
-            return Ok(Peeked::Closed);
-        }
-        // Peek returns at once while bytes are waiting: back off until more
-        // of the head arrives.
-        if n == seen {
-            thread::sleep(PEEK_POLL);
-        }
-        seen = n;
     }
 }
 
@@ -86,11 +108,66 @@ fn find_head_end(buf: &[u8]) -> Option<usize> {
         .map(|at| at + 4)
 }
 
-/// Serve one static request whose head is `len` bytes, then close.
-pub fn serve(mut stream: &TcpStream, remote: &Remote, len: usize) -> io::Result<()> {
-    let mut raw = vec![0u8; len];
-    stream.read_exact(&mut raw)?;
-    let head = String::from_utf8_lossy(&raw);
+fn is_upgrade(head: &[u8]) -> bool {
+    String::from_utf8_lossy(head)
+        .split("\r\n")
+        .skip(1)
+        .filter_map(|line| line.split_once(':'))
+        .any(|(name, _)| name.trim().eq_ignore_ascii_case("upgrade"))
+}
+
+/// A stream that first replays bytes already read from it, then reads on.
+/// Hands a head read by [`read_head`] to the WebSocket handshake.
+pub struct Prefixed<S> {
+    prefix: Vec<u8>,
+    at: usize,
+    inner: S,
+}
+
+impl<S> Prefixed<S> {
+    pub fn new(prefix: Vec<u8>, inner: S) -> Self {
+        Self {
+            prefix,
+            at: 0,
+            inner,
+        }
+    }
+
+    pub fn get_ref(&self) -> &S {
+        &self.inner
+    }
+}
+
+impl<S: Read> Read for Prefixed<S> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let rest = &self.prefix[self.at..];
+        if rest.is_empty() {
+            return self.inner.read(buf);
+        }
+        let n = rest.len().min(buf.len());
+        buf[..n].copy_from_slice(&rest[..n]);
+        self.at += n;
+        if self.at == self.prefix.len() {
+            self.prefix = Vec::new();
+            self.at = 0;
+        }
+        Ok(n)
+    }
+}
+
+impl<S: Write> Write for Prefixed<S> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Serve one static request with this head, then close.
+pub fn serve(mut stream: &TcpStream, remote: &Remote, head: &[u8]) -> io::Result<()> {
+    let head = String::from_utf8_lossy(head);
     let response = respond(&head, remote);
     stream.write_all(&response)?;
     stream.flush()
@@ -268,7 +345,154 @@ fn error(status: u16, message: &str) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+    use std::net::TcpListener;
+
     use super::*;
+
+    /// A socket that counts its reads.
+    struct Counted<'a> {
+        stream: &'a TcpStream,
+        reads: usize,
+    }
+
+    impl Read for Counted<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.reads += 1;
+            self.stream.read(buf)
+        }
+    }
+
+    impl HeadSource for Counted<'_> {
+        fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+            self.stream.set_read_timeout(timeout)
+        }
+    }
+
+    /// Reads that return these chunks, then time out.
+    struct Chunks(VecDeque<Vec<u8>>);
+
+    impl Read for Chunks {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let Some(mut chunk) = self.0.pop_front() else {
+                return Err(io::ErrorKind::WouldBlock.into());
+            };
+            let n = chunk.len().min(buf.len());
+            buf[..n].copy_from_slice(&chunk[..n]);
+            if n < chunk.len() {
+                self.0.push_front(chunk.split_off(n));
+            }
+            Ok(n)
+        }
+    }
+
+    impl HeadSource for Chunks {
+        fn set_read_timeout(&self, _: Option<Duration>) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn chunks(parts: &[&[u8]]) -> Chunks {
+        Chunks(parts.iter().map(|part| part.to_vec()).collect())
+    }
+
+    fn later() -> Instant {
+        Instant::now() + Duration::from_secs(5)
+    }
+
+    fn connected() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        (client, server)
+    }
+
+    #[test]
+    fn half_sent_head_sleeps_until_the_deadline() {
+        let (mut client, server) = connected();
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            .unwrap();
+        let mut source = Counted {
+            stream: &server,
+            reads: 0,
+        };
+        let limit = Duration::from_millis(400);
+        let start = Instant::now();
+        let read = read_head(&mut source, start + limit).unwrap();
+        let elapsed = start.elapsed();
+        assert!(matches!(read, Incoming::Closed));
+        assert!(
+            elapsed >= limit && elapsed < limit + Duration::from_millis(300),
+            "closed after {elapsed:?}"
+        );
+        // One read takes the partial head, the next sleeps until the
+        // deadline. Polling would have read dozens of times.
+        assert!(source.reads <= 3, "{} reads", source.reads);
+    }
+
+    #[test]
+    fn closed_peer_ends_the_head_read() {
+        let (mut client, server) = connected();
+        client.write_all(b"GET / HTT").unwrap();
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        let start = Instant::now();
+        assert!(matches!(
+            read_head(&server, later()).unwrap(),
+            Incoming::Closed
+        ));
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn heads_are_classified_once_complete() {
+        // The end marker straddles two reads; bytes after a plain head are
+        // not part of it.
+        let read = read_head(
+            chunks(&[b"GET / HTTP/1.1\r\nHost: a\r\n\r", b"\nextra"]),
+            later(),
+        );
+        let Ok(Incoming::Static(head)) = read else {
+            panic!("expected a static request");
+        };
+        assert_eq!(head, b"GET / HTTP/1.1\r\nHost: a\r\n\r\n");
+
+        // An upgrade keeps everything read, including a pipelined frame.
+        let upgrade = b"GET / HTTP/1.1\r\nUpgrade: websocket\r\n\r\n\x81\x80";
+        let read = read_head(chunks(&[&upgrade[..10], &upgrade[10..]]), later());
+        let Ok(Incoming::Upgrade(prefix)) = read else {
+            panic!("expected an upgrade");
+        };
+        assert_eq!(prefix, upgrade);
+
+        // An oversized head goes to the handshake, which refuses it.
+        let big = vec![b'G'; MAX_HEAD + 100];
+        let Ok(Incoming::Upgrade(prefix)) = read_head(chunks(&[&big]), later()) else {
+            panic!("expected the handshake to judge an oversized head");
+        };
+        assert_eq!(prefix.len(), MAX_HEAD);
+
+        // A read that times out before the head is complete closes.
+        assert!(matches!(
+            read_head(chunks(&[b"GET / HTTP/1.1\r\n"]), later()),
+            Ok(Incoming::Closed)
+        ));
+        assert!(matches!(
+            read_head(chunks(&[]), Instant::now()),
+            Ok(Incoming::Closed)
+        ));
+    }
+
+    #[test]
+    fn prefixed_replays_the_prefix_then_reads_on() {
+        let mut stream = Prefixed::new(b"head".to_vec(), &b" and body"[..]);
+        let mut first = [0u8; 2];
+        stream.read_exact(&mut first).unwrap();
+        assert_eq!(&first, b"he");
+        let mut rest = String::new();
+        stream.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "ad and body");
+    }
 
     #[test]
     fn asset_paths_cannot_leave_the_bundle() {

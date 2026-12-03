@@ -28,7 +28,7 @@ use crate::transport::{self, HANDSHAKE_TIMEOUT, Stream};
 
 use super::client::{CLIENT_TIMEOUT, Client};
 use super::remote::{self, Auth, Head, Remote};
-use super::web::{self, Peeked};
+use super::web::{self, Incoming, Prefixed};
 use super::{ClientId, ServerEvent};
 
 const SOCKET_POLL: Duration = Duration::from_millis(2);
@@ -60,6 +60,14 @@ pub(super) const PRE_AUTH_DEADLINE: Duration = if cfg!(test) {
 };
 /// Frame and message limit until a connection has authenticated.
 const PRE_AUTH_MAX_MESSAGE: usize = 64 * 1024;
+
+/// A served WebSocket. A TCP head read before the handshake is replayed
+/// through the prefix; Unix sockets start with an empty one.
+type Socket = WebSocket<Prefixed<Stream>>;
+
+fn stream(socket: &Socket) -> &Stream {
+    socket.get_ref().get_ref()
+}
 
 /// What every connection handler needs.
 #[derive(Clone)]
@@ -407,7 +415,7 @@ fn serve_connection(stream: UnixStream, id: ClientId, shared: &Shared) -> Result
     match first_byte(&stream)? {
         Some(b'{') => legacy(stream, shared),
         Some(b'G') => {
-            let socket = tungstenite::accept(Stream::Unix(stream))
+            let socket = tungstenite::accept(Prefixed::new(Vec::new(), Stream::Unix(stream)))
                 .map_err(|error| anyhow::anyhow!("WebSocket upgrade: {error}"))?;
             websocket(socket, id, shared, Session::local())
         }
@@ -424,6 +432,7 @@ fn serve_tcp(
 ) -> Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_nodelay(true)?;
+    let head_deadline = Instant::now() + HEAD_DEADLINE;
     stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
     let mut byte = [0u8; 1];
@@ -433,15 +442,17 @@ fn serve_tcp(
     if byte[0] == b'P' {
         return remote.pair_http(&stream, || ticket.head_read());
     }
-    // Plain GETs fetch the web client; upgrades go to the handshake untouched.
-    match web::peek(&stream, HEAD_DEADLINE)? {
-        Peeked::Closed => return Ok(()),
-        Peeked::Static(len) => {
+    // Plain GETs fetch the web client; upgrades go to the handshake, which
+    // gets the bytes read so far replayed.
+    let prefix = match web::read_head(&stream, head_deadline)? {
+        Incoming::Closed => return Ok(()),
+        Incoming::Static(head) => {
             ticket.head_read();
-            return Ok(web::serve(&stream, remote, len)?);
+            return Ok(web::serve(&stream, remote, &head)?);
         }
-        Peeked::Upgrade => {}
-    }
+        Incoming::Upgrade(prefix) => prefix,
+    };
+    stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     let mut auth = None;
     let mut ticket = Some(ticket);
     let mut slot = None;
@@ -482,11 +493,11 @@ fn serve_tcp(
     let config = WebSocketConfig::default()
         .max_message_size(Some(PRE_AUTH_MAX_MESSAGE))
         .max_frame_size(Some(PRE_AUTH_MAX_MESSAGE));
-    let mut socket =
-        match tungstenite::accept_hdr_with_config(Stream::Tcp(stream), callback, Some(config)) {
-            Ok(socket) => socket,
-            Err(_) => return Ok(()),
-        };
+    let stream = Prefixed::new(prefix, Stream::Tcp(stream));
+    let mut socket = match tungstenite::accept_hdr_with_config(stream, callback, Some(config)) {
+        Ok(socket) => socket,
+        Err(_) => return Ok(()),
+    };
     let session = match (auth, slot, ticket) {
         (Some(Auth::Device(device)), Some(slot), _) => {
             lift_limits(&mut socket);
@@ -509,7 +520,7 @@ fn serve_tcp(
 }
 
 /// The library's default limits, once the peer has authenticated.
-fn lift_limits(socket: &mut WebSocket<Stream>) {
+fn lift_limits(socket: &mut Socket) {
     let defaults = WebSocketConfig::default();
     socket.set_config(|config| {
         config.max_message_size = defaults.max_message_size;
@@ -729,7 +740,7 @@ impl Session<'_> {
 }
 
 fn websocket(
-    mut socket: WebSocket<Stream>,
+    mut socket: Socket,
     id: ClientId,
     shared: &Shared,
     mut session: Session,
@@ -774,12 +785,12 @@ fn websocket(
         return Ok(());
     }
 
-    socket.get_ref().set_write_timeout(Some(CLIENT_TIMEOUT))?;
+    stream(&socket).set_write_timeout(Some(CLIENT_TIMEOUT))?;
     let (queue, outgoing) = mpsc::sync_channel(1);
     // Keep write credits outside the actor's PTY event queue. A flood can
     // otherwise delay feedback even for a writer that drains immediately.
     let ready = Arc::new(AtomicBool::new(true));
-    let client = Client::new(socket.get_ref().try_clone()?, queue, Arc::clone(&ready))
+    let client = Client::new(stream(&socket).try_clone()?, queue, Arc::clone(&ready))
         .with_device(session.device.clone());
     let events = &shared.events;
     if events.send(ServerEvent::Attach(id, client)).is_err() {
@@ -820,9 +831,9 @@ fn websocket(
             }
             // An empty input socket must not add a read timeout to every
             // output frame. The blocking write timeout applies to sends.
-            socket.get_ref().set_nonblocking(true)?;
+            stream(&socket).set_nonblocking(true)?;
             let frame = socket.read();
-            socket.get_ref().set_nonblocking(false)?;
+            stream(&socket).set_nonblocking(false)?;
             match frame {
                 Ok(frame @ (Message::Text(_) | Message::Binary(_))) => {
                     let message = transport::decode_client(frame)?;
@@ -860,7 +871,7 @@ fn websocket(
 
 /// Tell a view-only client its message was dropped. Focus and ring acks are
 /// sent implicitly by every TUI, so they are dropped silently.
-fn reject_view(socket: &mut WebSocket<Stream>, message: &ClientMsg) -> Result<()> {
+fn reject_view(socket: &mut Socket, message: &ClientMsg) -> Result<()> {
     const DENIED: &str = "view-only device: input and control are not allowed";
     let reply = match message {
         ClientMsg::Focus { .. } | ClientMsg::AckRing { .. } => return Ok(()),
