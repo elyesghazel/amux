@@ -393,6 +393,9 @@ pub struct AgentPane {
     main_model: Option<String>,
     /// Claude: the model `meters.context_window` belongs to.
     window_model: Option<String>,
+    /// Restart in the spec's mode once the turn ends: Bypass was left
+    /// mid-turn (#62), and only a new process surely runs without it.
+    pub relaunch: bool,
 }
 
 impl AgentPane {
@@ -422,6 +425,7 @@ impl AgentPane {
             saved_meters: AgentMeters::default(),
             main_model: None,
             window_model: None,
+            relaunch: false,
         }
     }
 

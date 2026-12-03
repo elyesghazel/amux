@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::agent_panes::tests::{Harness, fake_preset};
 use super::remote::access;
 use crate::auth::Scope;
-use crate::proto::{Area, ClientMsg, Command, Request, SpawnReq};
+use crate::proto::{AgentDecision, Area, ClientMsg, Command, Request, SpawnReq};
 
 fn log(h: &Harness, key: &str) -> Vec<Value> {
     std::fs::read_to_string(h.dir.join("fake.log"))
@@ -176,19 +176,128 @@ fn mode_changes_reach_the_running_agent() {
         s.panes[&pane].agent.as_ref().unwrap().running()
     });
 
-    // Leaving Bypass is a plain switch.
+    // Leaving Bypass restarts too: only a new process surely runs without it.
     h.server
         .command(8, set_mode(pane, "default", false))
         .unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !log(&h, "set_mode").contains(&json!("default")) {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "default never arrived"
-        );
+    while log(&h, "argv").len() < 3 {
+        assert!(std::time::Instant::now() < deadline, "no restart");
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+    let argv = last_argv(&h);
+    assert_eq!(
+        flag_value(&argv, "--permission-mode").as_deref(),
+        Some("default")
+    );
+    assert!(argv.contains(&format!("--resume={session}")), "{argv:?}");
     assert_eq!(mode_of(&h, pane), "default");
+}
+
+#[test]
+fn leaving_bypass_mid_turn_switches_now_and_restarts_after_the_turn() {
+    let mut h = Harness::new("mode-leave-busy");
+    h.attach(8);
+    h.server
+        .command(8, new_agent(Some("bypassPermissions"), true, &h))
+        .unwrap();
+    let pane = *h.server.panes.keys().max().unwrap();
+    h.pump("init", |s| running_now(s, pane));
+    h.server.agent_prompt(pane, "touch mid.txt").unwrap();
+    h.pump("permission", |s| {
+        !s.panes[&pane].agent.as_ref().unwrap().pending.is_empty()
+    });
+    h.server
+        .command(8, set_mode(pane, "default", false))
+        .unwrap();
+    assert_eq!(mode_of(&h, pane), "default");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !log(&h, "set_mode").contains(&json!("default")) {
+        assert!(std::time::Instant::now() < deadline, "no switch now");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(log(&h, "argv").len(), 1, "the turn is not cut short");
+    let request = h.server.panes[&pane].agent.as_ref().unwrap().pending[0]
+        .meta
+        .request_id
+        .clone();
+    let generation = h.server.panes[&pane].agent.as_ref().unwrap().generation;
+    h.server
+        .agent_answer(pane, &request, None, AgentDecision::Allow, None, None)
+        .unwrap();
+    h.pump("restart after the turn", |s| {
+        s.panes[&pane].agent.as_ref().unwrap().generation > generation
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while log(&h, "argv").len() < 2 {
+        assert!(std::time::Instant::now() < deadline, "no restart");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let argv = last_argv(&h);
+    assert_eq!(
+        flag_value(&argv, "--permission-mode").as_deref(),
+        Some("default")
+    );
+    assert!(!h.server.panes[&pane].agent.as_ref().unwrap().relaunch);
+}
+
+#[test]
+fn panes_cannot_prompt_an_agent_in_auto_or_bypass() {
+    let mut h = Harness::new("mode-prompt-in-pane");
+    h.attach(8);
+    h.attach_as(7, true);
+    let pane = h.new_agent();
+    h.pump("init", |s| running_now(s, pane));
+    let prompt = |text: &str| Command::AgentPrompt {
+        pane,
+        text: text.into(),
+    };
+    for (mode, confirm) in [("auto", false), ("bypassPermissions", true)] {
+        h.server.command(8, set_mode(pane, mode, confirm)).unwrap();
+        h.pump("running", |s| {
+            s.panes[&pane].agent.as_ref().unwrap().running()
+        });
+        let refused = h.server.command(7, prompt("from a pane")).unwrap_err();
+        assert!(refused.contains("outside perch's panes"), "{refused}");
+        // Typed into the pane by a client inside a pane.
+        h.server.input_as_client(7, pane, b"typed in a pane\r");
+        let reply = h.server.request(Request::Send {
+            from: None,
+            token: None,
+            pane,
+            text: "sent from a pane".into(),
+            enter: true,
+            in_pane: true,
+        });
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(log(&h, "prompt").is_empty(), "{mode}: nothing reached it");
+        let notice = h
+            .events(pane)
+            .into_iter()
+            .rfind(|e| e["kind"] == "notice" && e["level"] == "error")
+            .expect("an error notice for the typed prompt");
+        assert!(
+            notice["text"]
+                .as_str()
+                .unwrap()
+                .contains("outside perch's panes"),
+            "{notice}"
+        );
+    }
+    // A mode that asks first takes prompts from a pane as before.
+    h.server
+        .command(8, set_mode(pane, "acceptEdits", false))
+        .unwrap();
+    h.pump("running", |s| {
+        s.panes[&pane].agent.as_ref().unwrap().running()
+    });
+    h.server.command(7, prompt("from a pane")).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while log(&h, "prompt").is_empty() {
+        assert!(std::time::Instant::now() < deadline, "no prompt");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(log(&h, "prompt"), vec![json!("from a pane")]);
 }
 
 #[test]

@@ -177,20 +177,28 @@ impl Server {
         }
         let mut spec = agent.spec.clone();
         spec.choose_mode(mode, confirm_bypass)?;
-        let restart = provider == "codex" || mode == "bypassPermissions";
+        // Bypass is a launch flag both ways: entering it starts a process
+        // with it, and leaving it starts one without it, since only a new
+        // process surely runs without (#62).
+        let leaving_bypass = from == "bypassPermissions";
+        let restart = provider == "codex" || mode == "bypassPermissions" || leaving_bypass;
         let idle = !agent.busy && agent.pending.is_empty();
-        if agent.running() {
-            if restart && !idle {
+        let mut relaunch = restart && agent.running();
+        if agent.running() && restart && !idle {
+            if !leaving_bypass {
                 return Err(format!(
                     "{} starts between turns: wait for this turn to end or stop it first",
                     agent::mode_label(&provider, mode)
                 ));
             }
-            if !restart {
-                agent.set_permission_mode(mode)?;
-            }
+            // Leaving Bypass can't wait: ask Claude to stop bypassing now,
+            // and restart without it when the turn ends.
+            agent.set_permission_mode(mode)?;
+            agent.relaunch = true;
+            relaunch = false;
+        } else if agent.running() && !restart {
+            agent.set_permission_mode(mode)?;
         }
-        let relaunch = restart && agent.running();
         agent.spec = spec;
         let id = agent.id.clone();
         if let Some(store) = self.store.as_mut() {
@@ -467,6 +475,7 @@ impl Server {
         let agent = self.agent_mut(pane)?;
         agent.spec.project_settings = trusted;
         let resumed = agent.session_id.clone();
+        agent.relaunch = false;
         agent.start(pane, &env, events)?;
         let text = match resumed {
             Some(session) => format!("restarted, resuming session {session}"),
@@ -889,6 +898,25 @@ impl Server {
             }
         }
         self.run_observe(pane, &events);
+        self.relaunch_when_idle(pane);
+    }
+
+    /// Restart an agent that left Bypass mid-turn once that turn is over.
+    fn relaunch_when_idle(&mut self, pane: PaneId) {
+        let Ok(agent) = self.agent_mut(pane) else {
+            return;
+        };
+        if !agent.relaunch || agent.busy || !agent.pending.is_empty() || !agent.running() {
+            return;
+        }
+        agent.kill();
+        if let Err(error) = self.ensure_running(pane) {
+            self.agent_emit(
+                pane,
+                vec![json!({"kind": "notice", "level": "error", "text": error})],
+            );
+        }
+        self.publish_state();
     }
 
     /// Map agent events onto the pane's state and rings, like hooks do for
