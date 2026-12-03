@@ -3,7 +3,7 @@
 // text node; nothing here sets HTML. Links open in a new tab without the
 // opener or a referrer.
 
-import { type ReactNode } from "react";
+import { type ReactNode, memo } from "react";
 import { type Block, type Inline, parse } from "./markdown";
 
 function spans(nodes: Inline[]): ReactNode[] {
@@ -88,6 +88,8 @@ function blocks(nodes: Block[]): ReactNode[] {
   });
 }
 
-export function Markdown({ text }: { text: string }) {
+// Memoised: the working timer re-renders the chat every second, and old
+// replies must not be parsed again each time.
+export const Markdown = memo(function Markdown({ text }: { text: string }) {
   return <>{blocks(parse(text))}</>;
-}
+});
