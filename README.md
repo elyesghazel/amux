@@ -86,7 +86,15 @@ A ring goes up when:
 
 **Claude Code** panes start with `--settings` pointing at a hooks file amux writes at startup, so rings come from Claude itself (permission prompts, questions, end of turn). Nothing in `~/.claude` is touched. For a `claude` you start by hand in a shell pane, add the output of `amux hooks claude` to `~/.claude/settings.json`; the hook does nothing outside amux.
 
-**Desktop notifications, also over ssh.** amux forwards each ring to your terminal as an escape sequence (`notify.terminal`), which travels through ssh: `osc9` for Ghostty, iTerm2 and WezTerm, `osc99` for kitty, `osc777` for foot and others. Inside tmux it uses passthrough. Or set `notify.command`, for example `notify-send "$AMUX_TITLE" "$AMUX_MESSAGE"`.
+**Desktop notifications, also over ssh.** amux forwards rings to your terminal as escape sequences (`notify.terminal`), which travel through ssh: `osc9` for Ghostty, iTerm2 and WezTerm, `osc99` for kitty, `osc777` for foot and others. Inside tmux it uses passthrough. With `notify.only_unfocused` enabled, the client suppresses these notifications while you're looking at the pane.
+
+The daemon runs `notify.command` on every ring, including when no client is attached, and kills commands that exceed 10 seconds. The command gets `AMUX_TITLE`, `AMUX_MESSAGE`, `AMUX_RING_KIND` (`attention` or `done`), `AMUX_PANE` (pane ID), and `AMUX_WORKSPACE` (workspace name). Quote the variables when using them in a shell command. For example, set your own ntfy topic in `config.toml`:
+
+```toml
+[notify]
+# Replace the URL with your own ntfy topic.
+command = 'curl -fsS --data-raw "$AMUX_TITLE: $AMUX_MESSAGE" https://ntfy.example.com/your-topic'
+```
 
 ## Keys
 

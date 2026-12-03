@@ -1,6 +1,10 @@
 use std::collections::HashMap;
+use std::io;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
+use std::process::{Command as ProcessCommand, ExitStatus, Stdio};
 use std::sync::mpsc::SyncSender;
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ratatui::layout::Rect;
@@ -699,7 +703,7 @@ impl Server {
         }
     }
 
-    /// Report a ring and run the configured notification command.
+    /// Run the daemon's notification command independently of attached clients.
     fn fire(&mut self, id: PaneId) {
         let Some(wi) = self.ws_of(id) else { return };
         let Some(ring) = self.panes.get(&id).and_then(|p| p.ring.as_ref()) else {
@@ -710,17 +714,24 @@ impl Server {
         let message = ring.message.clone();
         let cmd = self.cfg.notify.command.trim();
         if !cmd.is_empty() {
-            let _ = std::process::Command::new("sh")
+            let kind = match ring.kind {
+                RingKind::Attention => "attention",
+                RingKind::Done => "done",
+            };
+            let mut command = ProcessCommand::new("sh");
+            command
                 .arg("-c")
                 .arg(cmd)
                 .env("AMUX_TITLE", &title)
                 .env("AMUX_MESSAGE", &message)
+                .env("AMUX_RING_KIND", kind)
                 .env("AMUX_PANE", id.to_string())
                 .env("AMUX_WORKSPACE", workspace)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn();
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let _ = thread::Builder::new()
+                .spawn(move || run_notification(command, Duration::from_secs(10)));
         }
         self.send(ServerMsg::Ring {
             pane: id,
@@ -776,5 +787,47 @@ impl Drop for Server {
             p.kill();
         }
         claude::remove_claude_files(&self.claude);
+    }
+}
+
+fn run_notification(mut command: ProcessCommand, timeout: Duration) -> io::Result<ExitStatus> {
+    // setsid is async-signal-safe and makes the shell the leader of a new
+    // process group, so the timeout can also stop commands it launches.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn()?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            // The unreaped child still owns this process group ID.
+            unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+            return child.wait();
+        }
+        thread::sleep(remaining.min(Duration::from_millis(50)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::process::ExitStatusExt;
+
+    use super::*;
+
+    #[test]
+    fn notify_command_kills_and_reaps_timed_out_child() {
+        let mut command = ProcessCommand::new("sleep");
+        command.arg("2");
+        let status = run_notification(command, Duration::from_millis(50)).unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
     }
 }

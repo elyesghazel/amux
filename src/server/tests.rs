@@ -26,6 +26,10 @@ struct TestDaemon {
 
 impl TestDaemon {
     fn start(cfg: Config) -> Self {
+        Self::start_with(|_| cfg)
+    }
+
+    fn start_with(configure: impl FnOnce(&Path) -> Config) -> Self {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -33,6 +37,7 @@ impl TestDaemon {
         let dir = PathBuf::from(format!("/tmp/amux-test-{}-{stamp}", std::process::id()));
         let socket = dir.join("test.sock");
         let path = socket.clone();
+        let cfg = configure(&dir);
         let daemon = Self {
             socket,
             thread: Some(thread::spawn(move || serve_at(cfg, "test".into(), path))),
@@ -141,6 +146,74 @@ impl Drop for TestDaemon {
         }
         let _ = std::fs::remove_dir_all(self.socket.parent().unwrap());
     }
+}
+
+fn notification_daemon() -> TestDaemon {
+    TestDaemon::start_with(|dir| {
+        let socket = dir.join("test.sock");
+        ipc::ensure_socket_dir(&socket).unwrap();
+        let script = dir.join("notify.sh");
+        std::fs::write(
+            &script,
+            r#"cd -- "$(dirname -- "$0")" || exit 1
+printf '%s\n' "$AMUX_TITLE" "$AMUX_MESSAGE" "$AMUX_RING_KIND" "$AMUX_PANE" "$AMUX_WORKSPACE" > ring.tmp &&
+    mv ring.tmp ring.env
+"#,
+        )
+        .unwrap();
+        let mut cfg = Config::default();
+        cfg.notify.command = format!("exec sh '{}'", script.display());
+        cfg
+    })
+}
+
+fn capture_ring(daemon: &TestDaemon, message: &str) -> String {
+    let reply = daemon.legacy(r#"{"op":"spawn","command":"exec sleep 30","name":"ring test"}"#);
+    let pane = reply["pane"]["id"].as_u64().unwrap();
+    assert_eq!(
+        daemon.legacy(&json!({"pane": pane, "kind": "attention", "message": message}).to_string())
+            ["ok"],
+        true
+    );
+
+    let output = daemon.socket.with_file_name("ring.env");
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        match std::fs::read_to_string(&output) {
+            Ok(output) => return output,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                assert!(
+                    Instant::now() < deadline,
+                    "notification command did not run"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("could not read notification output: {error}"),
+        }
+    }
+}
+
+#[test]
+fn notify_command_delivers_ring_without_attached_clients() {
+    let daemon = notification_daemon();
+    assert_eq!(
+        capture_ring(&daemon, "approval needed"),
+        "amux · ring test\napproval needed\nattention\n1\nring test\n"
+    );
+}
+
+#[test]
+fn notify_command_treats_shell_syntax_in_ring_message_as_data() {
+    let daemon = notification_daemon();
+    let marker = daemon.socket.with_file_name("unexpected");
+    let message = format!(
+        "$(touch '{}'); touch '{}'",
+        marker.display(),
+        marker.display()
+    );
+    let output = capture_ring(&daemon, &message);
+    assert_eq!(output.lines().nth(1), Some(message.as_str()));
+    assert!(!marker.exists());
 }
 
 #[test]

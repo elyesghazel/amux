@@ -91,10 +91,10 @@ pub struct NotifyConfig {
     /// Forward rings to the outer terminal so it can raise a desktop
     /// notification, also across ssh: "osc9", "osc777", "osc99", "bell", "none".
     pub terminal: String,
-    /// Only forward while the pane is not focused.
+    /// Only forward terminal notifications while the pane is not focused.
     pub only_unfocused: bool,
-    /// Optional shell command run on every ring. Gets AMUX_TITLE, AMUX_MESSAGE,
-    /// AMUX_PANE, AMUX_WORKSPACE in its environment.
+    /// Optional shell command run by the daemon on every ring, even when detached.
+    /// Gets AMUX_TITLE, AMUX_MESSAGE, AMUX_RING_KIND, AMUX_PANE and AMUX_WORKSPACE.
     pub command: String,
 }
 
