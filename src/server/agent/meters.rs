@@ -349,6 +349,32 @@ mod tests {
     }
 
     #[test]
+    fn a_flood_of_usage_lines_goes_out_once_a_second() {
+        let mut h = Harness::with_store("meters-flood");
+        let pane = h.new_agent();
+        turn(&mut h, pane, "meter 150000");
+        let generation = h.server.panes[&pane].agent.as_deref().unwrap().generation;
+        let line = |read: u64| super::super::Line::Json(assistant("fake-model", read));
+        // The first line starts a turn: that is news, published at once.
+        h.server.agent_line(pane, generation, line(10));
+        let rev = h.server.rev;
+        for read in 0..2_000 {
+            h.server.agent_line(pane, generation, line(read));
+        }
+        let agent = h.server.panes[&pane].agent.as_deref().unwrap();
+        assert_eq!(agent.meters.context_tokens, Some(2_000 - 1 + 102));
+        assert_ne!(agent.meters, agent.saved_meters, "not written per line");
+        assert_eq!(h.server.rev, rev, "no state broadcast per line");
+
+        h.server.last_info = std::time::Instant::now() - std::time::Duration::from_secs(2);
+        h.server.tick();
+        let agent = h.server.panes[&pane].agent.as_deref().unwrap();
+        assert_eq!(agent.meters, agent.saved_meters, "saved with the refresh");
+        assert_eq!(h.server.rev, rev + 1, "published with the refresh");
+        assert!(!h.server.meters_dirty);
+    }
+
+    #[test]
     fn run_time_adds_up_finished_turns() {
         let mut m = AgentMeters::default();
         assert!(m.is_empty());

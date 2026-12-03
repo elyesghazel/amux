@@ -82,8 +82,11 @@ pub(super) struct Server {
     pub(super) socket: PathBuf,
     pub(super) env: String,
     instance: String,
-    last_info: Instant,
-    rev: u64,
+    pub(super) last_info: Instant,
+    pub(super) rev: u64,
+    /// An agent's meters moved without anything else to publish: they go out
+    /// (and to the store) with the next once-a-second refresh.
+    pub(super) meters_dirty: bool,
     /// The agent event store; None in tests and when it couldn't be opened.
     pub(super) store: Option<super::store::Store>,
     /// Folders whose project settings agent panes load.
@@ -131,6 +134,7 @@ impl Server {
             ),
             last_info: Instant::now() - Duration::from_secs(10),
             rev: 1,
+            meters_dirty: false,
             store: None,
             trust: Default::default(),
             schedules: Default::default(),
@@ -1181,6 +1185,17 @@ impl Server {
             self.last_info = Instant::now();
             for p in self.panes.values_mut() {
                 p.refresh_info();
+            }
+            if std::mem::take(&mut self.meters_dirty) {
+                let agents: Vec<PaneId> = self
+                    .panes
+                    .iter()
+                    .filter(|(_, p)| p.agent.is_some())
+                    .map(|(id, _)| *id)
+                    .collect();
+                for pane in agents {
+                    self.save_meters(pane);
+                }
             }
             changed = true;
         }

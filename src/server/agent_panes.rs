@@ -770,11 +770,10 @@ impl Server {
         let session = (before.2 != after.2).then(|| (agent.id.clone(), after.2.clone()));
         let metered = agent.meters != meters;
         if events.is_empty() && before == after {
-            // Only the numbers moved: nothing to record or draw.
-            if metered {
-                self.save_meters(pane);
-                self.publish_state();
-            }
+            // Only the numbers moved: nothing to record or draw. They go out
+            // with the next refresh, so a flood of usage lines costs no
+            // state broadcast or store write per line.
+            self.meters_dirty |= metered;
             return;
         }
         if let (Some((agent, session)), Some(store)) = (session, self.store.as_mut()) {
