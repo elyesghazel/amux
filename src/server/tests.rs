@@ -1879,14 +1879,16 @@ with open(sys.argv[2], "w") as out:
         }
     }
     /// A browser-style upgrade (allowed Origin, no credentials) before `hello`.
-    fn browser(authority: &str) -> WebSocket<TcpStream> {
+    fn browser(authority: &str) -> WebSocket<Stream> {
         let mut request = format!("ws://{authority}/").into_client_request().unwrap();
         request
             .headers_mut()
             .insert("origin", format!("http://{authority}").parse().unwrap());
         let stream = TcpStream::connect(authority).unwrap();
         stream.set_read_timeout(Some(TIMEOUT)).unwrap();
-        tungstenite::client(request, stream).unwrap().0
+        tungstenite::client(request, Stream::from(stream))
+            .unwrap()
+            .0
     }
 
     #[test]
@@ -1948,6 +1950,14 @@ with open(sys.argv[2], "w") as out:
         }
     }
 
+    /// The TCP stream under a `browser()` socket.
+    fn tcp(stream: &Stream) -> &TcpStream {
+        match stream {
+            Stream::Tcp(stream) => stream,
+            _ => unreachable!("browser() connects over TCP"),
+        }
+    }
+
     /// Whether the daemon has closed this connection, without blocking.
     fn peer_closed(mut stream: &TcpStream) -> bool {
         stream.set_nonblocking(true).unwrap();
@@ -1972,7 +1982,7 @@ with open(sys.argv[2], "w") as out:
         header.extend_from_slice(&[1, 2, 3, 4]);
         socket.get_mut().write_all(&header).unwrap();
         let start = Instant::now();
-        while !peer_closed(socket.get_mut()) {
+        while !peer_closed(tcp(socket.get_ref())) {
             // Well under the 2 s per-read timeout: the header alone is refused.
             assert!(
                 start.elapsed() < Duration::from_secs(1),
@@ -2053,7 +2063,7 @@ with open(sys.argv[2], "w") as out:
         socket.get_mut().write_all(&header).unwrap();
         let hello = loop {
             thread::sleep(Duration::from_millis(200));
-            if peer_closed(socket.get_mut()) || socket.get_mut().write_all(b"X").is_err() {
+            if peer_closed(tcp(socket.get_ref())) || socket.get_mut().write_all(b"X").is_err() {
                 break start.elapsed();
             }
             assert!(start.elapsed() < PRE_AUTH_DEADLINE * 2, "hello still open");
@@ -2119,7 +2129,7 @@ with open(sys.argv[2], "w") as out:
         );
         for socket in &mut upgraded {
             assert!(
-                !peer_closed(socket.get_mut()),
+                !peer_closed(tcp(socket.get_ref())),
                 "upgraded connection evicted"
             );
             socket

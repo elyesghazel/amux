@@ -177,31 +177,43 @@ impl From<TcpStream> for Stream {
     }
 }
 
+/// Retry `op` while a signal interrupts it. A socket with a read or write
+/// timeout fails with EINTR on any handled signal (SA_RESTART doesn't apply),
+/// and tungstenite gives up on the first error.
+fn retry<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    loop {
+        match op() {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            result => return result,
+        }
+    }
+}
+
 impl Read for Stream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
+        retry(|| match self {
             Self::Unix(stream) => stream.read(buf),
             Self::Tcp(stream) => stream.read(buf),
             Self::Tls(stream) => stream.read(buf),
-        }
+        })
     }
 }
 
 impl Write for Stream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
+        retry(|| match self {
             Self::Unix(stream) => stream.write(buf),
             Self::Tcp(stream) => stream.write(buf),
             Self::Tls(stream) => stream.write(buf),
-        }
+        })
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        match self {
+        retry(|| match self {
             Self::Unix(stream) => stream.flush(),
             Self::Tcp(stream) => stream.flush(),
             Self::Tls(stream) => stream.flush(),
-        }
+        })
     }
 }
 
@@ -920,5 +932,20 @@ mod tests {
             .expect("an untrusted certificate must fail the handshake");
         println!("{error}");
         assert!(error.to_string().contains("TLS handshake"), "{error}");
+    }
+
+    #[test]
+    fn interrupted_reads_and_writes_are_retried() {
+        let mut left = 2;
+        let got = super::retry(|| {
+            if left > 0 {
+                left -= 1;
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            Ok(7)
+        });
+        assert_eq!(got.unwrap(), 7);
+        let err = super::retry(|| Err::<(), _>(io::Error::from(io::ErrorKind::TimedOut)));
+        assert_eq!(err.unwrap_err().kind(), io::ErrorKind::TimedOut);
     }
 }
