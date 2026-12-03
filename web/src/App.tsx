@@ -669,6 +669,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       return result.Err;
     }
     setDeskView("panes");
+    if (phone) setPhoneView("term");
     return null;
   }
 
@@ -927,6 +928,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
         onKey={pressKey}
         onOpen={openPane}
         onWorkspace={(id) => setWsId(id)}
+        home={<Home projects={projects} env={env} onStart={startFromHome} onOpen={(_, pane) => openPane(pane)} />}
         inbox={inbox}
         overview={overview}
         schedules={schedulesView}

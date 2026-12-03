@@ -8,7 +8,7 @@ import { PaneBox, type PaneHost } from "./panes";
 import type { PaneId, PaneMeta } from "./protocol";
 import { AgentTree } from "./sidebar";
 
-export type PhoneView = "inbox" | "overview" | "schedules" | "agents" | "search" | "term";
+export type PhoneView = "home" | "inbox" | "overview" | "schedules" | "agents" | "search" | "term";
 
 interface PhoneProps {
   view: PhoneView;
@@ -27,6 +27,7 @@ interface PhoneProps {
   onKey(key: Key): void;
   onOpen(pane: PaneId): void;
   onWorkspace(ws: number): void;
+  home: ReactNode;
   inbox: ReactNode;
   overview: ReactNode;
   schedules: ReactNode;
@@ -56,6 +57,7 @@ export function Phone(props: PhoneProps) {
   const { view, current } = props;
   const tabs: { id: PhoneView; label: string; icon: IconName; count?: number }[] = [
     { id: "inbox", label: "Inbox", icon: "inbox", count: props.items.length },
+    { id: "home", label: "New", icon: "plus" },
     { id: "overview", label: "Overview", icon: "grid" },
     { id: "schedules", label: "Schedules", icon: "clock" },
     { id: "agents", label: "Agents", icon: "users" },
@@ -64,6 +66,7 @@ export function Phone(props: PhoneProps) {
   ];
   const state = current ? activity(current) : "idle";
   const titles: Record<PhoneView, string> = {
+    home: "New task",
     inbox: "Inbox",
     overview: "Overview",
     schedules: "Schedules",
@@ -104,6 +107,7 @@ export function Phone(props: PhoneProps) {
       )}
       {props.banners}
 
+      {view === "home" && props.home}
       {view === "inbox" && props.inbox}
       {view === "overview" && props.overview}
       {view === "schedules" && props.schedules}
