@@ -438,7 +438,8 @@ pub fn access(message: &ClientMsg) -> Access {
         | ClientMsg::Subscribe { .. }
         | ClientMsg::Unsubscribe { .. }
         | ClientMsg::AgentSubscribe { .. }
-        | ClientMsg::AgentUnsubscribe { .. } => Access::Read,
+        | ClientMsg::AgentUnsubscribe { .. }
+        | ClientMsg::ScheduleSubscribe => Access::Read,
         ClientMsg::Input { .. } => Access::Input,
         // Focus moves the server's focus and claims pane sizes; acks clear rings
         // for everyone. Like resize, config, commands and requests they mutate state.

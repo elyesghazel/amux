@@ -116,6 +116,7 @@ impl Server {
         match self.agent_prompt(pane, RESUME_PROMPT) {
             Ok(()) => {
                 self.save_limit(pane);
+                self.run_resumed(pane);
                 Ok(())
             }
             Err(error) => {

@@ -248,6 +248,9 @@ pub enum ClientMsg {
     AgentUnsubscribe {
         panes: Vec<PaneId>,
     },
+    /// Watch the schedules and their run history (#26): a `schedules` message
+    /// now and after every change. Read access, so view devices may list.
+    ScheduleSubscribe,
 }
 
 /// Where a client's copy of an agent's events ends.
@@ -330,6 +333,11 @@ pub enum ServerMsg {
     Exited {
         pane: PaneId,
         code: u32,
+    },
+    /// Every schedule with its recent runs (#26), only to clients that sent
+    /// `schedule_subscribe`.
+    Schedules {
+        schedules: Vec<ScheduleMeta>,
     },
     /// Events of an agent pane, in id order, only to clients that sent
     /// `agent_subscribe`. `reset`: drop what you have, this starts over.
@@ -639,6 +647,116 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         all: bool,
     },
+    /// The schedules and their recent runs (#26).
+    ScheduleList,
+    /// Create a schedule, or edit the one with `schedule.id`. Refused from
+    /// inside a pane.
+    ScheduleSave {
+        schedule: ScheduleSpec,
+    },
+    /// Delete a schedule and its run history. Refused from inside a pane.
+    ScheduleDelete {
+        id: u64,
+    },
+    /// Start a schedule's run now (same rules as a timed run). Refused from
+    /// inside a pane.
+    ScheduleRun {
+        id: u64,
+    },
+}
+
+impl Request {
+    /// Requests a process inside a pane may not make: they purge history or
+    /// start agents.
+    pub fn refused_in_pane(&self) -> bool {
+        matches!(
+            self,
+            Request::AgentsPurge { .. }
+                | Request::ScheduleSave { .. }
+                | Request::ScheduleDelete { .. }
+                | Request::ScheduleRun { .. }
+        )
+    }
+}
+
+/// A schedule as a client creates or edits it (#26): an agent preset, a
+/// prompt and a folder, started on a five-field cron expression in the
+/// daemon's local time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduleSpec {
+    /// None creates a schedule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
+    pub name: String,
+    pub cron: String,
+    /// An agent preset (`agent = "claude"` or `"codex"`).
+    pub preset: String,
+    pub prompt: String,
+    /// The folder the agent runs in; it must exist (no fallback).
+    pub cwd: PathBuf,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduleMeta {
+    #[serde(flatten)]
+    pub spec: ScheduleSpec,
+    /// The next run, Unix ms (None while disabled or never).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_run: Option<u64>,
+    /// The newest runs first.
+    pub runs: Vec<RunMeta>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStatus {
+    Running,
+    NeedsYou,
+    Done,
+    Failed,
+    /// Stopped at a usage limit (parked, #31).
+    Limit,
+    /// Not started: the previous run was still going, too many were, or the
+    /// time was missed while perch was down.
+    Skipped,
+}
+
+impl RunStatus {
+    /// Still going: counts against the concurrency limit and blocks the
+    /// schedule's next run.
+    pub fn active(self) -> bool {
+        matches!(self, RunStatus::Running | RunStatus::NeedsYou)
+    }
+}
+
+/// One run of a schedule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunMeta {
+    pub id: u64,
+    pub schedule: u64,
+    /// The slot it ran for (Unix ms); for a manual run, when it was asked.
+    pub scheduled_ms: u64,
+    pub started_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_ms: Option<u64>,
+    pub status: RunStatus,
+    /// Started by `schedule_run`, not by the clock.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual: bool,
+    /// Why it was skipped or failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The agent pane's stable id (its events).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// The pane, while it is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<PaneId>,
+    /// The agent's last message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
 
 fn full_scope() -> Scope {

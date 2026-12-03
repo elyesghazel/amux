@@ -1,0 +1,921 @@
+//! Scheduled agents and their run history (#26).
+//!
+//! A schedule starts an agent pane (an agent preset, a prompt, a folder) on a
+//! five-field cron expression in local time. Each start, skip or failure is a
+//! run record with its status and the agent's last message. Schedules and
+//! runs live in the agent store, so they survive a restart; a run missed
+//! while the daemon was down starts once when it comes back within the grace
+//! window, never one per missed slot.
+//!
+//! Scheduled agents go through the same path as any agent pane: the preset is
+//! checked like a new agent's, the folder must exist, trust and sandbox rules
+//! apply, and permission requests wait in the inbox. Nothing auto-approves.
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::ClientId;
+use super::agent;
+use super::cron::Cron;
+use super::state::Server;
+use crate::layout::{PaneId, inner};
+use crate::proto::{RunMeta, RunStatus, ScheduleMeta, ScheduleSpec, ServerMsg};
+
+/// Schedules at most.
+const MAX_SCHEDULES: usize = 100;
+/// Runs kept per schedule (in the store and in memory).
+pub const KEEP_RUNS: usize = 50;
+/// Runs per schedule sent to clients.
+const SENT_RUNS: usize = 20;
+/// The longest grace window for missed runs.
+const MAX_GRACE_SECS: u64 = 24 * 3600;
+const MAX_NAME: usize = 80;
+const MAX_SUMMARY: usize = 600;
+
+/// A schedule as the daemon keeps it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Schedule {
+    #[serde(flatten)]
+    pub spec: ScheduleSpec,
+    /// Every slot up to here (Unix seconds) was handled: run, skipped or
+    /// missed. Set to now on create, on a cron change and when enabled.
+    pub checked: i64,
+}
+
+/// Schedules, runs and who watches them.
+#[derive(Default)]
+pub struct Schedules {
+    pub list: Vec<Schedule>,
+    /// Oldest first.
+    pub runs: Vec<RunMeta>,
+    pub watchers: HashSet<ClientId>,
+    /// The wall-clock second last checked.
+    last_check: i64,
+}
+
+fn id_of(spec: &ScheduleSpec) -> u64 {
+    spec.id.unwrap_or_default()
+}
+
+impl Server {
+    /// Load schedules and runs from the store. Runs that were going when the
+    /// daemon stopped ended with it.
+    pub(super) fn load_schedules(&mut self) {
+        let Some(store) = self.store.as_mut() else {
+            return;
+        };
+        let list: Vec<Schedule> = store
+            .schedules()
+            .iter()
+            .filter_map(|body| serde_json::from_str(body).ok())
+            .collect();
+        let mut runs: Vec<RunMeta> = store
+            .runs()
+            .iter()
+            .filter_map(|body| serde_json::from_str(body).ok())
+            .collect();
+        let now = self.wall_ms();
+        let mut ended = Vec::new();
+        for run in runs.iter_mut().filter(|r| r.status.active()) {
+            run.status = RunStatus::Failed;
+            run.ended_ms = Some(now);
+            run.reason = Some("perch restarted during the run".into());
+            ended.push(run.clone());
+        }
+        self.schedules.list = list;
+        self.schedules.runs = runs;
+        for run in ended {
+            self.save_run(&run);
+        }
+    }
+
+    fn save_schedule(&mut self, schedule: &Schedule) {
+        if let (Some(store), Ok(body)) = (self.store.as_mut(), serde_json::to_string(schedule)) {
+            store.save_schedule(id_of(&schedule.spec), &body);
+        }
+    }
+
+    fn save_run(&mut self, run: &RunMeta) {
+        let mut stored = run.clone();
+        stored.pane = None;
+        if let (Some(store), Ok(body)) = (self.store.as_mut(), serde_json::to_string(&stored)) {
+            store.save_run(run.id, run.schedule, &body, KEEP_RUNS);
+        }
+    }
+
+    /// Add or update a run in memory and the store, keeping `KEEP_RUNS`.
+    fn put_run(&mut self, run: RunMeta) {
+        self.save_run(&run);
+        let runs = &mut self.schedules.runs;
+        match runs.iter_mut().find(|r| r.id == run.id) {
+            Some(slot) => *slot = run,
+            None => {
+                let schedule = run.schedule;
+                runs.push(run);
+                let count = runs.iter().filter(|r| r.schedule == schedule).count();
+                if count > KEEP_RUNS {
+                    let mut extra = count - KEEP_RUNS;
+                    runs.retain(|r| {
+                        let drop = extra > 0 && r.schedule == schedule;
+                        if drop {
+                            extra -= 1;
+                        }
+                        !drop
+                    });
+                }
+            }
+        }
+        self.publish_schedules();
+    }
+
+    /// The pane running agent `id`, if it is open.
+    fn pane_of(&self, agent: &str) -> Option<PaneId> {
+        self.panes
+            .iter()
+            .find(|(_, p)| p.agent.as_deref().is_some_and(|a| a.id == agent))
+            .map(|(&id, _)| id)
+    }
+
+    pub(super) fn schedule_metas(&self) -> Vec<ScheduleMeta> {
+        let now = (self.wall_ms() / 1000) as i64;
+        self.schedules
+            .list
+            .iter()
+            .map(|s| {
+                let id = id_of(&s.spec);
+                let next_run = s
+                    .spec
+                    .enabled
+                    .then(|| Cron::parse(&s.spec.cron).ok())
+                    .flatten()
+                    .and_then(|c| c.next_after(s.checked.max(now), self.zone))
+                    .map(|t| t as u64 * 1000);
+                let runs = self
+                    .schedules
+                    .runs
+                    .iter()
+                    .rev()
+                    .filter(|r| r.schedule == id)
+                    .take(SENT_RUNS)
+                    .map(|r| {
+                        let mut r = r.clone();
+                        r.pane = r.agent.as_deref().and_then(|a| self.pane_of(a));
+                        r
+                    })
+                    .collect();
+                ScheduleMeta {
+                    spec: s.spec.clone(),
+                    next_run,
+                    runs,
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn publish_schedules(&mut self) {
+        if self.schedules.watchers.is_empty() {
+            return;
+        }
+        let schedules = self.schedule_metas();
+        let watchers: Vec<ClientId> = self.schedules.watchers.iter().copied().collect();
+        for client in watchers {
+            if self.clients.contains_key(&client) {
+                let schedules = schedules.clone();
+                self.send_to(client, ServerMsg::Schedules { schedules });
+            } else {
+                self.schedules.watchers.remove(&client);
+            }
+        }
+    }
+
+    pub fn schedule_subscribe(&mut self, client: ClientId) {
+        self.schedules.watchers.insert(client);
+        let message = ServerMsg::Schedules {
+            schedules: self.schedule_metas(),
+        };
+        self.send_to(client, message);
+    }
+
+    /// The agent preset `name`, or why it can't run.
+    fn schedule_preset(&self, name: &str) -> Result<String, String> {
+        let preset = self
+            .cfg
+            .preset(name)
+            .ok_or_else(|| format!("no preset named '{name}'"))?;
+        preset
+            .agent
+            .clone()
+            .filter(|p| agent::PROVIDERS.contains(&p.as_str()))
+            .ok_or_else(|| format!("preset '{name}' is not an agent preset"))
+    }
+
+    fn check_folder(cwd: &Path) -> Result<(), String> {
+        if !cwd.is_absolute() {
+            return Err(format!("{} is not an absolute path", cwd.display()));
+        }
+        if !cwd.is_dir() {
+            return Err(format!("{} is not a folder", cwd.display()));
+        }
+        Ok(())
+    }
+
+    /// Create or edit a schedule. The caller checked the scope and that the
+    /// client runs outside every pane.
+    pub fn schedule_save(&mut self, mut spec: ScheduleSpec) -> Result<ScheduleMeta, String> {
+        spec.name = spec.name.trim().to_string();
+        if spec.name.is_empty() || spec.name.chars().count() > MAX_NAME {
+            return Err(format!(
+                "a schedule needs a name of 1 to {MAX_NAME} characters"
+            ));
+        }
+        if spec.name.chars().any(char::is_control) {
+            return Err("the name has control characters".into());
+        }
+        spec.cron = spec.cron.trim().to_string();
+        let cron = Cron::parse(&spec.cron)?;
+        let now = (self.wall_ms() / 1000) as i64;
+        if cron.next_after(now, self.zone).is_none() {
+            return Err(format!("'{}' never runs", spec.cron));
+        }
+        self.schedule_preset(&spec.preset)?;
+        if spec.prompt.trim().is_empty() {
+            return Err("a schedule needs a prompt".into());
+        }
+        if spec.prompt.len() > agent::MAX_PROMPT {
+            return Err(format!("prompt longer than {} bytes", agent::MAX_PROMPT));
+        }
+        Self::check_folder(&spec.cwd)?;
+        let schedule = match spec.id {
+            Some(id) => {
+                let old = self
+                    .schedules
+                    .list
+                    .iter_mut()
+                    .find(|s| s.spec.id == Some(id))
+                    .ok_or_else(|| format!("no schedule {id}"))?;
+                // A new time or a schedule switched on starts from now: no
+                // runs for slots from before the change.
+                if old.spec.cron != spec.cron || (spec.enabled && !old.spec.enabled) {
+                    old.checked = now;
+                }
+                old.spec = spec;
+                old.clone()
+            }
+            None => {
+                if self.schedules.list.len() >= MAX_SCHEDULES {
+                    return Err(format!("at most {MAX_SCHEDULES} schedules"));
+                }
+                let id = self
+                    .schedules
+                    .list
+                    .iter()
+                    .map(|s| id_of(&s.spec))
+                    .chain(self.schedules.runs.iter().map(|r| r.schedule))
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+                spec.id = Some(id);
+                let schedule = Schedule { spec, checked: now };
+                self.schedules.list.push(schedule.clone());
+                schedule
+            }
+        };
+        self.save_schedule(&schedule);
+        self.publish_schedules();
+        let id = schedule.spec.id;
+        Ok(self
+            .schedule_metas()
+            .into_iter()
+            .find(|m| m.spec.id == id)
+            .unwrap())
+    }
+
+    /// Delete a schedule and its history. A run still going keeps its pane.
+    pub fn schedule_delete(&mut self, id: u64) -> Result<(), String> {
+        let before = self.schedules.list.len();
+        self.schedules.list.retain(|s| s.spec.id != Some(id));
+        if self.schedules.list.len() == before {
+            return Err(format!("no schedule {id}"));
+        }
+        self.schedules.runs.retain(|r| r.schedule != id);
+        if let Some(store) = self.store.as_mut() {
+            store.delete_schedule(id);
+        }
+        self.publish_schedules();
+        Ok(())
+    }
+
+    /// Start schedule `id` now, under the same rules as a timed run.
+    pub fn schedule_run_now(&mut self, id: u64) -> Result<RunMeta, String> {
+        if !self.schedules.list.iter().any(|s| s.spec.id == Some(id)) {
+            return Err(format!("no schedule {id}"));
+        }
+        let now = self.wall_ms();
+        Ok(self.start_run(id, now, true))
+    }
+
+    fn new_run(&self, schedule: u64, scheduled_ms: u64, manual: bool) -> RunMeta {
+        let now = self.wall_ms();
+        RunMeta {
+            id: self.schedules.runs.iter().map(|r| r.id).max().unwrap_or(0) + 1,
+            schedule,
+            scheduled_ms,
+            started_ms: now,
+            ended_ms: None,
+            status: RunStatus::Running,
+            manual,
+            reason: None,
+            agent: None,
+            pane: None,
+            summary: None,
+        }
+    }
+
+    /// Start a run of schedule `id` for the slot at `scheduled_ms`, or record
+    /// why it didn't start.
+    fn start_run(&mut self, id: u64, scheduled_ms: u64, manual: bool) -> RunMeta {
+        let mut run = self.new_run(id, scheduled_ms, manual);
+        let now = run.started_ms;
+        let going = self
+            .schedules
+            .runs
+            .iter()
+            .filter(|r| r.status.active())
+            .count();
+        let max = self.cfg.schedules.max_concurrent;
+        let skip = if self
+            .schedules
+            .runs
+            .iter()
+            .any(|r| r.schedule == id && r.status.active())
+        {
+            Some("the previous run is still going".to_string())
+        } else if going >= max {
+            Some(format!("{going} scheduled runs are going (at most {max})"))
+        } else {
+            None
+        };
+        if let Some(reason) = skip {
+            run.status = RunStatus::Skipped;
+            run.ended_ms = Some(now);
+            run.reason = Some(reason);
+        } else {
+            match self.launch(id) {
+                Ok((pane, agent)) => {
+                    run.agent = Some(agent);
+                    run.pane = Some(pane);
+                }
+                Err(error) => {
+                    run.status = RunStatus::Failed;
+                    run.ended_ms = Some(now);
+                    run.reason = Some(agent::clip(&error, 300));
+                }
+            }
+        }
+        self.put_run(run.clone());
+        run
+    }
+
+    /// Open the agent pane of a run, in a workspace named after the schedule.
+    fn launch(&mut self, id: u64) -> Result<(PaneId, String), String> {
+        let spec = self
+            .schedules
+            .list
+            .iter()
+            .find(|s| s.spec.id == Some(id))
+            .map(|s| s.spec.clone())
+            .ok_or_else(|| format!("no schedule {id}"))?;
+        let provider = self.schedule_preset(&spec.preset)?;
+        // Checked again: the folder may be gone since the schedule was saved.
+        Self::check_folder(&spec.cwd)?;
+        self.close_finished_run(id);
+        let (name, agent) = self.resolve_agent(
+            Some(provider),
+            Some(spec.preset.clone()),
+            Some(spec.cwd.clone()),
+            None,
+        )?;
+        let area = self.nominal(0);
+        let r = inner(area);
+        let pane = self.spawn_structured(
+            &name,
+            agent,
+            r.height.max(10),
+            r.width.max(20),
+            None,
+            Some(&spec.prompt),
+        )?;
+        let wi = self.add_workspace(pane, Some(spec.name.clone()), area);
+        self.spawned(pane, wi, false, false);
+        let agent = self.panes[&pane].agent.as_deref().unwrap().id.clone();
+        Ok((pane, agent))
+    }
+
+    /// One finished run's pane per schedule stays open: the one before the
+    /// new run closes when it is done or failed and idle. Its history stays
+    /// in the store and its summary in the run.
+    fn close_finished_run(&mut self, id: u64) {
+        let Some(previous) = self
+            .schedules
+            .runs
+            .iter()
+            .rev()
+            .find(|r| r.schedule == id && r.agent.is_some())
+        else {
+            return;
+        };
+        if !matches!(previous.status, RunStatus::Done | RunStatus::Failed) {
+            return;
+        }
+        let Some(pane) = previous.agent.as_deref().and_then(|a| self.pane_of(a)) else {
+            return;
+        };
+        let idle = self.panes[&pane]
+            .agent
+            .as_deref()
+            .is_some_and(|a| !a.busy && a.pending.is_empty() && a.limit.is_none());
+        if idle {
+            self.close_pane(pane);
+        }
+    }
+
+    /// Start what is due. Called every tick; does its work once per second.
+    pub(super) fn schedules_due(&mut self) {
+        let now = (self.wall_ms() / 1000) as i64;
+        if now == self.schedules.last_check {
+            return;
+        }
+        self.schedules.last_check = now;
+        self.runs_sweep();
+        let grace = self.cfg.schedules.missed_grace_secs.min(MAX_GRACE_SECS) as i64;
+        let zone = self.zone;
+        for i in 0..self.schedules.list.len() {
+            let schedule = &self.schedules.list[i];
+            if !schedule.spec.enabled {
+                continue;
+            }
+            let Ok(cron) = Cron::parse(&schedule.spec.cron) else {
+                continue;
+            };
+            let Some(first) = cron
+                .next_after(schedule.checked, zone)
+                .filter(|&t| t <= now)
+            else {
+                continue;
+            };
+            // The newest slot within the grace window: all missed slots
+            // collapse into at most one run.
+            let mut latest = None;
+            let mut t = schedule.checked.max(now - grace - 60);
+            while let Some(next) = cron.next_after(t, zone).filter(|&n| n <= now) {
+                latest = Some(next);
+                t = next;
+            }
+            let id = id_of(&schedule.spec);
+            self.schedules.list[i].checked = now;
+            let schedule = self.schedules.list[i].clone();
+            self.save_schedule(&schedule);
+            match latest {
+                Some(slot) if now - slot <= grace => {
+                    self.start_run(id, slot as u64 * 1000, false);
+                }
+                _ => {
+                    let mut run = self.new_run(id, first as u64 * 1000, false);
+                    run.status = RunStatus::Skipped;
+                    run.ended_ms = Some(run.started_ms);
+                    run.reason = Some("missed while perch was not running".into());
+                    self.put_run(run);
+                }
+            }
+        }
+    }
+
+    /// Runs whose pane closed or whose agent stopped without finishing.
+    fn runs_sweep(&mut self) {
+        let ended: Vec<(usize, &'static str)> = self
+            .schedules
+            .runs
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.status.active())
+            .filter_map(|(i, r)| {
+                let pane = r.agent.as_deref().and_then(|a| self.pane_of(a));
+                match pane.and_then(|p| self.panes[&p].agent.as_deref()) {
+                    None => Some((i, "the pane was closed")),
+                    Some(a) if !a.running() && !a.busy => Some((i, "the agent stopped")),
+                    Some(_) => None,
+                }
+            })
+            .collect();
+        let now = self.wall_ms();
+        for (i, reason) in ended {
+            let mut run = self.schedules.runs[i].clone();
+            run.status = RunStatus::Failed;
+            run.ended_ms = Some(now);
+            run.reason = Some(reason.into());
+            self.put_run(run);
+        }
+    }
+
+    /// The agent's newest message, as a run's summary.
+    fn summary(&self, pane: PaneId) -> Option<String> {
+        let agent = self.panes.get(&pane)?.agent.as_deref()?;
+        let after = agent.oldest_in_memory()?.saturating_sub(1);
+        agent
+            .in_memory(after, agent::MEMORY_EVENTS)?
+            .iter()
+            .rev()
+            .filter_map(|(_, json)| serde_json::from_str::<Value>(json).ok())
+            .find(|e| e["kind"] == "text")
+            .and_then(|e| {
+                e["text"]
+                    .as_str()
+                    .map(|t| agent::clip(t.trim(), MAX_SUMMARY))
+            })
+    }
+
+    /// Follow a run's agent: needs you while a request is open, done or
+    /// failed when its turn ends, limit when it is parked at a usage limit.
+    pub(super) fn run_observe(&mut self, pane: PaneId, events: &[Value]) {
+        if !self
+            .schedules
+            .runs
+            .iter()
+            .any(|r| r.status.active() || r.status == RunStatus::Limit)
+        {
+            return;
+        }
+        let Some(agent) = self.panes.get(&pane).and_then(|p| p.agent.as_deref()) else {
+            return;
+        };
+        let Some(run) = self.schedules.runs.iter().rev().find(|r| {
+            r.agent.as_deref() == Some(agent.id.as_str())
+                && (r.status.active() || r.status == RunStatus::Limit)
+        }) else {
+            return;
+        };
+        let mut run = run.clone();
+        let now = self.wall_ms();
+        let end = events.iter().rev().find(|e| e["kind"] == "turn_end");
+        let status = if events.iter().any(|e| e["kind"] == "limit") {
+            // Handed over by the fallback: still going on the other provider.
+            if agent.limit.is_some() {
+                RunStatus::Limit
+            } else {
+                RunStatus::Running
+            }
+        } else if !agent.pending.is_empty() {
+            RunStatus::NeedsYou
+        } else if let Some(end) = end {
+            if end["is_error"] == true {
+                run.reason = Some(agent::clip(end["text"].as_str().unwrap_or("").trim(), 300));
+                RunStatus::Failed
+            } else {
+                RunStatus::Done
+            }
+        } else if run.status == RunStatus::NeedsYou {
+            RunStatus::Running
+        } else {
+            return;
+        };
+        if status == run.status && end.is_none() {
+            return;
+        }
+        run.status = status;
+        run.ended_ms = (!status.active()).then_some(now);
+        if !status.active() {
+            run.summary = self.summary(pane);
+        }
+        self.put_run(run);
+    }
+
+    /// A parked run's agent resumed after its usage limit (#31).
+    pub(super) fn run_resumed(&mut self, pane: PaneId) {
+        let Some(agent) = self.panes.get(&pane).and_then(|p| p.agent.as_deref()) else {
+            return;
+        };
+        let id = agent.id.clone();
+        if let Some(run) = self
+            .schedules
+            .runs
+            .iter()
+            .rev()
+            .find(|r| r.agent.as_deref() == Some(&id) && r.status == RunStatus::Limit)
+        {
+            let mut run = run.clone();
+            run.status = RunStatus::Running;
+            run.ended_ms = None;
+            self.put_run(run);
+        }
+    }
+
+    /// History was purged: run summaries of those agents go too.
+    pub(super) fn runs_forget(&mut self, agents: Option<&[String]>) {
+        let forget: Vec<RunMeta> = self
+            .schedules
+            .runs
+            .iter()
+            .filter(|r| r.summary.is_some())
+            .filter(|r| agents.is_none_or(|a| r.agent.as_ref().is_some_and(|id| a.contains(id))))
+            .cloned()
+            .collect();
+        for mut run in forget {
+            run.summary = None;
+            self.put_run(run);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::agent_panes::tests::Harness;
+    use super::super::cron;
+    use super::*;
+    use crate::proto::{ClientMsg, Request};
+
+    /// 2027-01-15 08:00 UTC.
+    const T0: u64 = 1_800_000_000;
+
+    fn harness(name: &str, store: bool) -> Harness {
+        let mut h = if store {
+            Harness::with_store(name)
+        } else {
+            Harness::new(name)
+        };
+        h.server.zone = cron::utc;
+        h.server.clock = Some((T0 - 3600) * 1000);
+        h
+    }
+
+    fn at(h: &mut Harness, secs: u64) {
+        h.server.clock = Some(secs * 1000);
+        h.server.tick();
+    }
+
+    fn spec(h: &Harness, name: &str, cron: &str, prompt: &str) -> ScheduleSpec {
+        ScheduleSpec {
+            id: None,
+            name: name.into(),
+            cron: cron.into(),
+            preset: "fake-agent".into(),
+            prompt: prompt.into(),
+            cwd: h.dir.clone(),
+            enabled: true,
+        }
+    }
+
+    fn add(h: &mut Harness, name: &str, cron: &str, prompt: &str) -> u64 {
+        let spec = spec(h, name, cron, prompt);
+        h.server.schedule_save(spec).unwrap().spec.id.unwrap()
+    }
+
+    fn runs(h: &Harness, id: u64) -> Vec<RunMeta> {
+        h.server
+            .schedules
+            .runs
+            .iter()
+            .filter(|r| r.schedule == id)
+            .cloned()
+            .collect()
+    }
+
+    fn wait_status(h: &mut Harness, id: u64, status: RunStatus) {
+        h.pump("run status", |s| {
+            s.schedules
+                .runs
+                .iter()
+                .rev()
+                .find(|r| r.schedule == id)
+                .is_some_and(|r| r.status == status)
+        });
+    }
+
+    #[test]
+    fn a_schedule_runs_on_time_and_keeps_its_run() {
+        let mut h = harness("sched-run", false);
+        let id = add(&mut h, "nightly", "0 8 * * *", "summarise");
+        let meta = &h.server.schedule_metas()[0];
+        assert_eq!(meta.next_run, Some(T0 * 1000));
+        at(&mut h, T0 - 1);
+        assert!(runs(&h, id).is_empty());
+        at(&mut h, T0);
+        let run = runs(&h, id).pop().unwrap();
+        assert_eq!(run.status, RunStatus::Running);
+        assert_eq!(run.scheduled_ms, T0 * 1000);
+        let pane = run.pane.unwrap();
+        assert!(
+            h.server
+                .workspaces
+                .iter()
+                .any(|w| w.name.as_deref() == Some("nightly"))
+        );
+        wait_status(&mut h, id, RunStatus::Done);
+        let run = runs(&h, id).pop().unwrap();
+        assert_eq!(run.summary.as_deref(), Some("echo: summarise"));
+        assert!(run.ended_ms.is_some());
+        let meta = &h.server.schedule_metas()[0];
+        assert_eq!(meta.runs[0].pane, Some(pane), "a run links to its pane");
+        assert_eq!(meta.next_run, Some((T0 + 86400) * 1000));
+        // Once per slot.
+        at(&mut h, T0 + 30);
+        assert_eq!(runs(&h, id).len(), 1);
+        // The next run closes this finished run's pane.
+        at(&mut h, T0 + 86400);
+        assert_eq!(runs(&h, id).len(), 2);
+        assert!(!h.server.panes.contains_key(&pane));
+    }
+
+    #[test]
+    fn a_run_waits_for_approval_in_the_inbox_and_blocks_the_next() {
+        let mut h = harness("sched-ask", false);
+        let id = add(&mut h, "ask", "*/5 * * * *", "touch made.txt");
+        at(&mut h, T0);
+        wait_status(&mut h, id, RunStatus::NeedsYou);
+        let pane = runs(&h, id)[0].pane.unwrap();
+        assert!(h.server.panes[&pane].ring.is_some(), "rings for the inbox");
+        at(&mut h, T0 + 300);
+        let second = runs(&h, id).pop().unwrap();
+        assert_eq!(second.status, RunStatus::Skipped);
+        assert_eq!(
+            second.reason.as_deref(),
+            Some("the previous run is still going")
+        );
+        let skipped = h.server.schedule_run_now(id).unwrap();
+        assert_eq!(skipped.status, RunStatus::Skipped);
+        // Nothing approved it.
+        assert!(!h.dir.join("made.txt").exists());
+        let log = std::fs::read_to_string(h.dir.join("fake.log")).unwrap();
+        assert!(!log.contains("\"answer\""));
+    }
+
+    #[test]
+    fn at_most_max_concurrent_runs_go_at_once() {
+        let mut h = harness("sched-max", false);
+        h.server.cfg.schedules.max_concurrent = 1;
+        let a = add(&mut h, "a", "0 8 * * *", "hang");
+        let b = add(&mut h, "b", "0 8 * * *", "hang");
+        at(&mut h, T0);
+        assert_eq!(runs(&h, a)[0].status, RunStatus::Running);
+        let skipped = &runs(&h, b)[0];
+        assert_eq!(skipped.status, RunStatus::Skipped);
+        assert!(skipped.reason.as_deref().unwrap().contains("at most 1"));
+        assert_eq!(h.server.panes.len(), 1);
+    }
+
+    #[test]
+    fn missed_runs_start_once_within_the_grace_window_after_a_restart() {
+        let mut h = harness("sched-missed", true);
+        h.server.clock = Some((T0 - 3660) * 1000);
+        let every5 = add(&mut h, "every5", "*/5 * * * *", "tick");
+        let daily = add(&mut h, "daily", "0 8 * * *", "daily");
+        let early = add(&mut h, "early", "15 7 * * *", "early");
+        let hang = add(&mut h, "hang", "0 7 * * *", "hang");
+        at(&mut h, T0 - 3600);
+        wait_status(&mut h, hang, RunStatus::NeedsYou);
+        // The daemon is down from 07:00 to 08:30.
+        let mut h = h.restart();
+        h.server.zone = cron::utc;
+        assert_eq!(h.server.schedules.list.len(), 4);
+        let going = runs(&h, hang).pop().unwrap();
+        assert_eq!(going.status, RunStatus::Failed);
+        assert_eq!(
+            going.reason.as_deref(),
+            Some("perch restarted during the run")
+        );
+        at(&mut h, T0 + 1800);
+        // 17 missed slots: one run, for the newest.
+        let r: Vec<RunMeta> = runs(&h, every5)
+            .into_iter()
+            .filter(|r| r.scheduled_ms > (T0 - 3600) * 1000)
+            .collect();
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert_eq!(r[0].scheduled_ms, (T0 + 1800) * 1000);
+        assert_eq!(r[0].status, RunStatus::Running);
+        let r = runs(&h, daily);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].scheduled_ms, T0 * 1000);
+        // 07:15 is 75 minutes ago, beyond the hour of grace.
+        let r = runs(&h, early);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].status, RunStatus::Skipped);
+        assert_eq!(
+            r[0].reason.as_deref(),
+            Some("missed while perch was not running")
+        );
+        let count = runs(&h, every5).len();
+        at(&mut h, T0 + 1801);
+        assert_eq!(runs(&h, every5).len(), count, "never a burst");
+    }
+
+    #[test]
+    fn schedules_and_runs_survive_a_restart() {
+        let mut h = harness("sched-persist", true);
+        let id = add(&mut h, "keep", "0 8 * * *", "persist");
+        at(&mut h, T0);
+        wait_status(&mut h, id, RunStatus::Done);
+        let before = h.server.schedule_metas();
+        let mut h = h.restart();
+        h.server.zone = cron::utc;
+        h.server.clock = Some((T0 + 60) * 1000);
+        let mut after = h.server.schedule_metas();
+        let mut before = before;
+        for m in before.iter_mut().chain(after.iter_mut()) {
+            for r in &mut m.runs {
+                r.pane = None;
+            }
+        }
+        assert_eq!(after, before);
+        h.server.schedule_delete(id).unwrap();
+        let h = h.restart();
+        assert!(h.server.schedule_metas().is_empty());
+    }
+
+    #[test]
+    fn schedules_follow_the_agent_rules() {
+        let mut h = harness("sched-rules", false);
+        let mut bad = spec(&h, "x", "0 8 * * *", "p");
+        bad.cwd = h.dir.join("missing");
+        assert!(
+            h.server
+                .schedule_save(bad.clone())
+                .unwrap_err()
+                .contains("not a folder")
+        );
+        bad.cwd = "relative".into();
+        assert!(
+            h.server
+                .schedule_save(bad)
+                .unwrap_err()
+                .contains("absolute")
+        );
+        let mut shell = spec(&h, "x", "0 8 * * *", "p");
+        shell.preset = "shell".into();
+        assert!(
+            h.server
+                .schedule_save(shell)
+                .unwrap_err()
+                .contains("not an agent preset")
+        );
+        let cron = spec(&h, "x", "61 8 * * *", "p");
+        assert!(h.server.schedule_save(cron).is_err());
+        let empty = spec(&h, "x", "0 8 * * *", " ");
+        assert!(h.server.schedule_save(empty).is_err());
+        // A folder removed after saving: the run fails, nothing falls back.
+        let gone = h.dir.join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        let mut s = spec(&h, "gone", "0 8 * * *", "p");
+        s.cwd = gone.clone();
+        let id = h.server.schedule_save(s).unwrap().spec.id.unwrap();
+        std::fs::remove_dir(&gone).unwrap();
+        let run = h.server.schedule_run_now(id).unwrap();
+        assert_eq!(run.status, RunStatus::Failed);
+        assert!(run.reason.unwrap().contains("not a folder"));
+        assert!(h.server.panes.is_empty());
+        // Changing schedules is refused inside panes; listing is read access.
+        let save = Request::ScheduleSave {
+            schedule: spec(&h, "x", "0 8 * * *", "p"),
+        };
+        assert!(save.refused_in_pane());
+        assert!(Request::ScheduleRun { id }.refused_in_pane());
+        assert!(Request::ScheduleDelete { id }.refused_in_pane());
+        assert!(!Request::ScheduleList.refused_in_pane());
+        assert_eq!(
+            super::super::remote::access(&ClientMsg::ScheduleSubscribe),
+            crate::auth::Access::Read
+        );
+    }
+
+    #[test]
+    fn purging_history_drops_run_summaries() {
+        let mut h = harness("sched-purge", true);
+        let id = add(&mut h, "p", "0 8 * * *", "secret");
+        at(&mut h, T0);
+        wait_status(&mut h, id, RunStatus::Done);
+        assert!(runs(&h, id)[0].summary.is_some());
+        h.server.agents_purge(None).unwrap();
+        assert!(runs(&h, id)[0].summary.is_none());
+        let h = h.restart();
+        assert!(h.server.schedules.runs[0].summary.is_none());
+    }
+
+    #[test]
+    fn a_run_at_a_usage_limit_is_parked_and_goes_on_after_the_reset() {
+        let mut h = harness("sched-limit", false);
+        let prompt = format!("limit {}", T0 + 600);
+        let id = add(&mut h, "limited", "0 8 * * *", &prompt);
+        at(&mut h, T0);
+        wait_status(&mut h, id, RunStatus::Limit);
+        at(&mut h, T0 + 660);
+        assert_eq!(runs(&h, id)[0].status, RunStatus::Running);
+        wait_status(&mut h, id, RunStatus::Done);
+        let run = runs(&h, id).pop().unwrap();
+        assert!(
+            run.summary
+                .unwrap()
+                .starts_with("echo: The usage limit has reset")
+        );
+    }
+}

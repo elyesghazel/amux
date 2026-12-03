@@ -249,6 +249,7 @@ impl Server {
                 eprintln!("perch: could not restore an agent pane: {error}");
             }
         }
+        self.load_schedules();
     }
 
     fn restore_agent(&mut self, stored: store::StoredAgent) -> Result<(), String> {
@@ -721,6 +722,7 @@ impl Server {
                 self.park(pane);
             }
         }
+        self.run_observe(pane, &events);
     }
 
     /// Map agent events onto the pane's state and rings, like hooks do for
@@ -839,6 +841,14 @@ impl Server {
                 }
                 None => deleted = store.purge(None)?,
             }
+        }
+        // Run summaries are agent output too (#26).
+        match pane {
+            Some(pane) => {
+                let id = self.panes[&pane].agent.as_ref().unwrap().id.clone();
+                self.runs_forget(Some(&[id]));
+            }
+            None => self.runs_forget(None),
         }
         for &pane in &panes {
             self.agent_mut(pane)?.forget();

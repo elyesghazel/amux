@@ -33,10 +33,31 @@ pub struct Config {
     pub rings: RingConfig,
     pub notify: NotifyConfig,
     pub agents: AgentsConfig,
+    pub schedules: ScheduleConfig,
     pub server: ServerConfig,
     pub theme: Theme,
     pub presets: Vec<Preset>,
     pub keys: Keys,
+}
+
+/// Scheduled agents (#26).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScheduleConfig {
+    /// Scheduled runs going at once; a run beyond it is skipped.
+    pub max_concurrent: usize,
+    /// A run missed while perch was down still starts (once) when perch
+    /// comes back within this many seconds of it (at most a day).
+    pub missed_grace_secs: u64,
+}
+
+impl Default for ScheduleConfig {
+    fn default() -> Self {
+        Self {
+            max_concurrent: 2,
+            missed_grace_secs: 3600,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -299,6 +320,7 @@ impl Default for Config {
             rings: RingConfig::default(),
             notify: NotifyConfig::default(),
             agents: AgentsConfig::default(),
+            schedules: ScheduleConfig::default(),
             server: ServerConfig::default(),
             theme: Theme::default(),
             presets: vec![

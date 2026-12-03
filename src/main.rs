@@ -106,6 +106,9 @@ agents:
   perch agents purge ID|--all
                              delete an agent pane's stored history (events
                              and screen), or every agent's; from outside perch
+  perch schedule ls|add|rm|run-now
+                             agents started on a cron schedule, with run
+                             history (perch schedule for the options)
   perch mcp                   MCP server with these as tools (Claude panes get
                              it automatically)
 
@@ -247,6 +250,10 @@ fn real_main() -> Result<()> {
         Some("agents") => {
             attach_only("agents")?;
             return cli::agents(&args[1..]);
+        }
+        Some("schedule") => {
+            attach_only("schedule")?;
+            return cli::schedule(&args[1..]);
         }
         Some(c @ ("spawn" | "ls" | "list" | "read" | "send" | "wait" | "close")) => {
             attach_only(c)?;

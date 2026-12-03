@@ -10,6 +10,7 @@ mod handoff;
 mod listen;
 mod remote;
 mod resume;
+mod schedules;
 mod session;
 mod state;
 mod store;
@@ -220,9 +221,7 @@ fn run(
                     );
                 }
                 ClientMsg::Request { id: request, req } => {
-                    let response = if matches!(req, Request::AgentsPurge { .. })
-                        && server.client_in_pane(id)
-                    {
+                    let response = if req.refused_in_pane() && server.client_in_pane(id) {
                         json!({"ok": false, "error": state::IN_PANE})
                     } else {
                         server.request(req)
@@ -238,6 +237,7 @@ fn run(
                 ClientMsg::ConfigSet { cfg } => server.config_set(id, *cfg),
                 ClientMsg::AgentSubscribe { panes } => server.agent_subscribe(id, panes),
                 ClientMsg::AgentUnsubscribe { panes } => server.agent_unsubscribe(id, panes),
+                ClientMsg::ScheduleSubscribe => server.schedule_subscribe(id),
                 ClientMsg::Hello { .. } => server.send_to(
                     id,
                     ServerMsg::Error {

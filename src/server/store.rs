@@ -56,6 +56,16 @@ CREATE TABLE IF NOT EXISTS pending (
     event INTEGER NOT NULL,
     PRIMARY KEY (agent, request_id)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS schedules (
+    id INTEGER PRIMARY KEY,
+    body TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY,
+    schedule INTEGER NOT NULL,
+    body TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS runs_by_schedule ON runs (schedule, id);
 PRAGMA user_version = 3;
 ";
 
@@ -444,6 +454,65 @@ impl Store {
             Ok(out)
         })();
         self.check("loading agents", result).unwrap_or_default()
+    }
+
+    /// Schedules (#26), as JSON bodies.
+    pub fn schedules(&mut self) -> Vec<String> {
+        let result = (|| {
+            let mut query = self.db.prepare("SELECT body FROM schedules ORDER BY id")?;
+            query
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()
+        })();
+        self.check("loading schedules", result).unwrap_or_default()
+    }
+
+    pub fn save_schedule(&mut self, id: u64, body: &str) {
+        let result = self.db.execute(
+            "INSERT OR REPLACE INTO schedules (id, body) VALUES (?1, ?2)",
+            params![id as i64, body],
+        );
+        self.check("saving a schedule", result);
+    }
+
+    /// Delete a schedule and its runs.
+    pub fn delete_schedule(&mut self, id: u64) {
+        let result = (|| {
+            let tx = self.db.transaction()?;
+            tx.execute("DELETE FROM schedules WHERE id = ?1", params![id as i64])?;
+            tx.execute("DELETE FROM runs WHERE schedule = ?1", params![id as i64])?;
+            tx.commit()
+        })();
+        self.check("deleting a schedule", result);
+    }
+
+    /// Runs of every schedule, oldest first, as JSON bodies.
+    pub fn runs(&mut self) -> Vec<String> {
+        let result = (|| {
+            let mut query = self.db.prepare("SELECT body FROM runs ORDER BY id")?;
+            query
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()
+        })();
+        self.check("loading runs", result).unwrap_or_default()
+    }
+
+    /// Save a run and keep the newest `keep` of its schedule.
+    pub fn save_run(&mut self, id: u64, schedule: u64, body: &str, keep: usize) {
+        let result = (|| {
+            let tx = self.db.transaction()?;
+            tx.execute(
+                "INSERT OR REPLACE INTO runs (id, schedule, body) VALUES (?1, ?2, ?3)",
+                params![id as i64, schedule as i64, body],
+            )?;
+            tx.execute(
+                "DELETE FROM runs WHERE schedule = ?1 AND id NOT IN
+                     (SELECT id FROM runs WHERE schedule = ?1 ORDER BY id DESC LIMIT ?2)",
+                params![schedule as i64, keep as i64],
+            )?;
+            tx.commit()
+        })();
+        self.check("saving a run", result);
     }
 
     #[cfg(test)]

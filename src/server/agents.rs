@@ -26,7 +26,11 @@ impl Server {
             | Request::Pair { .. }
             | Request::Devices
             | Request::Revoke { .. }
-            | Request::AgentsPurge { .. } => (None, None),
+            | Request::AgentsPurge { .. }
+            | Request::ScheduleList
+            | Request::ScheduleSave { .. }
+            | Request::ScheduleDelete { .. }
+            | Request::ScheduleRun { .. } => (None, None),
         };
         if let Err(e) = self.verify_caller(from, token) {
             return err(e);
@@ -48,6 +52,19 @@ impl Server {
                 self.notify(m);
                 json!({ "ok": true })
             }
+            Request::ScheduleList => json!({ "ok": true, "schedules": self.schedule_metas() }),
+            Request::ScheduleSave { schedule } => match self.schedule_save(schedule) {
+                Ok(schedule) => json!({ "ok": true, "schedule": schedule }),
+                Err(e) => err(e),
+            },
+            Request::ScheduleDelete { id } => match self.schedule_delete(id) {
+                Ok(()) => json!({ "ok": true }),
+                Err(e) => err(e),
+            },
+            Request::ScheduleRun { id } => match self.schedule_run_now(id) {
+                Ok(run) => json!({ "ok": true, "run": run }),
+                Err(e) => err(e),
+            },
             Request::AgentsPurge { pane, all } => match (pane, all) {
                 (Some(pane), false) => self.agents_purge(Some(pane)).unwrap_or_else(err),
                 (None, true) => self.agents_purge(None).unwrap_or_else(err),

@@ -271,3 +271,172 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
     }
     Ok(())
 }
+
+/// Unix ms as local `YYYY-MM-DD HH:MM`.
+fn local_time(ms: u64) -> String {
+    let t = (ms / 1000) as libc::time_t;
+    // SAFETY: localtime_r only writes the tm we pass.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&t, &mut tm) };
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min
+    )
+}
+
+/// `--daily HH:MM` / `--weekdays HH:MM` as a cron expression.
+fn at_time(spec: &str, days: &str) -> Result<String> {
+    let (h, m) = spec.split_once(':').context("expected HH:MM")?;
+    let (h, m): (u32, u32) = (h.parse()?, m.parse()?);
+    if h > 23 || m > 59 {
+        bail!("{spec} is not a time of day");
+    }
+    Ok(format!("{m} {h} * * {days}"))
+}
+
+const SCHEDULE_USAGE: &str = "usage: perch schedule ls [--json]
+       perch schedule add -n NAME (--cron 'M H D M W' | --daily HH:MM | --weekdays HH:MM | --hourly)
+                          -p PRESET --cwd DIR [--disabled] PROMPT...
+       perch schedule rm ID
+       perch schedule run-now ID";
+
+/// `perch schedule ls|add|rm|run-now` (#26).
+pub fn schedule(args: &[String]) -> Result<()> {
+    let Some(sub) = args.first() else {
+        bail!(SCHEDULE_USAGE);
+    };
+    let rest = &args[1..];
+    let id = |s: Option<&String>| -> Result<u64> {
+        s.context("missing schedule id")?
+            .parse()
+            .context("schedule id must be a number")
+    };
+    match sub.as_str() {
+        "ls" | "list" => {
+            let v = ipc::request(&Request::ScheduleList)?;
+            if rest.iter().any(|a| a == "--json") {
+                println!("{}", serde_json::to_string_pretty(&v["schedules"])?);
+                return Ok(());
+            }
+            let schedules = v["schedules"].as_array().cloned().unwrap_or_default();
+            if schedules.is_empty() {
+                println!("no schedules");
+            }
+            for s in schedules {
+                let next = s["next_run"]
+                    .as_u64()
+                    .map_or_else(|| "-".into(), local_time);
+                let last = s["runs"].get(0).map_or_else(
+                    || "never ran".to_string(),
+                    |r| {
+                        format!(
+                            "{} {}",
+                            r["status"].as_str().unwrap_or("?"),
+                            r["started_ms"]
+                                .as_u64()
+                                .map_or_else(String::new, local_time)
+                        )
+                    },
+                );
+                println!(
+                    "{:>3}  {:<20} {:<16} {:<8} next {}  last {}{}",
+                    s["id"],
+                    s["name"].as_str().unwrap_or(""),
+                    s["cron"].as_str().unwrap_or(""),
+                    s["preset"].as_str().unwrap_or(""),
+                    next,
+                    last,
+                    if s["enabled"] == false { "  (off)" } else { "" }
+                );
+            }
+        }
+        "add" => {
+            let (mut name, mut cron, mut preset, mut cwd) = (None, None, None, None);
+            let mut enabled = true;
+            let mut prompt = Vec::new();
+            let mut i = 0;
+            while i < rest.len() {
+                let value = || rest.get(i + 1).cloned().context(SCHEDULE_USAGE);
+                match rest[i].as_str() {
+                    "-n" | "--name" => name = Some(value()?),
+                    "--cron" => cron = Some(value()?),
+                    "--daily" => cron = Some(at_time(&value()?, "*")?),
+                    "--weekdays" => cron = Some(at_time(&value()?, "1-5")?),
+                    "--hourly" => {
+                        cron = Some("0 * * * *".into());
+                        i += 1;
+                        continue;
+                    }
+                    "-p" | "--preset" => preset = Some(value()?),
+                    "--cwd" => cwd = Some(value()?),
+                    "--disabled" => {
+                        enabled = false;
+                        i += 1;
+                        continue;
+                    }
+                    "--" => {
+                        prompt.extend(rest[i + 1..].iter().cloned());
+                        break;
+                    }
+                    _ => {
+                        prompt.push(rest[i].clone());
+                        i += 1;
+                        continue;
+                    }
+                }
+                i += 2;
+            }
+            // Relative folders mean the caller's; the daemon needs it absolute.
+            let cwd = std::path::absolute(cwd.context("--cwd DIR is required")?)?;
+            let schedule = crate::proto::ScheduleSpec {
+                id: None,
+                name: name.context("-n NAME is required")?,
+                cron: cron.context("--cron, --daily, --weekdays or --hourly is required")?,
+                preset: preset.context("-p PRESET (an agent preset) is required")?,
+                prompt: prompt.join(" "),
+                cwd,
+                enabled,
+            };
+            let v = ipc::request(&Request::ScheduleSave { schedule })?;
+            let s = &v["schedule"];
+            println!(
+                "schedule {} added, next run {}",
+                s["id"],
+                s["next_run"]
+                    .as_u64()
+                    .map_or_else(|| "-".into(), local_time)
+            );
+        }
+        "rm" | "remove" => {
+            ipc::request(&Request::ScheduleDelete {
+                id: id(rest.first())?,
+            })?;
+            println!("removed");
+        }
+        "run-now" => {
+            let v = ipc::request(&Request::ScheduleRun {
+                id: id(rest.first())?,
+            })?;
+            let run = &v["run"];
+            match run["reason"].as_str() {
+                Some(reason) => println!(
+                    "run {}: {} ({reason})",
+                    run["id"],
+                    run["status"].as_str().unwrap_or("?")
+                ),
+                None => println!(
+                    "run {}: {}, pane {}",
+                    run["id"],
+                    run["status"].as_str().unwrap_or("?"),
+                    run["pane"]
+                ),
+            }
+        }
+        _ => bail!(SCHEDULE_USAGE),
+    }
+    Ok(())
+}

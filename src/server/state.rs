@@ -82,6 +82,8 @@ pub(super) struct Server {
     pub(super) store: Option<super::store::Store>,
     /// Folders whose project settings agent panes load.
     pub(super) trust: super::trust::TrustedFolders,
+    /// Scheduled agents and their runs (#26).
+    pub(super) schedules: super::schedules::Schedules,
     /// A fixed wall clock in ms (tests); None reads the system clock.
     pub(super) clock: Option<u64>,
     /// Local time for schedules and reset times (tests use UTC).
@@ -123,6 +125,7 @@ impl Server {
             rev: 1,
             store: None,
             trust: Default::default(),
+            schedules: Default::default(),
             clock: None,
             zone: super::cron::local,
         }
@@ -593,6 +596,7 @@ impl Server {
 
     pub fn detach(&mut self, id: ClientId) {
         self.clients.remove(&id);
+        self.schedules.watchers.remove(&id);
         self.forget_client(id);
     }
 
@@ -633,7 +637,11 @@ impl Server {
     }
 
     pub fn should_exit(&self) -> bool {
-        self.cfg.server.exit_when_empty && self.next_pane > 1 && self.panes.is_empty()
+        // Enabled schedules keep the daemon up to start their runs.
+        self.cfg.server.exit_when_empty
+            && self.next_pane > 1
+            && self.panes.is_empty()
+            && !self.schedules.list.iter().any(|s| s.spec.enabled)
     }
 
     pub fn send_to(&mut self, id: ClientId, message: ServerMsg) {
@@ -695,6 +703,7 @@ impl Server {
 
     pub fn update_config(&mut self, cfg: Config) {
         self.cfg.agents = cfg.agents;
+        self.cfg.schedules = cfg.schedules;
         self.cfg.rings = cfg.rings;
         self.cfg.presets = cfg.presets;
         self.cfg.default_preset = cfg.default_preset;
@@ -1135,6 +1144,7 @@ impl Server {
     /// Refresh process info and detect agents that have gone idle.
     pub fn tick(&mut self) {
         self.resume_due();
+        self.schedules_due();
         let mut changed = false;
         if self.last_info.elapsed() >= Duration::from_secs(1) {
             self.last_info = Instant::now();

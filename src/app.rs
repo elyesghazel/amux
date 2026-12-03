@@ -723,7 +723,9 @@ impl App {
                     p.resize(epoch, rows, cols);
                 }
             }
-            ServerMsg::Welcome { .. } | ServerMsg::AgentEvents { .. } => {}
+            ServerMsg::Welcome { .. }
+            | ServerMsg::AgentEvents { .. }
+            | ServerMsg::Schedules { .. } => {}
             ServerMsg::Error { message } => self.flash(message, true),
             ServerMsg::Ring {
                 pane,

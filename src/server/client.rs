@@ -49,6 +49,8 @@ enum FrameKind {
     /// queued, and the next batch is read from the agent's log when it left.
     Agent(PaneId),
     State,
+    /// The schedule list (#26): a newer one replaces a queued one, like state.
+    Schedules,
     Notice,
     Required,
 }
@@ -256,15 +258,13 @@ impl Client {
     pub fn control(&mut self, message: &ServerMsg, frame: &Message) {
         let (kind, reply) = match message {
             ServerMsg::State { .. } => (FrameKind::State, None),
+            ServerMsg::Schedules { .. } => (FrameKind::Schedules, None),
             ServerMsg::Welcome { .. } => (FrameKind::Required, None),
             ServerMsg::Reply { id, .. } => (FrameKind::Required, Some(*id)),
             _ => (FrameKind::Notice, None),
         };
-        if kind == FrameKind::State
-            && let Some(previous) = self
-                .queue
-                .iter()
-                .find(|entry| entry.kind == FrameKind::State)
+        if matches!(kind, FrameKind::State | FrameKind::Schedules)
+            && let Some(previous) = self.queue.iter().find(|entry| entry.kind == kind)
         {
             // Periodic full states supersede each other. Keep the newest
             // state ahead of lifecycle events and output for announced panes.
@@ -274,7 +274,7 @@ impl Client {
             let previous = self
                 .queue
                 .iter_mut()
-                .find(|entry| entry.kind == FrameKind::State)
+                .find(|entry| entry.kind == kind)
                 .unwrap();
             self.queued_bytes = self.queued_bytes - previous_len + frame.len();
             previous.frame = frame.clone();
