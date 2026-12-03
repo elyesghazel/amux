@@ -3,6 +3,7 @@
 // Always allow; terminal panes get a reply box and Approve / Deny, which send
 // the keys a Claude Code prompt expects.
 
+import { Avatar } from "./sidebar";
 import { type FormEvent, useEffect, useState } from "react";
 import { type Answer, PermissionAnswer, PermissionCard, pendingEvent, visible } from "./agent";
 import { type InboxItem } from "./model";
@@ -69,7 +70,7 @@ function AgentAsk({ item, live, actions }: { item: InboxItem; live: boolean; act
   return (
     <li className="ask needs agent-ask" data-pane={pane.id}>
       <div className="ask-head">
-        <span className="dot" aria-hidden="true" />
+        <Avatar pane={pane} state="needs" />
         <span className="title">{pane.title}</span>
         <span className="where muted">{wsLabel}</span>
       </div>
@@ -151,7 +152,7 @@ function TerminalAsk({ item, live, actions }: { item: InboxItem; live: boolean; 
   return (
     <li className="ask needs" data-pane={pane.id}>
       <div className="ask-head">
-        <span className="dot" aria-hidden="true" />
+        <Avatar pane={pane} state="needs" />
         <span className="title">{pane.title}</span>
         <span className="where muted">{wsLabel}</span>
       </div>
@@ -182,7 +183,7 @@ function TerminalAsk({ item, live, actions }: { item: InboxItem; live: boolean; 
         </button>
         <button
           type="button"
-          className="button"
+          className="button deny"
           disabled={!live}
           title="Press Esc in the pane: declines and stops the agent"
           onClick={() => key("\x1b")}

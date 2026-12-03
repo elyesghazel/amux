@@ -23,25 +23,54 @@ export interface TermEvents {
 
 export type Renderer = "webgl" | "dom";
 
+// The app palette: inset surface, off-white text, amber cursor; ANSI colours
+// follow the state colours (green done, red error, amber needs you, blue working).
 const dark: ITheme = {
-  background: "#111112",
+  background: "#0b0b0c",
   foreground: "#ededed",
   cursor: "#e0b056",
-  cursorAccent: "#111112",
-  selectionBackground: "#e0b05655",
+  cursorAccent: "#0b0b0c",
+  selectionBackground: "#ffffff26",
+  black: "#232325",
+  red: "#ef6b63",
+  green: "#6fbf8e",
+  yellow: "#e0b056",
+  blue: "#7fa6e0",
+  magenta: "#c49be0",
+  cyan: "#6fc3c9",
+  white: "#a1a1a6",
+  brightBlack: "#7d7d84",
+  brightRed: "#f58b84",
+  brightGreen: "#8fd4a8",
+  brightYellow: "#ecc67e",
+  brightBlue: "#9dbcea",
+  brightMagenta: "#d4b4ea",
+  brightCyan: "#8fd6db",
+  brightWhite: "#ededed",
 };
 
 const light: ITheme = {
-  background: "#fbfbfa",
-  foreground: "#1d1d1f",
-  cursor: "#9a6a12",
-  cursorAccent: "#fbfbfa",
-  selectionBackground: "#9a6a1240",
-  black: "#1d1d1f",
-  white: "#8e8e93",
+  background: "#f7f7f8",
+  foreground: "#171717",
+  cursor: "#a46a00",
+  cursorAccent: "#f7f7f8",
+  selectionBackground: "#0000001f",
+  black: "#171717",
+  red: "#c4281f",
+  green: "#1e7a44",
+  yellow: "#a46a00",
+  blue: "#2f62b8",
+  magenta: "#8a3fb0",
+  cyan: "#0f7a80",
+  white: "#737373",
+  brightBlack: "#525252",
+  brightRed: "#a8221a",
+  brightGreen: "#18663a",
+  brightYellow: "#8a5900",
+  brightBlue: "#28539c",
+  brightMagenta: "#733494",
+  brightCyan: "#0c666b",
   brightWhite: "#3a3a3c",
-  yellow: "#8a6100",
-  brightYellow: "#9a6a12",
 };
 
 const lightQuery = window.matchMedia("(prefers-color-scheme: light)");
@@ -66,7 +95,7 @@ export class PaneTerminal {
     webgl = !window.matchMedia("(pointer: coarse)").matches,
   ) {
     this.term = new Terminal({
-      fontFamily: 'ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace',
+      fontFamily: '"JetBrains Mono", ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace',
       fontSize,
       scrollback: 5000,
       cursorBlink: true,

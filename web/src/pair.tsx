@@ -1,3 +1,4 @@
+import { Logo } from "./icons";
 import { type FormEvent, useState } from "react";
 
 /** The one-time code from a `perch pair` QR link (`/#pair=CODE`). It is taken
@@ -62,7 +63,10 @@ export function PairForm({ code, onPaired }: { code: string; onPaired(label: str
 
   return (
     <main className="card">
-      <h1>Pair this device</h1>
+      <h1>
+        <Logo />
+        Pair this device
+      </h1>
       <p className="muted">
         This browser gets its own device token, kept in a cookie scripts cannot read. Revoke it
         later with <code>perch devices revoke</code>.
@@ -88,7 +92,10 @@ export function PairForm({ code, onPaired }: { code: string; onPaired(label: str
 export function Unpaired({ reason, onRetry }: { reason: string; onRetry(): void }) {
   return (
     <main className="card">
-      <h1>perch</h1>
+      <h1>
+        <Logo />
+        perch
+      </h1>
       <p>{reason}</p>
       <p className="muted">
         To pair this device, run <code>perch pair</code> on the server and scan the QR code, or

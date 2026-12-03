@@ -1,35 +1,118 @@
-// Project > workspace > agent tree with one state per row.
+// Sidebar: search, views, what needs you, and the project > workspace > agent
+// tree with one state ring per agent.
 
 import { type ReactNode } from "react";
 import { visible } from "./agent";
-import { type ProjectView, activity, activityLabel } from "./model";
-import type { PaneId } from "./protocol";
+import { Icon } from "./icons";
+import { type Activity, type InboxItem, type ProjectView, activity, activityLabel } from "./model";
+import type { PaneId, PaneMeta } from "./protocol";
+
+/** The last two folders of a path: "~/src/perch" stays, "/a/b/c/d" is "…/c/d". */
+export function shortPath(path: string): string {
+  const parts = path.replace(/\/+$/, "").split("/");
+  return parts.length > 3 ? `…/${parts.slice(-2).join("/")}` : path;
+}
+
+export type DeskView = "panes" | "inbox" | "overview";
+
+/** A round avatar whose ring shows the state: amber needs you, a turning arc
+ * while working, green when done. A chat bubble for agent panes, a prompt for
+ * terminals. */
+export function Avatar({ pane, state }: { pane: PaneMeta; state?: Activity }) {
+  const s = state ?? activity(pane);
+  return (
+    <span className={`av ${s}`} aria-hidden="true">
+      <Icon name={pane.agent ? "chat" : "term"} />
+    </span>
+  );
+}
 
 interface SidebarProps {
-  env: string;
+  projects: ProjectView[];
+  items: InboxItem[];
+  view: DeskView;
+  selectedWs: number | null;
+  focused: PaneId | null;
+  onWorkspace(ws: number): void;
+  onPane(ws: number, pane: PaneId): void;
+  onView(view: DeskView): void;
+  onSearch(): void;
+  footer: ReactNode;
+}
+
+export function Sidebar(props: SidebarProps) {
+  const { items, view } = props;
+  const agents = props.projects.reduce(
+    (n, p) => n + p.workspaces.reduce((m, w) => m + w.agents.length, 0),
+    0,
+  );
+  return (
+    <aside className="sidebar">
+      <button type="button" className="search" onClick={props.onSearch}>
+        <Icon name="search" />
+        <span>Search</span>
+        <kbd>Ctrl K</kbd>
+      </button>
+      <nav className="nav" aria-label="Views">
+        <button
+          type="button"
+          className="nav-row"
+          data-view="overview"
+          aria-current={view === "overview" ? "page" : undefined}
+          onClick={() => props.onView(view === "overview" ? "panes" : "overview")}
+        >
+          <Icon name="grid" />
+          <span className="nav-name">Overview</span>
+          <span className="faint num">{agents}</span>
+        </button>
+        <button
+          type="button"
+          className="nav-row"
+          data-view="inbox"
+          aria-current={view === "inbox" ? "page" : undefined}
+          onClick={() => props.onView(view === "inbox" ? "panes" : "inbox")}
+        >
+          <Icon name="inbox" />
+          <span className="nav-name">Inbox</span>
+          {items.length > 0 ? <span className="count">{items.length}</span> : <span className="faint num">0</span>}
+        </button>
+      </nav>
+      {items.length > 0 && (
+        <section className="needs-list" aria-label="Needs you">
+          <h2 className="group-h">
+            Needs you<span className="count">{items.length}</span>
+          </h2>
+          {items.map(({ pane, ws }) => (
+            <button
+              key={pane.id}
+              type="button"
+              className="ag flat needs"
+              onClick={() => props.onPane(ws.id, pane.id)}
+              title={visible(pane.ring?.message || pane.last_message || pane.title)}
+            >
+              <Avatar pane={pane} state="needs" />
+              <span className="ag-name">{pane.title}</span>
+              <span className="ag-msg">{visible(pane.ring?.message || pane.last_message || "needs you")}</span>
+            </button>
+          ))}
+        </section>
+      )}
+      <h2 className="group-h">Workspaces</h2>
+      <AgentTree {...props} />
+      <footer className="side-foot">{props.footer}</footer>
+    </aside>
+  );
+}
+
+interface TreeProps {
   projects: ProjectView[];
   selectedWs: number | null;
   focused: PaneId | null;
   onWorkspace(ws: number): void;
   onPane(ws: number, pane: PaneId): void;
-  footer: ReactNode;
-  children?: ReactNode;
 }
 
-export function Sidebar(props: SidebarProps) {
-  return (
-    <aside className="sidebar">
-      <div className="brand">
-        perch<span className="env">{props.env}</span>
-      </div>
-      {props.children}
-      <AgentTree {...props} />
-      <footer>{props.footer}</footer>
-    </aside>
-  );
-}
-
-export function AgentTree({ projects, selectedWs, focused, onWorkspace, onPane }: SidebarProps) {
+export function AgentTree({ projects, selectedWs, focused, onWorkspace, onPane }: TreeProps) {
   if (projects.length === 0) {
     return (
       <nav className="tree">
@@ -40,51 +123,49 @@ export function AgentTree({ projects, selectedWs, focused, onWorkspace, onPane }
   return (
     <nav className="tree" aria-label="Workspaces">
       {projects.map((project) => (
-        <section key={project.key}>
-          <h2 title={project.title}>{project.label}</h2>
+        <section key={project.key} className="proj">
+          <h3 className="proj-h" title={project.title}>
+            <Icon name="folder" />
+            <span className="proj-name">{project.label}</span>
+            {/^[/~]/.test(project.title) && <span className="path">{shortPath(project.title)}</span>}
+          </h3>
           <ul>
             {project.workspaces.map((w) => {
               const selected = w.ws.id === selectedWs;
-              const single = w.agents.length === 1 ? w.agents[0].pane : null;
-              const lead =
-                w.agents.find((a) => activity(a.pane) === w.activity)?.pane ?? w.agents[0]?.pane;
-              const note = visible(lead?.ring?.message || lead?.last_message || "");
               return (
-                <li key={w.ws.id}>
+                <li key={w.ws.id} className={`wt${selected ? " active" : ""}`}>
                   <button
                     type="button"
-                    className={`row ws ${w.activity}${selected ? " selected" : ""}`}
+                    className={`wt-h ${w.activity}`}
                     aria-current={selected ? "true" : undefined}
                     onClick={() => onWorkspace(w.ws.id)}
-                    title={note || w.label}
+                    title={w.label}
                   >
-                    <span className="dot" aria-hidden="true" />
-                    <span className="title">{w.label}</span>
-                    <span className="state">
-                      {single ? activityLabel[w.activity] : `${w.agents.length} panes`}
+                    <span className="sd" aria-hidden="true" />
+                    <span className="wt-name">{w.label}</span>
+                    <span className="wt-meta">
+                      {w.agents.length === 1 ? activityLabel[w.activity] : `${w.agents.length} panes`}
                     </span>
-                    {note && <span className="message">{note}</span>}
                   </button>
-                  {!single && w.agents.length > 0 && (
+                  {w.agents.length > 0 && (
                     <ul className="agents">
                       {w.agents.map(({ pane, depth }) => {
                         const state = activity(pane);
                         const current = selected && pane.id === focused;
+                        const note = visible(pane.ring?.message || pane.last_message || "");
                         return (
                           <li key={pane.id}>
                             <button
                               type="button"
-                              className={`row agent ${state}${current ? " selected" : ""}`}
-                              style={{ paddingLeft: `${1.1 + depth * 0.9}rem` }}
+                              className={`ag ${state}${current ? " selected" : ""}${depth > 0 ? " sub" : ""}`}
+                              style={depth > 1 ? { paddingLeft: `${2.125 + depth * 1.125}rem` } : undefined}
                               onClick={() => onPane(w.ws.id, pane.id)}
-                              title={visible(pane.ring?.message || pane.last_message || pane.title)}
+                              title={note || pane.title}
                             >
-                              <span className="dot" aria-hidden="true" />
-                              <span className="title">
-                                {depth > 0 && <span className="child">sub </span>}
-                                {pane.title}
-                              </span>
-                              <span className="state">{activityLabel[state]}</span>
+                              <Avatar pane={pane} state={state} />
+                              <span className="ag-name">{pane.title}</span>
+                              <span className="ag-msg">{note || activityLabel[state]}</span>
+                              {note && <span className="sr">{activityLabel[state]}</span>}
                             </button>
                           </li>
                         );

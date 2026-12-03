@@ -3,6 +3,8 @@
 // the ring; plan progress and context use are not in its state yet, so they
 // are not shown.
 
+import { Icon } from "./icons";
+import { Avatar } from "./sidebar";
 import { inputSummary, quickAllow, visible } from "./agent";
 import { type InboxActions } from "./inbox";
 import {
@@ -59,22 +61,26 @@ export function Overview({ projects, live, actions }: OverviewProps) {
     .filter((g) => g.cards.length);
   return (
     <div className="overview">
-      {groups.map((group) => (
-        <section key={group.activity} className={`group ${group.activity}`}>
-          <h2>
-            {activityLabel[group.activity]}
-            <span className="muted"> {group.cards.length}</span>
-          </h2>
-          <ul>
-            {group.cards.map((card) => (
-              <AgentCard key={card.pane.id} card={card} live={live} actions={actions} />
-            ))}
-          </ul>
-        </section>
-      ))}
-      <p className="note muted">
-        Plan progress and context use are not reported by the daemon yet.
-      </p>
+      <div className="view-head">
+        <span className="view-title">All agents</span>
+        <span className="ov-counts">
+          {groups.map((group) => (
+            <span key={group.activity} className={`ov-count ${group.activity}`}>
+              <span className="sd" aria-hidden="true" />
+              {activityLabel[group.activity]}
+              <b>{group.cards.length}</b>
+            </span>
+          ))}
+        </span>
+        <span className="spacer" />
+        <span className="faint ov-order">Needs you first</span>
+      </div>
+      <ul className="ov-grid">
+        {groups.flatMap((group) =>
+          group.cards.map((card) => <AgentCard key={card.pane.id} card={card} live={live} actions={actions} />),
+        )}
+      </ul>
+      <p className="note muted">Plan progress and context use are not reported by the daemon yet.</p>
     </div>
   );
 }
@@ -98,11 +104,15 @@ function AgentCard({ card, live, actions }: { card: Card; live: boolean; actions
   return (
     <li className={`agent-card ${card.activity}`} data-pane={pane.id}>
       <button type="button" className="card-head" onClick={() => actions.open(pane.id)}>
-        <span className="dot" aria-hidden="true" />
+        <Avatar pane={pane} state={card.activity} />
         <span className="title">{pane.title}</span>
+        <span className="faint">{pane.agent ? "chat" : "terminal"}</span>
         <span className="state">{activityLabel[card.activity]}</span>
       </button>
-      <p className="where muted">{card.where}</p>
+      <p className="where muted">
+        <Icon name="branch" />
+        <span>{card.where}</span>
+      </p>
       {message ? <p className="message">{visible(message)}</p> : <p className="message muted">No message yet.</p>}
       {details.length > 0 && <p className="details muted">{details.join(" · ")}</p>}
       {card.activity === "needs" && pane.agent && (
@@ -121,7 +131,7 @@ function AgentCard({ card, live, actions }: { card: Card; live: boolean; actions
           </button>
           <button
             type="button"
-            className="button"
+            className="button deny"
             disabled={!live}
             title="Press Esc in the pane: declines and stops the agent"
             onClick={() => key("\x1b")}
@@ -163,7 +173,7 @@ function AgentActions({ pane, live, actions }: { pane: PaneMeta; live: boolean; 
           </button>
         )}
         {first && (
-          <button type="button" className="button" disabled={!live} onClick={() => void answer(first, "deny")}>
+          <button type="button" className="button deny" disabled={!live} onClick={() => void answer(first, "deny")}>
             Deny
           </button>
         )}

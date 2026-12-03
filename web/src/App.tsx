@@ -22,7 +22,8 @@ import {
   leaves,
 } from "./protocol";
 import { usePrefs } from "./prefs";
-import { Sidebar } from "./sidebar";
+import { Icon, Logo } from "./icons";
+import { type DeskView, Sidebar, shortPath } from "./sidebar";
 import { type TermEvents, Terminals } from "./terminal";
 
 export function App() {
@@ -90,7 +91,6 @@ function notificationPermission(): NotificationPermission | "unsupported" {
   return "Notification" in window ? Notification.permission : "unsupported";
 }
 
-type DeskView = "panes" | "inbox" | "overview";
 
 /** Ctrl+K and the zoom keys, ahead of xterm (capture phase) so a terminal
  * with focus doesn't get them; the browser's own zoom is not touched. */
@@ -649,14 +649,25 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       )}
     </>
   );
+  const notify = permission === "default" && (
+    <button type="button" className="link" onClick={enableNotifications}>
+      Enable notifications
+    </button>
+  );
   const footer = (
     <>
-      {permission === "default" && (
-        <button type="button" className="link" onClick={enableNotifications}>
-          Enable notifications
-        </button>
-      )}
+      {notify}
       <StatusLine status={status} />
+    </>
+  );
+  const deskFooter = (
+    <>
+      <button type="button" className="foot-btn" onClick={() => setDialog("settings")}>
+        <Icon name="sliders" />
+        Settings
+      </button>
+      <span className="spacer" />
+      {notify}
     </>
   );
 
@@ -671,6 +682,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
         wsId={wsId}
         focused={focused}
         current={current}
+        wsLabel={wsLabel}
         host={host}
         ctrl={ctrl}
         onCtrl={setCtrl}
@@ -687,83 +699,160 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     );
   }
 
+  const allPanes = projects.flatMap((p) => p.workspaces.flatMap((w) => w.agents.map((a) => activity(a.pane))));
+  const tally = (a: string) => allPanes.filter((x) => x === a).length;
+  const project = projects.find((p) => p.workspaces.some((w) => w.ws.id === wsId));
+  const crumb =
+    deskView === "inbox" ? "Inbox" : deskView === "overview" ? "All agents" : (wsLabel ?? "No workspace");
+
   return (
     <div className="app">
-      <Sidebar
-        env={env}
-        projects={projects}
-        selectedWs={wsId}
-        focused={focused}
-        onWorkspace={(id) => {
-          setWsId(id);
-          setDeskView("panes");
-        }}
-        onPane={(_, pane) => openPane(pane)}
-        footer={footer}
-      >
-        <div className="views">
+      <header className="topbar">
+        <div className="top-left">
+          <span className="mark">
+            <Logo />
+            perch
+          </span>
+          <nav className="crumbs" aria-label="Location">
+            <span className="crumb-ws">{deskView === "panes" && project ? project.label : env}</span>
+            <span className="sep">/</span>
+            <span className="crumb-cur">{crumb}</span>
+          </nav>
+        </div>
+        <div className="seg" role="group" aria-label="View">
           <button
             type="button"
-            className={`view-link${deskView === "inbox" ? " active" : ""}`}
-            aria-current={deskView === "inbox" ? "page" : undefined}
+            aria-pressed={deskView === "panes"}
+            onClick={() => setDeskView("panes")}
+          >
+            <Icon name="split" />
+            Split
+          </button>
+          <button
+            type="button"
+            data-view="overview"
+            aria-pressed={deskView === "overview"}
+            onClick={() => setDeskView("overview")}
+          >
+            <Icon name="grid" />
+            Overview
+            {items.length > 0 && <span className="count">{items.length}</span>}
+          </button>
+        </div>
+        <div className="top-right">
+          <div className="zoom" role="group" aria-label="Zoom">
+            <button type="button" className="icon-btn" aria-label="Zoom out" onClick={() => prefs.zoomBy(-1)}>
+              <Icon name="minus" />
+            </button>
+            <button type="button" className="zoom-label" title="Reset zoom" onClick={prefs.zoomReset}>
+              {Math.round(prefs.zoom * 100)}%
+            </button>
+            <button type="button" className="icon-btn" aria-label="Zoom in" onClick={() => prefs.zoomBy(1)}>
+              <Icon name="plus" />
+            </button>
+          </div>
+          <button
+            type="button"
+            className="tbtn"
+            data-view="inbox"
+            aria-pressed={deskView === "inbox"}
             onClick={() => setDeskView(deskView === "inbox" ? "panes" : "inbox")}
           >
+            <Icon name="inbox" />
             Inbox
             {items.length > 0 && <span className="count">{items.length}</span>}
           </button>
-          <button
-            type="button"
-            className={`view-link${deskView === "overview" ? " active" : ""}`}
-            aria-current={deskView === "overview" ? "page" : undefined}
-            onClick={() => setDeskView(deskView === "overview" ? "panes" : "overview")}
-          >
-            Overview
-          </button>
-          <button type="button" className="view-link" onClick={() => setDialog("palette")}>
-            Commands
-            <kbd>Ctrl K</kbd>
-          </button>
         </div>
-      </Sidebar>
+      </header>
+      <div className="body">
+        <Sidebar
+          projects={projects}
+          items={items}
+          view={deskView}
+          selectedWs={wsId}
+          focused={focused}
+          onWorkspace={(id) => {
+            setWsId(id);
+            setDeskView("panes");
+          }}
+          onPane={(_, pane) => openPane(pane)}
+          onView={setDeskView}
+          onSearch={() => setDialog("palette")}
+          footer={deskFooter}
+        />
 
-      <section className="main">
-        <div className="main-head">
-          <span className="ws-name">
-            {deskView === "inbox" ? "Inbox" : deskView === "overview" ? "Overview" : (wsLabel ?? "perch")}
-          </span>
+        <section className="main">
           {deskView === "panes" && current && (
-            <span className="muted">
-              {current.title}
-              {current.branch ? ` on ${current.branch}` : ""}
-            </span>
+            <div className="wsbar">
+              <span className="wsbar-i">
+                <Icon name={current.agent ? "chat" : "term"} />
+                <span className="strong">{current.title}</span>
+              </span>
+              {current.branch && (
+                <span className="wsbar-i">
+                  <Icon name="branch" />
+                  <span className="mono">{current.branch}</span>
+                </span>
+              )}
+              {current.cwd && (
+                <span className="wsbar-i mono faint path" title={current.cwd}>
+                  {shortPath(current.cwd)}
+                </span>
+              )}
+            </div>
           )}
-        </div>
-        {banners}
-        {deskView === "panes" && current?.ring && (
-          <div className={`banner ring ${current.ring.kind}`}>
-            {current.ring.kind === "attention" ? "Needs you" : "Done"}
-            {current.ring.message ? `: ${current.ring.message}` : ""}
+          {banners}
+          {deskView === "panes" && current?.ring && (
+            <div className={`banner ring ${current.ring.kind}`}>
+              {current.ring.kind === "attention" ? "Needs you" : "Done"}
+              {current.ring.message ? `: ${current.ring.message}` : ""}
+            </div>
+          )}
+          {deskView === "inbox" && (
+            <div className="view-head">
+              <span className="view-title">Inbox</span>
+              <span className="faint">Agents waiting on you, newest first</span>
+            </div>
+          )}
+          {deskView === "inbox" && inbox}
+          {deskView === "overview" && overview}
+          <div className="layout" ref={layoutBox} hidden={deskView !== "panes"}>
+            {workspace && (
+              <Layout
+                node={workspace.root}
+                path=""
+                panes={panes}
+                focused={focused}
+                host={host}
+                onFocus={focusPane}
+                onRatio={setRatio}
+              />
+            )}
+            {!workspace && live && (
+              <p className="empty muted">No workspaces. Press Ctrl+K to start one.</p>
+            )}
           </div>
-        )}
-        {deskView === "inbox" && inbox}
-        {deskView === "overview" && overview}
-        <div className="layout" ref={layoutBox} hidden={deskView !== "panes"}>
-          {workspace && (
-            <Layout
-              node={workspace.root}
-              path=""
-              panes={panes}
-              focused={focused}
-              host={host}
-              onFocus={focusPane}
-              onRatio={setRatio}
-            />
-          )}
-          {!workspace && live && (
-            <p className="empty muted">No workspaces. Press Ctrl+K to start one.</p>
-          )}
-        </div>
-      </section>
+        </section>
+      </div>
+      <footer className="statusbar">
+        <span className="st-env">
+          <span className={`sd ${status.kind === "live" ? "done" : status.kind === "connecting" ? "working" : "needs"}`} />
+          {env}
+        </span>
+        <StatusLine status={status} />
+        <span>
+          <span className="sd working" />
+          {tally("working")} working
+        </span>
+        <span>
+          <span className="sd needs" />
+          {tally("needs")} need you
+        </span>
+        <span>
+          <span className="sd done" />
+          {tally("done")} done
+        </span>
+      </footer>
       {dialogs}
     </div>
   );

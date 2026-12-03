@@ -2,6 +2,7 @@
 // terminal at a time with a key bar for the keys a phone keyboard lacks.
 
 import { type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
+import { Icon, type IconName, Logo } from "./icons";
 import { type InboxItem, type ProjectView, activity, activityLabel } from "./model";
 import { PaneBox, type PaneHost } from "./panes";
 import type { PaneId, PaneMeta } from "./protocol";
@@ -18,6 +19,8 @@ interface PhoneProps {
   wsId: number | null;
   focused: PaneId | null;
   current: PaneMeta | undefined;
+  /** The current workspace's name, for the terminal header. */
+  wsLabel?: string;
   host: PaneHost;
   ctrl: boolean;
   onCtrl(armed: boolean): void;
@@ -49,35 +52,45 @@ const keepFocus = (event: ReactPointerEvent) => event.preventDefault();
 
 export function Phone(props: PhoneProps) {
   const { view, current } = props;
-  const tabs: { id: PhoneView; label: string; count?: number }[] = [
-    { id: "inbox", label: "Inbox", count: props.items.length },
-    { id: "overview", label: "Overview" },
-    { id: "agents", label: "Agents" },
-    { id: "term", label: "Terminal" },
+  const tabs: { id: PhoneView; label: string; icon: IconName; count?: number }[] = [
+    { id: "inbox", label: "Inbox", icon: "inbox", count: props.items.length },
+    { id: "overview", label: "Overview", icon: "grid" },
+    { id: "agents", label: "Agents", icon: "users" },
+    { id: "term", label: "Terminal", icon: "term" },
   ];
   const state = current ? activity(current) : "idle";
+  const titles: Record<PhoneView, string> = { inbox: "Inbox", overview: "Overview", agents: "Agents", term: "Terminal" };
+  const menu = (
+    <button type="button" className="icon-btn menu" aria-label="Commands" onClick={props.onPalette}>
+      <Icon name="search" />
+    </button>
+  );
   return (
-    <div className="phone">
-      <header className="phone-bar">
-        <span className="brand">perch</span>
-        <nav className="tabs" aria-label="Views">
-          {tabs.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              className={`tab${view === tab.id ? " active" : ""}`}
-              aria-current={view === tab.id ? "page" : undefined}
-              onClick={() => props.onView(tab.id)}
-            >
-              {tab.label}
-              {tab.count ? <span className="count">{tab.count}</span> : null}
-            </button>
-          ))}
-        </nav>
-        <button type="button" className="menu" aria-label="Commands" onClick={props.onPalette}>
-          Menu
-        </button>
-      </header>
+    <div className={`phone view-${view}`}>
+      {view === "term" && current ? (
+        <header className="ph-head ph-head-term">
+          <button type="button" className="icon-btn" aria-label="Back to agents" onClick={() => props.onView("agents")}>
+            <Icon name="back" />
+          </button>
+          <div className="ph-title-s">
+            <b>{current.title}</b>
+            <span>{[props.wsLabel, current.branch].filter(Boolean).join(" / ") || current.cwd || ""}</span>
+          </div>
+          <span className={`pill ${state}`}>{activityLabel[state]}</span>
+          {menu}
+        </header>
+      ) : (
+        <header className="ph-head">
+          <span className="ph-title">{titles[view]}</span>
+          {view === "inbox" && props.items.length > 0 && <span className="count">{props.items.length}</span>}
+          <span className="spacer" />
+          <span className="ph-env">
+            <Logo />
+            {props.env}
+          </span>
+          {menu}
+        </header>
+      )}
       {props.banners}
 
       {view === "inbox" && props.inbox}
@@ -86,7 +99,6 @@ export function Phone(props: PhoneProps) {
       {view === "agents" && (
         <div className="phone-agents">
           <AgentTree
-            env={props.env}
             projects={props.projects}
             selectedWs={props.wsId}
             focused={props.focused}
@@ -95,7 +107,6 @@ export function Phone(props: PhoneProps) {
               props.onView("term");
             }}
             onPane={(_, pane) => props.onOpen(pane)}
-            footer={null}
           />
           <footer className="phone-footer">{props.footer}</footer>
         </div>
@@ -105,11 +116,6 @@ export function Phone(props: PhoneProps) {
         <div className="phone-term">
           {current ? (
             <>
-              <div className={`pane-head ${state}`}>
-                <span className="dot" aria-hidden="true" />
-                <span className="title">{current.title}</span>
-                <span className="state">{activityLabel[state]}</span>
-              </div>
               <PaneBox
                 key={current.id}
                 pane={current.id}
@@ -149,6 +155,26 @@ export function Phone(props: PhoneProps) {
             <p className="empty muted">Pick an agent first.</p>
           )}
         </div>
+      )}
+      {view !== "term" && (
+        <nav className="ph-tabs" aria-label="Views">
+          {tabs.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              data-view={tab.id}
+              className={view === tab.id ? "active" : undefined}
+              aria-current={view === tab.id ? "page" : undefined}
+              onClick={() => props.onView(tab.id)}
+            >
+              <span className="ph-tab-ic">
+                <Icon name={tab.icon} />
+                {tab.count ? <span className="count">{tab.count}</span> : null}
+              </span>
+              {tab.label}
+            </button>
+          ))}
+        </nav>
       )}
       {props.dialogs}
     </div>

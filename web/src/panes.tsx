@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { type AgentHost, ChatView, type PermissionActions } from "./agent";
+import { Icon } from "./icons";
 import { type Activity, activity, activityLabel } from "./model";
 import type { Node, PaneId, PaneMeta } from "./protocol";
 import { PaneTerminal, type TermEvents, type Terminals } from "./terminal";
@@ -142,9 +143,19 @@ export function PaneBox({ pane, meta, focused, host, onFocus, bare }: PaneBoxPro
     <div className={`pane-box${focused ? " focused" : ""}`} data-pane={pane}>
       {!bare && (
         <div className={`pane-head ${state}`} onMouseDown={() => onFocus(pane)}>
-          <span className="dot" aria-hidden="true" />
-          <span className="title">{meta?.title ?? `pane ${pane}`}</span>
-          <span className="state">{activityLabel[state]}</span>
+          <span className="pane-tab">
+            <Icon name={meta?.agent ? "chat" : "term"} />
+            <span className="title">{meta?.title ?? `pane ${pane}`}</span>
+            {meta?.agent ? (
+              <span className="faint">{meta.agent.provider}</span>
+            ) : (
+              meta?.fg && meta.fg !== meta.title && <span className="faint mono">{meta.fg}</span>
+            )}
+          </span>
+          <span className="state">
+            <span className="sd" aria-hidden="true" />
+            {activityLabel[state]}
+          </span>
         </div>
       )}
       {meta?.agent ? (

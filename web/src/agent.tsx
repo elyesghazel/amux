@@ -449,7 +449,7 @@ export function PermissionAnswer({
         )}
         <button
           type="button"
-          className="button"
+          className="button deny"
           disabled={off}
           onClick={() => (denying ? void send("deny", undefined, reason.trim() || undefined) : setDenying(true))}
         >
