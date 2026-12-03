@@ -482,6 +482,78 @@ only that agent.
     `perch schedule run-now ID`.
   - A daemon with an enabled schedule does not exit when its last pane closes.
 
+### Files in and out (#28)
+
+A client moves files into and out of the folder an agent pane runs in. This is plain HTTP on the two
+listeners the daemon already has, not WebSocket frames: a body is streamed to or from disk 64 KiB at a
+time, a download is an ordinary browser download, and the frame limits of the protocol stay as they are.
+
+| Request | Does |
+|---|---|
+| `PUT /files/<pane>?name=<name>[&dest=uploads\|folder][&exists=fail\|rename\|replace]` | Upload the body (needs `Content-Length`; chunked is refused). Default `dest=uploads`, `exists=fail`. Answers `{"ok":true,"path":<absolute path>,"name":..,"bytes":n}` |
+| `GET` / `HEAD /files/<pane>?path=<relative path>` | Download a plain file |
+
+Errors are `{"ok":false,"error":..}` with 400, 401, 403, 404, 405, 409 (adds `"exists":true`), 411,
+413 or 503. A `welcome` lists `"files"` in `features` when the daemon has these requests.
+
+**Who may transfer.** Only full-scope devices and the local user. A view device may neither upload nor
+download: a download hands out file contents the view scope was never meant to include, and there is no
+setting to loosen this.
+
+- TCP: the same `Host` and `Origin` checks as an upgrade, and the token from `Authorization` or the
+  pairing cookie, never from the query. A request that relies on the cookie must be same-origin
+  (`Sec-Fetch-Site`, when sent, `same-origin` or `none`), and an upload by cookie must carry one of the
+  daemon's own origins. Revoking the device stops a running transfer before its file is named.
+- Unix socket (the local CLI): uid check as always, and refused for a process a pane started, by the same
+  descendant check as `perch pair`, for uploads and downloads. A TCP peer can't be traced to a process;
+  there the token is the whole check.
+
+**Where.** Only agent panes: their folder is fixed when the agent is created, while a terminal pane's
+working folder can be set by anything that prints an escape sequence. An agent in `/`, in the home folder
+or above it gets no transfers.
+
+- Uploads go to `<folder>/.perch-uploads/<agent id>/` (created 0700, with a `.gitignore` of `*`), so the
+  agent can read them without leaving its folder; `dest=folder` puts the file in the folder itself.
+- The name is reduced to one safe component: no separators, controls, invisible or bidi characters,
+  leading dot or dash; other punctuation becomes `_`; at most 120 bytes.
+- Nothing is overwritten unless the request says `exists=replace`, and then only a plain file. `rename`
+  keeps both (`name-2.ext`). The body goes to a `.perch-part-*` file (0600), which is linked to its name
+  only when complete and removed on any failure. An upload is only ever stored: never executed, and never
+  marked executable.
+- Download paths are relative, without `..`, `.` or empty parts. Symlinks may point around inside the
+  folder, never out of it; the resolved path is opened one component at a time with `openat` and
+  `O_NOFOLLOW`, and what was opened is checked. Only plain files with a single hard link.
+- Never, through any pane: perch's config, state and runtime folders, `~/.ssh`, `~/.claude`,
+  `~/.claude.json`, `~/.codex`, `$CLAUDE_CONFIG_DIR`, `$CODEX_HOME`, `~/.gnupg`, `~/.aws`, `~/.kube`,
+  `~/.netrc`, `~/.git-credentials`, `~/.config/gh`, `~/.config/gcloud`, `~/.docker/config.json`. They
+  are matched by canonical path and by device and inode. This list is a backstop: the boundary is the
+  agent's folder.
+
+**Downloads are never rendered:** `Content-Type: application/octet-stream`,
+`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`,
+`Content-Security-Policy: default-src 'none'; sandbox; frame-ancestors 'none'`,
+`Cross-Origin-Resource-Policy: same-origin`, `X-Frame-Options: DENY`, `Cache-Control: no-store`. The
+app's own CSP is unchanged.
+
+**Limits.** `[server] max_upload_mb = 25` and `max_download_mb = 100` (MiB). At most 4 transfers at once,
+2 per device (the local user counts as one device); more get 503. A transfer is dropped after 20 s
+without a byte or after 10 minutes. A file request stays inside the pre-auth connection budget and head
+deadlines until it is authenticated and has a transfer slot. Of a refused body at most 64 KiB is read for
+an unauthenticated sender; for an authenticated one at most four times the upload limit, so that it sees
+the answer. Each stored upload is logged with the device and the path.
+
+**Clients.** The web composer attaches files by button (on a phone: photo library, camera or files), drag
+and drop, or paste, stores them with `exists=rename`, and appends their paths to the prompt under
+`Attached files:`. Tool cards that name a file inside the agent's folder (`file_path`, `notebook_path`,
+a Codex file change) get a download link; names and paths are shown with the usual invisible-character
+marking. CLI: `perch upload ID FILE [--name NAME] [--into-folder] [--rename | --replace]` and
+`perch download ID PATH [-o DEST] [--force]`, on the local socket, or as a paired device with
+`perch -e ENV ...` / `perch --url URL ...`.
+
+**Not covered:** terminal panes; links for files an agent produced only through a shell command (use
+`perch download`); cross-origin app clients (no CORS headers); a `.perch-part-*` file can stay behind if
+the daemon itself dies mid-upload; uploads are not deleted when the agent is closed.
+
 ## 4. CLI, hooks, MCP
 
 - `cli.rs` and `mcp.rs` only call `ipc::request`, so they stay unchanged: `PERCH_SOCKET` now points at the daemon.
