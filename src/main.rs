@@ -1,6 +1,8 @@
 #[cfg(unix)]
 mod app;
 #[cfg(unix)]
+mod auth;
+#[cfg(unix)]
 mod cli;
 #[cfg(unix)]
 mod config;
