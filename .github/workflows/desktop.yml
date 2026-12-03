@@ -1,0 +1,26 @@
+# The Tauri desktop shell (desktop/) is its own Cargo workspace; this job only
+# runs when it changes, so the main CI stays fast.
+name: desktop
+on:
+  push:
+    branches: [main]
+    paths: ["desktop/**", "assets/icon-*.png", ".github/workflows/desktop.yml"]
+  pull_request:
+    paths: ["desktop/**", "assets/icon-*.png", ".github/workflows/desktop.yml"]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked --release
