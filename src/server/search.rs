@@ -1268,6 +1268,69 @@ mod tests {
     }
 
     #[test]
+    fn purging_one_agent_scrubs_a_large_merged_index() {
+        let dir = super::super::agent_panes::tests::scratch("search-scrub");
+        let path = Store::path(&dir, "test");
+        let mut store = Store::open(&path).unwrap();
+        store.add_agent("a1", "x", &spec("claude"), 1);
+        store.add_agent("a2", "x", &spec("claude"), 1);
+        // Enough text that the index spans many leaf pages and segments: a
+        // term in every a1 document (a doclist over many pages), a term of
+        // its own per a1 document, and a2's documents around them.
+        for batch in 0..12u64 {
+            let events = |agent: &str| -> Vec<(u64, u64, Value)> {
+                (1..=400u64)
+                    .map(|i| {
+                        let n = batch * 400 + i;
+                        let text = if agent == "a1" {
+                            format!("qqsharedsecretq qqown{n:05}keyq filler words {n}")
+                        } else {
+                            format!("plain kept{n:05}text other filler {n}")
+                        };
+                        (n, n, json!({"kind": "text", "text": text}))
+                    })
+                    .collect()
+            };
+            add(&mut store, "a1", &events("a1"));
+            add(&mut store, "a2", &events("a2"));
+        }
+        let leaves: i64 = store
+            .db
+            .query_row("SELECT COUNT(*) FROM search_data", [], |r| r.get(0))
+            .unwrap();
+        assert!(leaves > 40, "a multi-page index: {leaves} pages");
+        // Merge the segments into one, as FTS5 does over time.
+        store
+            .db
+            .execute("INSERT INTO search(search) VALUES ('optimize')", [])
+            .unwrap();
+        assert_eq!(find(&mut store, "qqsharedsecretq").len(), MAX_LIMIT);
+        integrity(&store);
+        let on_disk = |needle: &str| {
+            ["sqlite", "sqlite-wal"].iter().any(|ext| {
+                std::fs::read(path.with_extension(ext))
+                    .is_ok_and(|bytes| bytes.windows(needle.len()).any(|w| w == needle.as_bytes()))
+            })
+        };
+        assert!(
+            on_disk("sharedsecret") && on_disk("keyq"),
+            "the check sees them"
+        );
+
+        store.purge(Some("a1")).unwrap();
+        assert!(find(&mut store, "qqsharedsecretq").is_empty());
+        assert!(!indexed(&store, "qqsharedsecretq"));
+        assert!(!indexed(&store, "qqown01234keyq"));
+        integrity(&store);
+        assert!(
+            !on_disk("sharedsecret") && !on_disk("keyq"),
+            "no copy in the file or its log"
+        );
+        assert_eq!(find(&mut store, "kept01234text").len(), 1, "a2 is kept");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn pruning_and_closed_agents_keep_the_index_in_step() {
         let dir = super::super::agent_panes::tests::scratch("search-prune");
         let path = Store::path(&dir, "test");
