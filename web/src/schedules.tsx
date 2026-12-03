@@ -25,6 +25,8 @@ interface Props {
   schedules: ScheduleMeta[] | null;
   /** Agent presets a schedule can start. */
   presets: string[];
+  /** Each preset's permission mode (null: the default). */
+  modes: Record<string, string | null>;
   live: boolean;
   actions: ScheduleActions;
   /** Bumped to open an empty form (palette "New schedule"). */
@@ -90,7 +92,7 @@ function dateTime(ms: number): string {
   return new Date(ms).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
-export function Schedules({ schedules, presets, live, actions, create }: Props) {
+export function Schedules({ schedules, presets, modes, live, actions, create }: Props) {
   const [editing, setEditing] = useState<ScheduleSpec | null>(null);
   const blank = (): ScheduleSpec => ({
     name: "",
@@ -129,6 +131,7 @@ export function Schedules({ schedules, presets, live, actions, create }: Props) 
         <ScheduleForm
           initial={editing}
           presets={presets}
+          modes={modes}
           live={live}
           onSave={async (spec) => {
             const error = await actions.save(spec);
@@ -265,15 +268,27 @@ function RunRow({ run, open }: { run: RunMeta; open(pane: PaneId): void }) {
   );
 }
 
+/** A warning for a preset whose permission mode isn't the default: the run
+ * is unattended, so nobody watches what that mode lets through. */
+function modeWarning(mode: string | null | undefined): string | null {
+  if (!mode || mode === "default") return null;
+  if (mode === "acceptEdits") {
+    return "This preset uses acceptEdits: the scheduled agent edits files without asking, and nobody is watching.";
+  }
+  return `This preset runs in ${mode} mode, unattended. Check that this is what a scheduled run should do.`;
+}
+
 function ScheduleForm({
   initial,
   presets,
+  modes,
   live,
   onSave,
   onCancel,
 }: {
   initial: ScheduleSpec;
   presets: string[];
+  modes: Record<string, string | null>;
   live: boolean;
   onSave(spec: ScheduleSpec): Promise<string | null>;
   onCancel(): void;
@@ -359,6 +374,7 @@ function ScheduleForm({
           />
         </label>
       </div>
+      {modeWarning(modes[preset]) && <p className="warning">{modeWarning(modes[preset])}</p>}
       <label>
         <span>Prompt</span>
         <textarea value={prompt} rows={4} onChange={(e) => setPrompt(e.target.value)} required />

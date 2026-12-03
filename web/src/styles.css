@@ -217,6 +217,13 @@ kbd {
 .error {
   color: var(--bad);
 }
+.warning {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--r-sm);
+  background: var(--need-soft);
+  color: var(--need);
+}
 .empty {
   padding: 1rem;
   margin: 0;

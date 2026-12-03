@@ -721,6 +721,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     <Schedules
       schedules={schedules}
       presets={(presets?.presets ?? []).filter((p) => p.agent).map((p) => p.name)}
+      modes={Object.fromEntries((presets?.presets ?? []).map((p) => [p.name, p.permission_mode ?? null]))}
       live={live}
       actions={scheduleActions}
       create={newSchedule}

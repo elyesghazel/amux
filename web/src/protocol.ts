@@ -216,7 +216,7 @@ export interface ScheduleMeta extends ScheduleSpec {
 
 /** The `presets` reply. */
 export interface Presets {
-  presets: { name: string; command: string[]; agent?: string | null }[];
+  presets: { name: string; command: string[]; agent?: string | null; permission_mode?: string | null }[];
   default: string;
 }
 

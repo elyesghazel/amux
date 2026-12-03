@@ -101,7 +101,14 @@ impl Server {
                     .cfg
                     .presets
                     .iter()
-                    .map(|p| json!({ "name": p.name, "command": p.command, "agent": p.agent }))
+                    .map(|p| {
+                        json!({
+                            "name": p.name,
+                            "command": p.command,
+                            "agent": p.agent,
+                            "permission_mode": p.permission_mode,
+                        })
+                    })
                     .collect();
                 json!({ "ok": true, "presets": presets, "default": self.cfg.default_preset })
             }

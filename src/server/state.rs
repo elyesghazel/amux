@@ -1404,7 +1404,12 @@ mod tests {
             reply,
             serde_json::json!({
                 "ok": true,
-                "presets": [{ "name": "claude", "command": ["claude"], "agent": null }],
+                "presets": [{
+                    "name": "claude",
+                    "command": ["claude"],
+                    "agent": null,
+                    "permission_mode": null,
+                }],
                 "default": "claude",
             })
         );
