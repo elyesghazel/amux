@@ -9,6 +9,8 @@ mod compat;
 #[cfg(unix)]
 mod config;
 #[cfg(unix)]
+mod environments;
+#[cfg(unix)]
 mod event;
 #[cfg(unix)]
 mod ipc;
@@ -41,7 +43,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
-use anyhow::Result;
+use anyhow::{Context, Result};
 #[cfg(unix)]
 use crossterm::event::{
     DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
@@ -81,6 +83,10 @@ usage:
   perch -- CMD [ARGS...]      attach, running CMD if the server is empty
   perch serve [--env ENV]     run the daemon in the foreground (opens
                              [server] listen for paired devices if set)
+  perch -e ENV [PRESET]       attach to a named environment from
+  perch connect ENV [PRESET]  ~/.config/perch/environments.toml (default =
+                             \"ENV\" there picks one for plain perch)
+  perch envs                  list environments ('local' is the socket)
   perch --url ws://HOST:PORT [PRESET]
                              attach to a paired daemon over loopback TCP
   perch kill-server [-L ENV]  stop the daemon and close its panes
@@ -110,8 +116,9 @@ agents:
 devices (needs [server] listen = \"127.0.0.1:7878\" and perch serve):
   perch pair --label NAME [--scope full|view]
                              print a single-use pairing code and QR (5 min)
-  perch pair --redeem CODE --url http://127.0.0.1:PORT [--label NAME]
-                             exchange a code for a device token
+  perch pair --redeem CODE (-e ENV | --url http://127.0.0.1:PORT) [--label NAME]
+                             exchange a code for a device token; with -e
+                             the url is read from (or added to) that env
   perch devices ls            paired devices
   perch devices revoke ID|LABEL
                              revoke a device and drop its connections
@@ -137,17 +144,46 @@ fn main() {
 #[cfg(unix)]
 fn real_main() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|arg| arg == "-L") {
-        anyhow::ensure!(args.len() >= 2, "-L needs an environment");
-        ipc::select_env(args.remove(1))?;
-        args.remove(0);
-    }
     let mut url = None;
-    if args.first().is_some_and(|arg| arg == "--url") {
-        anyhow::ensure!(args.len() >= 2, "--url needs ws://HOST:PORT");
-        url = Some(args.remove(1));
+    let mut named = None;
+    let mut local = false;
+    while let Some(flag @ ("-L" | "--url" | "-e")) = args.first().map(String::as_str) {
+        let flag = flag.to_owned();
+        anyhow::ensure!(args.len() >= 2, "{flag} needs a value");
+        let value = args.remove(1);
+        args.remove(0);
+        match flag.as_str() {
+            "-L" => {
+                ipc::select_env(value)?;
+                local = true;
+            }
+            "--url" => url = Some(value),
+            _ => named = Some(value),
+        }
+    }
+    if args.first().is_some_and(|arg| arg == "connect") {
+        anyhow::ensure!(
+            named.is_none() && args.len() >= 2,
+            "usage: perch connect ENV [PRESET | -- CMD...]"
+        );
+        named = Some(args.remove(1));
         args.remove(0);
     }
+    anyhow::ensure!(
+        [local, url.is_some(), named.is_some()]
+            .iter()
+            .filter(|set| **set)
+            .count()
+            <= 1,
+        "pick one of -L ENV, -e ENV and --url"
+    );
+    let attach_only = |sub: &str| -> Result<()> {
+        anyhow::ensure!(
+            named.is_none() && url.is_none(),
+            "-e and --url select where the TUI attaches; '{sub}' talks to the local daemon"
+        );
+        Ok(())
+    };
     let dashdash = args.iter().position(|a| a == "--").unwrap_or(args.len());
     let show_keys = args[..dashdash].iter().any(|a| a == "--show-keys");
     if show_keys {
@@ -165,6 +201,7 @@ fn real_main() -> Result<()> {
             return Ok(());
         }
         Some("serve") => {
+            attach_only(args[0].as_str())?;
             let mut rest = args[1..].to_vec();
             let local = rest.iter().any(|arg| arg == "--local");
             rest.retain(|arg| arg != "--local");
@@ -179,6 +216,7 @@ fn real_main() -> Result<()> {
             return server::serve(env, local);
         }
         Some("kill-server") => {
+            attach_only(args[0].as_str())?;
             let env = match &args[1..] {
                 [] => ipc::selected_env()?,
                 [flag, env] if flag == "-L" => {
@@ -190,11 +228,20 @@ fn real_main() -> Result<()> {
             ipc::request_at(&ipc::socket_path(&env), &Request::KillServer)?;
             return Ok(());
         }
+        Some("envs") => return environments::list(&args[1..]),
+        Some("env") => return environments::list(&args[1..]),
         Some("notify") => return notify_cmd(&args[1..]),
-        Some("pair") => return pairing::pair(&args[1..]),
-        Some("devices") => return pairing::devices(&args[1..]),
+        Some("pair") => {
+            attach_only("pair")?;
+            return pairing::pair(&args[1..]);
+        }
+        Some("devices") => {
+            attach_only("devices")?;
+            return pairing::devices(&args[1..]);
+        }
         Some("mcp") => return mcp::serve(),
         Some(c @ ("spawn" | "ls" | "list" | "read" | "send" | "wait" | "close")) => {
+            attach_only(c)?;
             return cli::run(c, &args[1..]);
         }
         Some("hooks") => {
@@ -228,25 +275,42 @@ fn real_main() -> Result<()> {
         None => (cfg.default_preset.clone(), None),
     };
 
-    let (stream, endpoint) = match url {
-        Some(url) => {
-            let authority = pairing::authority(&url)?;
-            let endpoint = transport::Endpoint::Remote {
-                token: pairing::load_token(&authority)?,
-                authority,
+    let target = match (url, local) {
+        (Some(url), _) => environments::Target::Remote {
+            name: url.clone(),
+            url,
+        },
+        (None, true) => environments::Target::Local,
+        (None, false) => environments::Environments::load()?.resolve(named.as_deref())?,
+    };
+    let (send, messages) = match target {
+        environments::Target::Remote { name, url } => {
+            // Never fall back to another environment or the local daemon.
+            let what = if name == url {
+                url.clone()
+            } else {
+                format!("environment '{name}' ({url})")
             };
-            (endpoint.connect()?, endpoint)
+            let authority = pairing::authority(&url).with_context(|| what.clone())?;
+            let token = pairing::load_token(&authority).with_context(|| {
+                format!("{what} is not paired: run perch pair --redeem CODE -e {name}")
+            })?;
+            let endpoint = transport::Endpoint::Remote { token, authority };
+            let stream = endpoint
+                .connect()
+                .with_context(|| format!("cannot reach {what}"))?;
+            transport::attach(stream, endpoint)
+                .with_context(|| format!("cannot attach to {what}"))?
         }
-        None => {
+        environments::Target::Local => {
             let env = ipc::selected_env()?;
             let stream = ipc::connect_or_start(&env)?;
-            (
+            transport::attach(
                 stream.into(),
                 transport::Endpoint::local(&env, ipc::socket_path(&env)),
-            )
+            )?
         }
     };
-    let (send, messages) = transport::attach(stream, endpoint)?;
     let mut app = App::new(cfg, send);
     if let Some(w) = cfg_warning {
         app.flash(w, true);

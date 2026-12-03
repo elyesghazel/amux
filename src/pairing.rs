@@ -6,7 +6,7 @@ use std::fs::{self, Permissions};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::auth::Scope;
+use crate::environments;
 use crate::ipc::{self, Request};
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -33,11 +34,41 @@ fn flag(args: &[String], name: &str) -> Result<Option<String>> {
 
 pub fn pair(args: &[String]) -> Result<()> {
     const USAGE: &str = "usage: perch pair --label NAME [--scope full|view]\n       \
-                         perch pair --redeem CODE --url http://127.0.0.1:PORT [--label NAME]";
+                         perch pair --redeem CODE (-e ENV | --url http://127.0.0.1:PORT) [--label NAME]";
     let label = flag(args, "--label")?;
     if let Some(code) = flag(args, "--redeem")? {
-        let url = flag(args, "--url")?.context(USAGE)?;
-        return redeem(&code, &url, label.as_deref());
+        let url = flag(args, "--url")?;
+        let env = flag(args, "-e")?;
+        let path = environments::path();
+        let url = match (&env, url) {
+            (None, url) => url.context(USAGE)?,
+            (Some(env), url) => {
+                ensure!(env != environments::LOCAL, "'local' needs no pairing");
+                match (environments::Environments::load()?.envs.remove(env), url) {
+                    (Some(known), None) => known.url,
+                    (Some(known), Some(url)) => {
+                        ensure!(
+                            authority(&known.url)? == authority(&url)?,
+                            "environment '{env}' points at {}, not {url}",
+                            known.url
+                        );
+                        url
+                    }
+                    (None, Some(url)) => url,
+                    (None, None) => bail!(
+                        "no environment '{env}' in {}: pass --url http://127.0.0.1:PORT to add it",
+                        path.display()
+                    ),
+                }
+            }
+        };
+        redeem(&code, &url, label.as_deref())?;
+        if let Some(env) = env {
+            // Only a successful exchange adds the entry (a no-op if present).
+            environments::add(&path, &env, &url)?;
+            println!("environment '{env}' -> {url}; attach with: perch -e {env}");
+        }
+        return Ok(());
     }
     let scope = match flag(args, "--scope")?.as_deref() {
         None | Some("full") => Scope::Full,
@@ -195,11 +226,19 @@ struct Tokens {
     tokens: BTreeMap<String, String>,
 }
 
-fn tokens_path() -> PathBuf {
+/// Device tokens live in the state dir ($XDG_STATE_HOME/perch, next to
+/// devices.toml), never in the config dir: that is often a dotfiles symlink
+/// and would end up committed.
+fn tokens_path() -> Result<PathBuf> {
+    Ok(crate::ipc::state_dir()?.join("tokens.toml"))
+}
+
+/// Where older builds saved tokens. Read as a fallback only, never written.
+fn legacy_tokens_path() -> PathBuf {
     crate::config::config_dir().join("tokens.toml")
 }
 
-fn read_tokens(path: &PathBuf) -> Result<Tokens> {
+fn read_tokens(path: &Path) -> Result<Tokens> {
     match fs::read_to_string(path) {
         Ok(text) => toml::from_str(&text).with_context(|| format!("parsing {}", path.display())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Tokens::default()),
@@ -207,35 +246,82 @@ fn read_tokens(path: &PathBuf) -> Result<Tokens> {
     }
 }
 
-/// Store the token (0600) in the config dir, keyed by `host:port`.
+/// Store the token keyed by `host:port`: a 0600 file in a 0700 dir, replaced
+/// atomically (tempfile + rename).
 fn save_token(authority: &str, token: &str) -> Result<PathBuf> {
-    let path = tokens_path();
-    let mut tokens = read_tokens(&path)?;
+    let path = tokens_path()?;
+    write_token(&path, authority, token)?;
+    Ok(path)
+}
+
+fn write_token(path: &Path, authority: &str, token: &str) -> Result<()> {
+    let mut tokens = read_tokens(path)?;
     tokens.tokens.insert(authority.to_owned(), token.to_owned());
-    let dir = path.parent().context("config path has no parent")?;
-    fs::create_dir_all(dir)?;
+    let dir = path.parent().context("token path has no parent")?;
+    if !dir.exists() {
+        fs::create_dir_all(dir)?;
+        fs::set_permissions(dir, Permissions::from_mode(0o700))?;
+    }
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.as_file()
         .set_permissions(Permissions::from_mode(0o600))?;
     tmp.write_all(toml::to_string(&tokens)?.as_bytes())?;
     tmp.as_file().sync_all()?;
-    tmp.persist(&path)
+    tmp.persist(path)
         .with_context(|| format!("writing {}", path.display()))?;
-    Ok(path)
+    Ok(())
 }
 
-/// The saved token for a daemon, for `perch --url`.
-pub fn load_token(authority: &str) -> Result<String> {
-    let path = tokens_path();
-    read_tokens(&path)?
+/// The token for `authority` from the state-dir store, else from the legacy
+/// config-dir file. The flag says the legacy file supplied it.
+fn find_token(path: &Path, legacy: &Path, authority: &str) -> Result<Option<(String, bool)>> {
+    if let Some(token) = read_tokens(path)?.tokens.remove(authority) {
+        return Ok(Some((token, false)));
+    }
+    Ok(read_tokens(legacy)?
         .tokens
         .remove(authority)
-        .with_context(|| {
-            format!(
-                "no device token for {authority} in {}: run perch pair --redeem CODE --url http://{authority}",
-                path.display()
-            )
-        })
+        .map(|token| (token, true)))
+}
+
+/// Tell the user once (a marker in the state dir) to move the legacy file.
+fn legacy_hint(path: &Path, legacy: &Path) {
+    let Some(marker) = path.parent().map(|dir| dir.join("tokens-legacy-hint")) else {
+        return;
+    };
+    if marker.exists() {
+        return;
+    }
+    eprintln!(
+        "perch: device tokens were read from {} (the config dir, which may be a dotfiles \
+         symlink). Move them: mv {} {}",
+        legacy.display(),
+        legacy.display(),
+        path.display()
+    );
+    if let Some(dir) = marker.parent()
+        && fs::create_dir_all(dir).is_ok()
+    {
+        let _ = fs::write(&marker, "");
+    }
+}
+
+/// The saved token for a daemon, for `perch --url` and `perch -e`.
+pub fn load_token(authority: &str) -> Result<String> {
+    let path = tokens_path()?;
+    let legacy = legacy_tokens_path();
+    match find_token(&path, &legacy, authority)? {
+        Some((token, from_legacy)) => {
+            if from_legacy {
+                legacy_hint(&path, &legacy);
+            }
+            Ok(token)
+        }
+        None => bail!(
+            "no device token for {authority} in {}: run perch pair --redeem CODE --url http://{authority} (or -e ENV)",
+            path.display()
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -252,5 +338,62 @@ mod tests {
         assert!(authority("https://host.ts.net").is_err());
         assert!(authority("127.0.0.1:7878").is_err());
         assert!(authority("http://user@host:1").is_err());
+    }
+
+    #[test]
+    fn tokens_live_in_the_state_dir_not_the_config_dir() {
+        let path = tokens_path().unwrap();
+        assert_eq!(path, crate::ipc::state_dir().unwrap().join("tokens.toml"));
+        assert!(!path.starts_with(crate::config::config_dir()));
+        assert_eq!(
+            legacy_tokens_path(),
+            crate::config::config_dir().join("tokens.toml")
+        );
+    }
+
+    #[test]
+    fn token_store_is_private_atomic_and_reads_the_legacy_file_as_fallback() {
+        let state = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let path = state.path().join("perch/tokens.toml");
+        let legacy = config.path().join("tokens.toml");
+        assert_eq!(find_token(&path, &legacy, "127.0.0.1:1").unwrap(), None);
+
+        fs::write(&legacy, "[tokens]\n\"127.0.0.1:1\" = \"old\"\n").unwrap();
+        assert_eq!(
+            find_token(&path, &legacy, "127.0.0.1:1").unwrap(),
+            Some(("old".into(), true))
+        );
+
+        write_token(&path, "127.0.0.1:1", "new").unwrap();
+        write_token(&path, "127.0.0.1:2", "other").unwrap();
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            path.parent()
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            find_token(&path, &legacy, "127.0.0.1:1").unwrap(),
+            Some(("new".into(), false)),
+            "the state-dir store wins"
+        );
+        assert_eq!(
+            find_token(&path, &legacy, "127.0.0.1:2").unwrap(),
+            Some(("other".into(), false))
+        );
+        // The legacy file is never rewritten or removed.
+        assert_eq!(
+            fs::read_to_string(&legacy).unwrap(),
+            "[tokens]\n\"127.0.0.1:1\" = \"old\"\n"
+        );
+
+        legacy_hint(&path, &legacy);
+        assert!(path.with_file_name("tokens-legacy-hint").exists());
     }
 }
