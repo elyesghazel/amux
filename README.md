@@ -269,10 +269,11 @@ The window runs the page on the daemon's own origin, so pairing works as in a
 browser tab (the device token goes into the daemon's HttpOnly cookie) and the
 daemon's CSP and Origin/Host checks stay exactly as they are; no extra origin
 has to be allowed. The page is treated as remote content: it gets no Tauri
-commands (no capabilities, no shell or file plugins) and it can't navigate away
-from the daemon's origin. A web link that asks for a new window opens in the
-system browser, at most one per second; any other attempt to leave is dropped.
-The daemon's cookie is a session cookie, so the app may have to pair again after
+commands (no capabilities, no shell or file plugins), its downloads and
+permission requests (camera, microphone, location, notifications) are refused,
+and it can't navigate away from the daemon's origin. A web link that asks for a
+new window opens in the system browser, at most one per second; any other
+attempt to leave is dropped. The daemon's cookie is a session cookie, so the app may have to pair again after
 a restart.
 
 ## Config

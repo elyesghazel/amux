@@ -4,8 +4,8 @@
 //! origin under the daemon's own CSP, pairs into the daemon's HttpOnly cookie
 //! like a browser tab, and passes the daemon's Origin/Host checks unchanged.
 //! The page is remote content: it gets no Tauri IPC (no capabilities are
-//! granted) and it can't leave the daemon's origin. Only a new-window link
-//! opens in the system browser.
+//! granted), no downloads and no device permissions, and it can't leave the
+//! daemon's origin. Only a new-window link opens in the system browser.
 
 // No console window next to the app on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -14,7 +14,7 @@ mod target;
 
 use std::time::{Duration, Instant};
 
-use tauri::webview::NewWindowResponse;
+use tauri::webview::{NewWindowResponse, PermissionResponse};
 use tauri::{Url, WebviewUrl, WebviewWindowBuilder};
 
 use target::BrowserLimit;
@@ -50,6 +50,9 @@ fn main() {
                     }
                     NewWindowResponse::Deny
                 })
+                .on_download(|_, _| false)
+                // Camera, microphone, location, notifications and the rest.
+                .on_permission_request(|_, _| PermissionResponse::Deny)
                 .build()?;
             Ok(())
         })

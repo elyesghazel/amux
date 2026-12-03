@@ -543,7 +543,7 @@ The TUI keeps working after each step.
 8. **Web frontend embedded** (`rust-embed`).
    Check: the iPhone attaches over `tailscale serve`, types into Claude and sees a ring.
 9. **Tauri around the same bundle**, with native notifications on `ring`.
-   The window navigates to the daemon URL (environment or `--url`), so the page runs on the daemon's own origin: cookie pairing, CSP and the Origin/Host allowlists apply unchanged and no Tauri origin is allowed by default (`[server] allowed_origins` stays the explicit opt-in). The page is remote content with no Tauri capabilities, navigation stays on the daemon origin, only new-window http(s) links go to the system browser (at most one per second).
+   The window navigates to the daemon URL (environment or `--url`), so the page runs on the daemon's own origin: cookie pairing, CSP and the Origin/Host allowlists apply unchanged and no Tauri origin is allowed by default (`[server] allowed_origins` stays the explicit opt-in). The page is remote content with no Tauri capabilities, downloads or webview permissions, navigation stays on the daemon origin, only new-window http(s) links go to the system browser (at most one per second).
    Check: the Windows laptop pairs and attaches to the VPS.
 
 ## 7. Risks
