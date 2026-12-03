@@ -2296,9 +2296,14 @@ kbd {
 }
 .sched-where {
   display: flex;
+  align-items: baseline;
   gap: 0.5rem;
   min-width: 0;
   font-size: var(--fs-s);
+}
+.sched-where > span {
+  flex: none;
+  white-space: nowrap;
 }
 .sched-where code {
   min-width: 0;
