@@ -116,17 +116,28 @@ interrupts). Agent output never reaches a terminal unfiltered: control character
 stripped before rendering. A `can_use_tool` control request is held by `request_id` until answered; it blocks
 only that agent.
 
+- Trusted folders: `claude -p` skips Claude Code's own trust dialog, so perch keeps its own list,
+  `trusted-folders.json` in the 0700 state dir (written 0600, shared by every environment, read again before
+  each agent start). An agent whose folder (its `cwd`, else home; compared after resolving symlinks, exactly,
+  so a subfolder needs its own entry) is not on it starts with `--setting-sources user --strict-mcp-config`:
+  the folder's `.claude/settings.json` / `settings.local.json` (hooks, permission rules) and `.mcp.json` are
+  not loaded, the pane opens with a notice saying so, and `AgentMeta.untrusted` is set. `cmd{op:"trust_folder",
+  pane}` (full scope, never from inside a pane) or `/trust` typed into the agent pane trusts the agent's folder;
+  the web client shows a "Trust folder" button. An idle agent restarts at once (resuming its session) to load
+  the settings, a busy one on its next start, and every agent started there afterwards loads them. `/` can't be
+  trusted; to untrust, edit the file.
 - Config: a preset with `agent = "claude"` (plus optional `model`, `permission_mode`) starts an agent pane
   wherever a preset is used (`new_workspace`, `split`, `perch spawn --preset`). The default config has
   `claude-agent`.
 - `PaneMeta.agent` (left out for terminal panes): `{id, provider, session_id?, model?, permission_mode,
-  last_event, busy, running, pending:[{request_id, tool_use_id, tool_name, description, input, blocked_path,
+  last_event, untrusted?, busy, running, pending:[{request_id, tool_use_id, tool_name, description, input, blocked_path,
   suggestions, event}]}`. `id` is stable for the agent; event cursors belong to it.
 - `welcome.features` lists optional features (`["agents"]`); older daemons leave it out, so a client only
   offers agent panes when it is there.
 - Client to daemon:
   - `cmd{op:"new_agent", provider?, preset?, cwd?, cwd_from?, model?, prompt?, area}`: an agent pane in a new
     workspace.
+  - `cmd{op:"trust_folder", pane}`: see trusted folders above.
   - `cmd{op:"agent_prompt", pane, text}` (at most 64 KiB), `cmd{op:"agent_interrupt", pane}`. A prompt to an
     agent whose process ended starts it again with `--resume <session_id>`. `request{op:"send"}` with
     `enter:true` to an agent pane is a prompt too.
@@ -162,8 +173,8 @@ only that agent.
   `PERCH_PANE_TOKEN`: nothing in it needs them (no hooks, no perch MCP server), and with `PERCH_PANE` but no
   token a `perch` call from its tools is rejected instead of acting as the pane. Prompts and agent output are
   never written to the daemon log.
-- Not from inside a pane: `agent_answer`, `new_agent` and `config_set`, and `/allow`, `/deny`, `/always`
-  typed into an agent pane, are refused when the WebSocket peer on the local socket is a pane's process or a
+- Not from inside a pane: `agent_answer`, `new_agent`, `trust_folder` and `config_set`, and `/allow`,
+  `/deny`, `/always`, `/trust` typed into an agent pane, are refused when the WebSocket peer on the local socket is a pane's process or a
   descendant of one (terminal or agent pane), the same `SO_PEERCRED` + `/proc` walk as for `perch pair`
   (section 5), decided once per connection and failing closed. A process in a pane could otherwise approve its
   own agent's requests through the socket. A prompt typed or sent from a pane still works (that is how a

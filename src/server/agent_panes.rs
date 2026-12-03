@@ -53,7 +53,72 @@ impl Server {
                 .permission_mode
                 .clone()
                 .unwrap_or_else(|| "default".into()),
+            project_settings: false,
         }
+    }
+
+    /// Whether the folder `spec` runs in is trusted, read fresh from disk.
+    fn folder_trusted(&mut self, spec: &AgentSpec) -> bool {
+        self.trust.reload();
+        spec.workdir().is_some_and(|dir| self.trust.contains(&dir))
+    }
+
+    /// The notice an agent in an untrusted folder starts with.
+    fn untrusted_notice(spec: &AgentSpec) -> Value {
+        let dir = spec
+            .workdir()
+            .map_or_else(|| "this folder".into(), |d| d.display().to_string());
+        json!({
+            "kind": "notice",
+            "level": "warn",
+            "text": format!(
+                "Project settings were not loaded: {dir} is not a trusted folder in perch, so its \
+                 .claude/settings.json, .claude/settings.local.json (hooks, permission rules) and \
+                 .mcp.json are ignored. Trust it with \"Trust folder\" in the web client or by \
+                 typing /trust here; agents started in it from then on load them."
+            ),
+        })
+    }
+
+    /// Trust the folder agent pane `pane` runs in. The agent restarts at once
+    /// (resuming its session) to load the settings when it is idle; otherwise
+    /// it loads them on its next start.
+    pub(super) fn trust_folder(&mut self, pane: PaneId) -> Result<(), String> {
+        let dir = self
+            .agent_mut(pane)?
+            .spec
+            .workdir()
+            .ok_or("the agent has no folder")?;
+        let dir = self.trust.trust(&dir)?;
+        let agent = self.agent_mut(pane)?;
+        let restart = agent.running() && !agent.busy && agent.pending.is_empty();
+        let text = if restart {
+            format!(
+                "Trusted {}; restarting to load its project settings.",
+                dir.display()
+            )
+        } else if agent.running() {
+            format!(
+                "Trusted {}; this agent loads its project settings when it next starts.",
+                dir.display()
+            )
+        } else {
+            agent.spec.project_settings = true;
+            format!(
+                "Trusted {}; the next prompt starts the agent with its project settings.",
+                dir.display()
+            )
+        };
+        self.agent_emit(
+            pane,
+            vec![json!({"kind": "notice", "level": "info", "text": text})],
+        );
+        if restart {
+            self.agent_mut(pane)?.kill();
+            self.ensure_running(pane)?;
+        }
+        self.publish_state();
+        Ok(())
     }
 
     /// The preset a `new_agent` command means: the named one, else the first
@@ -120,7 +185,10 @@ impl Server {
         parent: Option<PaneId>,
         task: Option<&str>,
     ) -> Result<PaneId, String> {
+        let mut spec = spec;
         spec.validate()?;
+        spec.project_settings = self.folder_trusted(&spec);
+        let untrusted = (!spec.project_settings).then(|| Self::untrusted_notice(&spec));
         let id = self.next_pane();
         let token = PaneToken::generate().map_err(|e| format!("pane token: {e}"))?;
         let mut agent = AgentPane::new(agent::new_agent_id(), spec);
@@ -132,7 +200,7 @@ impl Server {
         session.parent = parent;
         self.claim_pane_id(id);
         self.panes.insert(id, session);
-        self.agent_emit(id, Vec::new());
+        self.agent_emit(id, untrusted.into_iter().collect());
         if let Some(task) = task.filter(|t| !t.trim().is_empty()) {
             self.agent_prompt(id, task)?;
         }
@@ -160,6 +228,8 @@ impl Server {
             spec.env = preset.env.clone().into_iter().collect();
         }
         spec.validate()?;
+        spec.project_settings = self.folder_trusted(&spec);
+        let untrusted = (!spec.project_settings).then(|| Self::untrusted_notice(&spec));
         let id = self.next_pane();
         let token = PaneToken::generate().map_err(|e| format!("pane token: {e}"))?;
         let mut agent = AgentPane::new(stored.id.clone(), spec);
@@ -202,6 +272,7 @@ impl Server {
             "perch restarted; the next prompt resumes this session."
         };
         events.push(json!({"kind": "notice", "level": "warn", "text": text}));
+        events.extend(untrusted);
         self.agent_emit(id, events);
         if lost {
             let p = self.panes.get_mut(&id).unwrap();
@@ -234,7 +305,10 @@ impl Server {
         }
         let env = self.agent_env(pane, p.parent);
         let events = self.events.clone();
+        let spec = agent.spec.clone();
+        let trusted = self.folder_trusted(&spec);
         let agent = self.agent_mut(pane)?;
+        agent.spec.project_settings = trusted;
         let resumed = agent.session_id.clone();
         agent.start(pane, &env, events)?;
         let text = match resumed {
@@ -296,7 +370,8 @@ impl Server {
     }
 
     /// `/allow`, `/deny [reason]` and `/always N` typed in the terminal view
-    /// answer the oldest open request. Anything else is a prompt.
+    /// answer the oldest open request, `/trust` trusts the agent's folder.
+    /// Anything else is a prompt.
     fn typed_answer(
         &mut self,
         pane: PaneId,
@@ -304,6 +379,12 @@ impl Server {
         outside: bool,
     ) -> Option<Result<(), String>> {
         let text = text.trim();
+        if text == "/trust" {
+            if !outside {
+                return Some(Err(super::state::IN_PANE.into()));
+            }
+            return Some(self.trust_folder(pane));
+        }
         let (word, rest) = text.split_once(' ').unwrap_or((text, ""));
         let decision = match word {
             "/allow" => AgentDecision::Allow,
@@ -708,12 +789,19 @@ pub(super) mod tests {
                     mcp: None,
                 },
             );
-            Self {
+            let mut h = Self {
                 server,
                 rx,
                 dir,
                 clients: Vec::new(),
-            }
+            };
+            h.trust_dir();
+            h
+        }
+
+        /// Most tests run agents in a trusted folder: their own dir.
+        fn trust_dir(&mut self) {
+            self.server.trust.trust(&self.dir).unwrap();
         }
 
         /// A harness whose server keeps agents in a store in its dir.
@@ -753,6 +841,7 @@ pub(super) mod tests {
                 dir,
                 clients: Vec::new(),
             };
+            h.trust_dir();
             h.open_store();
             h
         }
@@ -1429,5 +1518,83 @@ pub(super) mod tests {
         assert_eq!(env["PERCH_PANE"], pane.to_string());
         // Its own session: tools that daemonize are still traced to it.
         assert_eq!(env["SID"], env["PID"], "{env}");
+    }
+
+    #[test]
+    fn agents_load_project_settings_only_in_trusted_folders() {
+        let mut h = Harness::new("agent-trust");
+        let list = h.dir.join("trusted-folders.json");
+        h.server.trust = super::super::trust::TrustedFolders::open(list.clone());
+        let pane = h.new_agent();
+        h.pump("init", |s| {
+            s.panes[&pane].agent.as_ref().unwrap().session_id.is_some()
+        });
+        let untrusted = r#""--setting-sources", "user", "--strict-mcp-config""#;
+        assert!(
+            argv_lines(&h)[0].contains(untrusted),
+            "{:?}",
+            argv_lines(&h)
+        );
+        let notice = &h.events(pane)[0];
+        assert_eq!(notice["kind"], "notice");
+        assert!(
+            notice["text"]
+                .as_str()
+                .unwrap()
+                .contains("Project settings were not loaded")
+        );
+        assert!(h.server.panes[&pane].meta().agent.unwrap().untrusted);
+
+        // Not from inside a pane.
+        h.attach_as(7, true);
+        let refused = h
+            .server
+            .command(7, Command::TrustFolder { pane })
+            .unwrap_err();
+        assert!(refused.contains("inside a perch pane"), "{refused}");
+        h.server.input_as_client(7, pane, b"/trust\r");
+        assert!(!list.exists(), "nothing was trusted");
+
+        // From a full client outside: trusted, saved, and the idle agent
+        // restarts with every setting source.
+        h.attach_as(8, false);
+        h.server.command(8, Command::TrustFolder { pane }).unwrap();
+        assert!(list.exists());
+        let log = h.dir.join("fake.log");
+        h.pump("restart", |_| {
+            std::fs::read_to_string(&log).is_ok_and(|l| l.matches("\"argv\"").count() == 2)
+        });
+        let argv = argv_lines(&h);
+        assert!(!argv[1].contains("--setting-sources"), "{}", argv[1]);
+        assert!(!h.server.panes[&pane].meta().agent.unwrap().untrusted);
+
+        // A new agent in the same folder loads them too, and gets no notice.
+        let second = h.new_agent();
+        h.pump("second init", |s| {
+            s.panes[&second]
+                .agent
+                .as_ref()
+                .unwrap()
+                .session_id
+                .is_some()
+        });
+        assert!(!argv_lines(&h)[2].contains("--setting-sources"));
+        assert_eq!(h.kinds(second), ["session"]);
+    }
+
+    #[test]
+    fn typing_trust_in_the_terminal_view_trusts_the_folder() {
+        let mut h = Harness::new("agent-trust-typed");
+        h.server.trust = Default::default();
+        let pane = h.new_agent();
+        assert!(!h.server.trust.contains(&h.dir));
+        h.server.input(pane, b"/trust\r");
+        let said: Vec<String> = h
+            .events(pane)
+            .iter()
+            .filter_map(|e| e["text"].as_str().map(String::from))
+            .collect();
+        assert!(said.iter().any(|t| t.starts_with("Trusted")), "{said:?}");
+        assert!(h.server.trust.contains(&h.dir));
     }
 }

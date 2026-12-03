@@ -10,6 +10,7 @@ mod remote;
 mod session;
 mod state;
 mod store;
+mod trust;
 mod web;
 
 use std::net::TcpListener;
@@ -129,6 +130,12 @@ fn serve_at(
         }
     };
     let mut server = Server::new(cfg, events, socket, env, claude);
+    match ipc::private_state_dir() {
+        Ok(dir) => server.trust = trust::TrustedFolders::open(trust::TrustedFolders::path(&dir)),
+        Err(error) => {
+            eprintln!("perch: no trusted folders, agents load user settings only: {error:#}")
+        }
+    }
     if let Some(store) = store {
         server.restore_agents(store);
     }

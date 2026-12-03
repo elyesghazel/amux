@@ -80,6 +80,8 @@ pub(super) struct Server {
     rev: u64,
     /// The agent event store; None in tests and when it couldn't be opened.
     pub(super) store: Option<super::store::Store>,
+    /// Folders whose project settings agent panes load.
+    pub(super) trust: super::trust::TrustedFolders,
 }
 
 impl Server {
@@ -116,6 +118,7 @@ impl Server {
             last_info: Instant::now() - Duration::from_secs(10),
             rev: 1,
             store: None,
+            trust: Default::default(),
         }
     }
 
@@ -205,6 +208,13 @@ impl Server {
     /// configure agents.
     pub(super) fn client_in_pane(&self, client: ClientId) -> bool {
         self.clients.get(&client).is_some_and(Client::in_pane)
+    }
+
+    /// Input from `client` without claiming the pane's size.
+    #[cfg(test)]
+    pub fn input_as_client(&mut self, client: ClientId, pane: PaneId, bytes: &[u8]) {
+        let outside = !self.client_in_pane(client);
+        self.input_as(pane, bytes, outside);
     }
 
     #[cfg(test)]
@@ -377,7 +387,7 @@ impl Server {
     pub fn command(&mut self, client: ClientId, command: Command) -> Result<(), String> {
         if matches!(
             command,
-            Command::NewAgent { .. } | Command::AgentAnswer { .. }
+            Command::NewAgent { .. } | Command::AgentAnswer { .. } | Command::TrustFolder { .. }
         ) && self.client_in_pane(client)
         {
             return Err(IN_PANE.into());
@@ -469,6 +479,7 @@ impl Server {
             }
             Command::AgentPrompt { pane, text } => self.agent_prompt(pane, &text)?,
             Command::AgentInterrupt { pane } => self.agent_interrupt(pane)?,
+            Command::TrustFolder { pane } => self.trust_folder(pane)?,
             Command::AgentAnswer {
                 pane,
                 request_id,

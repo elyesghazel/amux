@@ -134,6 +134,11 @@ pub enum Command {
     AgentInterrupt {
         pane: PaneId,
     },
+    /// Trust the folder agent pane `pane` runs in: agents started there load
+    /// its project settings. Full scope, and never from inside a pane.
+    TrustFolder {
+        pane: PaneId,
+    },
     /// Answer an open permission request of an agent pane. Needs the full
     /// scope; the first answer wins.
     AgentAnswer {
@@ -332,6 +337,10 @@ pub struct AgentMeta {
     pub permission_mode: String,
     /// Id of the newest event.
     pub last_event: u64,
+    /// The agent runs without its folder's project settings, because the
+    /// folder is not trusted in perch (`trust_folder` changes that).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untrusted: bool,
     /// In a turn.
     pub busy: bool,
     /// The agent process is up.

@@ -66,6 +66,8 @@ export interface AgentMeta {
   model?: string;
   permission_mode: string;
   last_event: number;
+  /** Runs without its folder's project settings: the folder is not trusted in perch. */
+  untrusted?: boolean;
   busy: boolean;
   running: boolean;
   pending: PendingPermission[];
@@ -118,6 +120,7 @@ export type Command =
     }
   | { op: "agent_prompt"; pane: PaneId; text: string }
   | { op: "agent_interrupt"; pane: PaneId }
+  | { op: "trust_folder"; pane: PaneId }
   | {
       op: "agent_answer";
       pane: PaneId;

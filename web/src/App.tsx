@@ -459,6 +459,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       unsubscribe: (id) => conn.current?.send({ t: "agent_unsubscribe", panes: [id] }),
       prompt: (pane, text) => command({ op: "agent_prompt", pane, text }),
       interrupt: (pane) => command({ op: "agent_interrupt", pane }),
+      trust: (pane) => command({ op: "trust_folder", pane }),
     }),
     [agentLogs, live, command],
   );

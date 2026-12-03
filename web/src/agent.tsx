@@ -52,6 +52,8 @@ export interface AgentHost {
   unsubscribe(pane: PaneId): void;
   prompt(pane: PaneId, text: string): Promise<ReplyResult>;
   interrupt(pane: PaneId): Promise<ReplyResult>;
+  /** Trust the folder the agent runs in, so its project settings load. */
+  trust(pane: PaneId): Promise<ReplyResult>;
 }
 
 function useLog(logs: AgentLogs, pane: PaneId): Log | undefined {
@@ -210,8 +212,25 @@ export function ChatView({
 
   const open = new Set(agent.pending.map((p) => p.request_id));
 
+  async function trust() {
+    setError(null);
+    const failed = failure(await host.trust(pane));
+    if (failed) setError(failed);
+  }
+
   return (
     <div className="chat" data-agent={agent.id}>
+      {agent.untrusted === true && (
+        <div className="trust-banner" role="status">
+          <span>
+            Project settings of this folder are not loaded (hooks, permission rules, MCP servers): it is not trusted in
+            perch.
+          </span>
+          <button type="button" className="button" disabled={!host.live} onClick={() => void trust()}>
+            Trust folder
+          </button>
+        </div>
+      )}
       <div
         className="chat-log"
         ref={list}

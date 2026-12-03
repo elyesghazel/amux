@@ -64,9 +64,20 @@ pub struct AgentSpec {
     pub env: Vec<(String, String)>,
     pub model: Option<String>,
     pub permission_mode: String,
+    /// Load the project's own settings (`.claude/settings*.json`, `.mcp.json`):
+    /// only in a folder trusted in perch. Decided before each start, never stored.
+    pub project_settings: bool,
 }
 
 impl AgentSpec {
+    /// The folder the agent runs in: its `cwd` when that is a folder, else home.
+    pub fn workdir(&self) -> Option<PathBuf> {
+        self.cwd
+            .clone()
+            .filter(|p| p.is_dir())
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.provider != "claude" {
             return Err(format!(
@@ -118,6 +129,11 @@ impl AgentSpec {
             .map(String::from),
         );
         argv.push(self.permission_mode.clone());
+        if !self.project_settings {
+            // An untrusted folder: user settings only, and no MCP servers but
+            // ours (none), so the folder's hooks, rules and servers stay off.
+            argv.extend(["--setting-sources", "user", "--strict-mcp-config"].map(String::from));
+        }
         if let Some(model) = &self.model {
             argv.push("--model".into());
             argv.push(model.clone());
@@ -226,10 +242,8 @@ impl AgentPane {
                 Ok(())
             });
         }
-        if let Some(cwd) = self.spec.cwd.as_ref().filter(|p| p.is_dir()) {
-            command.current_dir(cwd);
-        } else if let Ok(home) = std::env::var("HOME") {
-            command.current_dir(home);
+        if let Some(dir) = self.spec.workdir() {
+            command.current_dir(dir);
         }
         for name in ["PARENT", "SOCKET", "PANE_TOKEN"] {
             for var in crate::compat::env_names(name) {
@@ -630,6 +644,7 @@ impl AgentPane {
             model: self.model.clone().or_else(|| self.spec.model.clone()),
             permission_mode: self.spec.permission_mode.clone(),
             last_event: self.last_id,
+            untrusted: !self.spec.project_settings,
             busy: self.busy,
             running: self.running(),
             pending: self.pending.iter().map(|p| p.meta.clone()).collect(),
@@ -1031,6 +1046,7 @@ mod tests {
             env: Vec::new(),
             model: Some("haiku".into()),
             permission_mode: "default".into(),
+            project_settings: false,
         };
         let argv = spec.argv(Some("abc"));
         let joined = argv.join(" ");
@@ -1113,6 +1129,7 @@ mod tests {
             env: Vec::new(),
             model: None,
             permission_mode: "default".into(),
+            project_settings: false,
         };
         let mut agent = AgentPane::new("a".into(), spec);
         let events = agent.ingest(json!({
