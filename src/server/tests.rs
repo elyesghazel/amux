@@ -65,7 +65,7 @@ impl TestDaemon {
             socket,
             thread: Some(thread::spawn(move || {
                 let devices = tcp.then(|| path.with_file_name("devices.toml"));
-                serve_at(cfg, "test".into(), path, devices)
+                serve_at(cfg, "test".into(), path, devices, None)
             })),
         };
         let deadline = Instant::now() + TIMEOUT;
@@ -277,6 +277,7 @@ fn websocket_hello_output_and_legacy_requests_share_socket() {
             Config::default(),
             "test".into(),
             daemon.socket.clone(),
+            None,
             None
         )
         .is_err()
@@ -997,6 +998,7 @@ mod tcp {
                 "test".into(),
                 socket.clone(),
                 Some(dir.path().join("devices.toml")),
+                None,
             )
             .unwrap_err();
             assert!(error.to_string().contains("loopback"), "{listen}: {error}");

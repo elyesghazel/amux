@@ -9,6 +9,7 @@ mod listen;
 mod remote;
 mod session;
 mod state;
+mod store;
 mod web;
 
 use std::net::TcpListener;
@@ -65,11 +66,31 @@ pub fn serve(env: String, local: bool) -> Result<()> {
         }
         (None, _) => None,
     };
-    serve_at(cfg, env, socket, devices)
+    // Agent panes keep their events here and come back after a restart. A
+    // store that can't be opened leaves agents working, in memory only.
+    let store = ipc::private_state_dir()
+        .map(|dir| store::Store::path(&dir, &env))
+        .and_then(|path| store::Store::open(&path));
+    let store = match store {
+        Ok(store) => Some(store),
+        Err(error) => {
+            eprintln!(
+                "perch: agent store unavailable, agent history won't survive a restart: {error:#}"
+            );
+            None
+        }
+    };
+    serve_at(cfg, env, socket, devices, store)
 }
 
 /// With `devices`, open `[server] listen` (if set) and keep paired devices there.
-fn serve_at(cfg: Config, env: String, socket: PathBuf, devices: Option<PathBuf>) -> Result<()> {
+fn serve_at(
+    cfg: Config,
+    env: String,
+    socket: PathBuf,
+    devices: Option<PathBuf>,
+    store: Option<store::Store>,
+) -> Result<()> {
     let tcp = match (&cfg.server.listen, devices) {
         (Some(listen), Some(devices)) => Some((remote::parse_listen(listen)?, devices)),
         _ => None,
@@ -108,6 +129,9 @@ fn serve_at(cfg: Config, env: String, socket: PathBuf, devices: Option<PathBuf>)
         }
     };
     let mut server = Server::new(cfg, events, socket, env, claude);
+    if let Some(store) = store {
+        server.restore_agents(store);
+    }
     let final_reply = run(&mut server, rx, remote.as_deref());
     listener.stop();
     if let Some(tcp) = &mut tcp_listener {

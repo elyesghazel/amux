@@ -17,12 +17,13 @@ use super::ClientId;
 use super::agent::{self, AgentPane, AgentSpec, Line, Typed};
 use super::session::Session;
 use super::state::Server;
+use super::store;
 
 /// Events per `agent_events` frame, and their size.
 const BATCH_EVENTS: usize = 256;
 const BATCH_BYTES: usize = 512 * 1024;
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -127,6 +128,9 @@ impl Server {
         let token = PaneToken::generate().map_err(|e| format!("pane token: {e}"))?;
         let mut agent = AgentPane::new(agent::new_agent_id(), spec);
         agent.start(id, &self.agent_env(id, &token, parent), self.events.clone())?;
+        if let Some(store) = self.store.as_mut() {
+            store.add_agent(&agent.id, label, &agent.spec, now_ms());
+        }
         let mut session = Session::agent(id, label, agent, rows, cols, self.cfg.scrollback, token);
         session.parent = parent;
         self.claim_pane_id(id);
@@ -136,6 +140,83 @@ impl Server {
             self.agent_prompt(id, task)?;
         }
         Ok(id)
+    }
+
+    /// Use `store` and bring back the agent panes that were open when the
+    /// daemon last stopped. Their processes died with it, so open permission
+    /// requests are marked lost; an agent that was waiting on one is started
+    /// again right away with `--resume`, the others on their next prompt.
+    pub fn restore_agents(&mut self, mut store: store::Store) {
+        let agents = store.open_agents();
+        self.store = Some(store);
+        for stored in agents {
+            if let Err(error) = self.restore_agent(stored) {
+                eprintln!("perch: could not restore an agent pane: {error}");
+            }
+        }
+    }
+
+    fn restore_agent(&mut self, stored: store::StoredAgent) -> Result<(), String> {
+        let mut spec = stored.spec;
+        // The preset env is never stored: take it from the preset again.
+        if let Some(preset) = self.cfg.preset(&stored.label) {
+            spec.env = preset.env.clone().into_iter().collect();
+        }
+        spec.validate()?;
+        let id = self.next_pane();
+        let token = PaneToken::generate().map_err(|e| format!("pane token: {e}"))?;
+        let mut agent = AgentPane::new(stored.id.clone(), spec);
+        agent.session_id = stored.session_id.clone();
+        let tail = self
+            .store
+            .as_mut()
+            .map(|s| s.tail(&stored.id, agent::MEMORY_EVENTS))
+            .unwrap_or_default();
+        for (event, json) in tail {
+            agent.remember(event, json);
+        }
+        agent.last_id = agent.last_id.max(stored.last_id);
+        let (rows, cols) = (40, 120);
+        let session = Session::agent(
+            id,
+            &stored.label,
+            agent,
+            rows,
+            cols,
+            self.cfg.scrollback,
+            token,
+        );
+        self.claim_pane_id(id);
+        self.panes.insert(id, session);
+        let area = ratatui::layout::Rect::new(0, 0, cols + 2, rows + 2);
+        self.add_workspace(id, None, area);
+        if self.focused.is_none() {
+            self.focused = Some(id);
+        }
+        let lost = !stored.pending.is_empty();
+        let mut events: Vec<Value> = stored
+            .pending
+            .iter()
+            .map(|r| json!({"kind": "decision", "request_id": r, "behavior": "lost"}))
+            .collect();
+        let text = if lost {
+            "perch restarted while a permission request was open; it is lost. Send a prompt to continue."
+        } else {
+            "perch restarted; the next prompt resumes this session."
+        };
+        events.push(json!({"kind": "notice", "level": "warn", "text": text}));
+        self.agent_emit(id, events);
+        if lost {
+            let p = self.panes.get_mut(&id).unwrap();
+            p.set_ring(
+                RingKind::Attention,
+                "permission request lost on restart".into(),
+            );
+            if stored.session_id.is_some() {
+                self.ensure_running(id)?;
+            }
+        }
+        Ok(())
     }
 
     fn agent_mut(&mut self, pane: PaneId) -> Result<&mut AgentPane, String> {
@@ -217,21 +298,31 @@ impl Server {
             return;
         };
         let mut screen = String::new();
+        let mut rows: Vec<(u64, u64, String, Arc<str>)> = Vec::with_capacity(events.len());
+        let mut opened: Vec<(String, u64)> = Vec::new();
+        let mut closed: Vec<String> = Vec::new();
         for mut event in events {
             let id = agent.last_id + 1;
+            let ts = now_ms();
             if let Some(object) = event.as_object_mut() {
                 object.insert("id".into(), id.into());
-                object.insert("ts".into(), now_ms().into());
+                object.insert("ts".into(), ts.into());
             }
+            let request = event["request_id"].as_str().unwrap_or("").to_string();
             if event["kind"] == "permission"
                 && let Some(pending) = agent
                     .pending
                     .iter_mut()
-                    .find(|p| event["request_id"] == p.meta.request_id.as_str())
+                    .find(|p| p.meta.request_id == request)
             {
                 pending.meta.event = id;
+                opened.push((request, id));
+            } else if event["kind"] == "decision" {
+                closed.push(request);
             }
             let json: Arc<str> = event.to_string().into();
+            let kind = event["kind"].as_str().unwrap_or("").to_string();
+            rows.push((id, ts, kind, json.clone()));
             agent.remember(id, json);
             let text = agent::render(&event);
             if !text.is_empty() {
@@ -241,6 +332,20 @@ impl Server {
             }
         }
         screen.push_str(&agent.editor.line(cols));
+        if let Some(store) = self.store.as_mut() {
+            let rows: Vec<store::Row> = rows
+                .iter()
+                .map(|(id, ts, kind, body)| store::Row {
+                    id: *id,
+                    ts: *ts,
+                    kind,
+                    body,
+                })
+                .collect();
+            let opened: Vec<(&str, u64)> = opened.iter().map(|(r, e)| (r.as_str(), *e)).collect();
+            let closed: Vec<&str> = closed.iter().map(String::as_str).collect();
+            store.append(&agent.id, &rows, &opened, &closed);
+        }
         self.output(pane, screen.into_bytes());
     }
 
@@ -263,8 +368,12 @@ impl Server {
             })],
         };
         let after = (agent.busy, agent.pending.len(), agent.session_id.clone());
+        let session = (before.2 != after.2).then(|| (agent.id.clone(), after.2.clone()));
         if events.is_empty() && before == after {
             return;
+        }
+        if let (Some((agent, session)), Some(store)) = (session, self.store.as_mut()) {
+            store.set_session(&agent, session.as_deref());
         }
         self.agent_emit(pane, events.clone());
         self.agent_state(pane, &events, before != after);
@@ -380,13 +489,26 @@ impl Server {
 
     /// Events after `after`, at most one batch. `reset` when the client's
     /// cursor is older than what is kept and the batch starts over.
-    fn agent_batch(&self, pane: PaneId, after: u64) -> Option<(Vec<Arc<str>>, u64, bool)> {
+    fn agent_batch(&mut self, pane: PaneId, after: u64) -> Option<(Vec<Arc<str>>, u64, bool)> {
         let agent = self.panes.get(&pane)?.agent.as_deref()?;
         let (events, reset) = match agent.in_memory(after, BATCH_EVENTS) {
             Some(events) => (events, false),
             None => {
-                let oldest = agent.oldest_in_memory()?;
-                (agent.in_memory(oldest - 1, BATCH_EVENTS)?, true)
+                // Older than memory: from the store, else start over.
+                let stored = match self.store.as_mut() {
+                    Some(store) => store.events_after(&agent.id, after, BATCH_EVENTS),
+                    None => Vec::new(),
+                };
+                match stored.first() {
+                    Some((first, _)) => {
+                        let gap = *first != after + 1;
+                        (stored, gap)
+                    }
+                    None => {
+                        let oldest = agent.oldest_in_memory()?;
+                        (agent.in_memory(oldest - 1, BATCH_EVENTS)?, true)
+                    }
+                }
             }
         };
         let mut bytes = 0;
@@ -522,6 +644,57 @@ pub(super) mod tests {
                 dir,
                 clients: Vec::new(),
             }
+        }
+
+        /// A harness whose server keeps agents in a store in its dir.
+        pub fn with_store(name: &str) -> Self {
+            let mut h = Self::new(name);
+            h.open_store();
+            h
+        }
+
+        fn open_store(&mut self) {
+            let path = store::Store::path(&self.dir, "test");
+            self.server
+                .restore_agents(store::Store::open(&path).unwrap());
+        }
+
+        /// Stop the daemon (its agent processes die with it) and start a new
+        /// one on the same store.
+        pub fn restart(self) -> Self {
+            let dir = self.dir.clone();
+            drop(self.server);
+            let (events, rx) = mpsc::sync_channel(1024);
+            let mut cfg = Config::default();
+            cfg.presets.push(fake_preset(&dir.join("fake.log")));
+            let server = Server::new(
+                cfg,
+                events,
+                dir.join("test.sock"),
+                "test".into(),
+                ClaudeFiles {
+                    settings: dir.join("settings.json"),
+                    mcp: None,
+                },
+            );
+            let mut h = Self {
+                server,
+                rx,
+                dir,
+                clients: Vec::new(),
+            };
+            h.open_store();
+            h
+        }
+
+        pub fn events(&self, pane: PaneId) -> Vec<Value> {
+            let agent = self.server.panes[&pane].agent.as_deref().unwrap();
+            agent
+                .in_memory(0, 10_000)
+                .unwrap()
+                .iter()
+                .map(|(_, json)| serde_json::from_str(json).unwrap())
+                .collect()
         }
 
         pub fn new_agent(&mut self) -> PaneId {
@@ -754,5 +927,145 @@ pub(super) mod tests {
         let again = h.agent_events(1);
         assert!(again[0].0);
         assert_eq!(again[0].1[0]["id"], 1);
+    }
+
+    fn argv_lines(h: &Harness) -> Vec<String> {
+        std::fs::read_to_string(h.dir.join("fake.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.starts_with("{\"argv\""))
+            .map(String::from)
+            .collect()
+    }
+
+    #[test]
+    fn a_restart_with_an_open_request_marks_it_lost_and_resumes() {
+        let mut h = Harness::with_store("agent-restart");
+        let pane = h.new_agent();
+        h.pump("init", |s| {
+            s.panes[&pane].agent.as_ref().unwrap().session_id.is_some()
+        });
+        h.server.agent_prompt(pane, "hang").unwrap();
+        h.pump("permission", |s| {
+            s.panes[&pane].agent.as_ref().unwrap().pending.len() == 1
+        });
+        let agent = h.server.panes[&pane].agent.as_deref().unwrap();
+        let (agent_id, session) = (agent.id.clone(), agent.session_id.clone().unwrap());
+        let request = agent.pending[0].meta.request_id.clone();
+        let before = agent.last_id;
+        assert_eq!(h.kinds(pane), ["session", "user", "tool_use", "permission"]);
+
+        let mut h = h.restart();
+        let (&pane, p) = h.server.panes.iter().next().expect("agent pane restored");
+        let agent = p.agent.as_deref().unwrap();
+        assert_eq!(agent.id, agent_id);
+        assert_eq!(agent.session_id.as_deref(), Some(session.as_str()));
+        assert!(agent.pending.is_empty());
+        assert_eq!(p.ring.as_ref().unwrap().kind, RingKind::Attention);
+        let events = h.events(pane);
+        let ids: Vec<u64> = events.iter().map(|e| e["id"].as_u64().unwrap()).collect();
+        assert_eq!(ids, (1..=before + 3).collect::<Vec<_>>(), "ids continue");
+        let lost = &events[before as usize];
+        assert_eq!(
+            (lost["kind"].as_str(), lost["behavior"].as_str()),
+            (Some("decision"), Some("lost"))
+        );
+        assert_eq!(lost["request_id"], request.as_str());
+        assert!(
+            events.last().unwrap()["text"]
+                .as_str()
+                .unwrap()
+                .contains(&session)
+        );
+
+        // The process came back with --resume and the same session.
+        let log = h.dir.join("fake.log");
+        h.pump("resumed start", |_| {
+            std::fs::read_to_string(&log).is_ok_and(|l| l.matches("\"argv\"").count() == 2)
+        });
+        let argv = argv_lines(&h);
+        assert_eq!(argv.len(), 2, "{argv:?}");
+        assert!(
+            argv[1].contains(&format!(r#""--resume", "{session}""#)),
+            "{}",
+            argv[1]
+        );
+        h.server.agent_prompt(pane, "after restart").unwrap();
+        h.pump("reply", |s| s.panes[&pane].state == AgentState::Done);
+        assert_eq!(last_text(&h, pane).as_deref(), Some("echo: after restart"));
+
+        // A client that saw everything up to before the restart gets only
+        // what came after.
+        h.attach(1);
+        h.server.agent_subscribe(
+            1,
+            vec![AgentCursor {
+                id: pane,
+                agent: Some(agent_id.clone()),
+                after: Some(before),
+            }],
+        );
+        let batches = h.agent_events(0);
+        assert!(!batches[0].0, "no reset");
+        let got: Vec<u64> = batches
+            .iter()
+            .flat_map(|(_, e)| e.iter().map(|e| e["id"].as_u64().unwrap()))
+            .collect();
+        assert_eq!(got[0], before + 1);
+
+        // Answered (lost) requests stay answered on the next restart.
+        let last = h.server.panes[&pane].agent.as_ref().unwrap().last_id;
+        let h = h.restart();
+        let (&pane, p) = h.server.panes.iter().next().unwrap();
+        let events = h.events(pane);
+        assert_eq!(events.len() as u64, last + 1, "only a restart notice");
+        assert!(p.ring.is_none());
+        assert!(
+            !p.agent.as_ref().unwrap().running(),
+            "idle agents start on their next prompt"
+        );
+    }
+
+    #[test]
+    fn old_cursors_are_served_from_the_store() {
+        let mut h = Harness::with_store("agent-old-cursor");
+        let pane = h.new_agent();
+        let notices: Vec<Value> = (0..agent::MEMORY_EVENTS + 50)
+            .map(|i| json!({"kind": "notice", "level": "info", "text": format!("n{i}")}))
+            .collect();
+        h.server.agent_emit(pane, notices);
+        let agent_id = h.server.panes[&pane].agent.as_ref().unwrap().id.clone();
+        assert!(
+            h.server.panes[&pane]
+                .agent
+                .as_ref()
+                .unwrap()
+                .oldest_in_memory()
+                .unwrap()
+                > 6
+        );
+        h.attach(1);
+        h.server.agent_subscribe(
+            1,
+            vec![AgentCursor {
+                id: pane,
+                agent: Some(agent_id),
+                after: Some(5),
+            }],
+        );
+        let batches = h.agent_events(0);
+        assert!(!batches[0].0, "served from the store, not reset");
+        assert_eq!(batches[0].1[0]["id"], 6);
+        let total: usize = batches.iter().map(|(_, e)| e.len()).sum();
+        assert_eq!(total, agent::MEMORY_EVENTS + 50 - 5);
+    }
+
+    #[test]
+    fn a_closed_agent_does_not_come_back() {
+        let mut h = Harness::with_store("agent-closed");
+        let pane = h.new_agent();
+        h.server.close_pane(pane);
+        let h = h.restart();
+        assert!(h.server.panes.is_empty());
     }
 }

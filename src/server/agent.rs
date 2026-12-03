@@ -35,7 +35,7 @@ pub const MAX_PROMPT: usize = 64 << 10;
 /// Open permission requests per agent; more are denied at once.
 pub const MAX_PENDING: usize = 16;
 /// Events each agent keeps in memory for fast replay.
-const MEMORY_EVENTS: usize = 1000;
+pub const MEMORY_EVENTS: usize = 1000;
 const STDIN_QUEUE: usize = 64;
 const STDERR_TAIL: usize = 2048;
 

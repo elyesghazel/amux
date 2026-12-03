@@ -59,7 +59,7 @@ pub(super) struct Server {
     pub(super) cfg: Config,
     pub(super) panes: HashMap<PaneId, Session>,
     pub(super) workspaces: Vec<Workspace>,
-    focused: Option<PaneId>,
+    pub(super) focused: Option<PaneId>,
     claude: ClaudeFiles,
     next_pane: PaneId,
     pub(super) events: SyncSender<ServerEvent>,
@@ -74,6 +74,8 @@ pub(super) struct Server {
     instance: String,
     last_info: Instant,
     rev: u64,
+    /// The agent event store; None in tests and when it couldn't be opened.
+    pub(super) store: Option<super::store::Store>,
 }
 
 impl Server {
@@ -109,6 +111,7 @@ impl Server {
             ),
             last_info: Instant::now() - Duration::from_secs(10),
             rev: 1,
+            store: None,
         }
     }
 
@@ -750,6 +753,9 @@ impl Server {
             client.agent_unsubscribe(id);
         }
         if let Some(mut p) = self.panes.remove(&id) {
+            if let (Some(agent), Some(store)) = (p.agent.as_deref(), self.store.as_mut()) {
+                store.close_agent(&agent.id, super::agent_panes::now_ms());
+            }
             p.kill();
         }
         let ws = self.workspaces.remove(wi);

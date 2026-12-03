@@ -148,6 +148,21 @@ only that agent.
   memory.
 - Processes: each agent runs in its own process group, so closing the pane stops the tools it started.
   Prompts and agent output are never written to the daemon log.
+- Event store: `$XDG_STATE_HOME/perch/agents-<env>.sqlite` (the state dir is 0700, the file is created 0600
+  before SQLite opens it, WAL journal with the same mode). SQLite is bundled (`rusqlite`, `bundled`), so the
+  static musl release binary needs no system library. Tables: `agents(id, label, provider, program, cwd,
+  model, permission_mode, session_id, created_ms, closed_ms)`, `events(agent, id, ts, kind, body)` keyed by
+  `(agent, id)`, and `pending(agent, request_id, event)` for open permission requests. Event ids are numbered
+  per agent from 1 and never reused; they have nothing to do with pty byte offsets. Preset `env` is never
+  stored (it is read from the preset again). Each agent keeps its newest 50 000 events, closed agents are
+  dropped after 30 days, and a store that fails to open or write leaves the daemon running in memory only.
+- Reconnect: a cursor older than the 1000 events in memory is served from the store, still from the
+  client's `after`, without a reset. Only a cursor older than what the store keeps gets `reset:true`.
+- Daemon restart: the agent panes that were open come back (each in its own workspace) with their history
+  and ids. Their processes died with the old daemon, so each open permission request gets a
+  `decision{behavior:"lost"}` event and the pane rings. An agent that was waiting on a request starts again
+  right away with `--resume <session_id>`; the others start on their next prompt. Closing a pane marks its
+  agent closed, so it doesn't come back.
 
 ## 4. CLI, hooks, MCP
 
