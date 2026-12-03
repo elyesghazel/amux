@@ -16,6 +16,7 @@ import {
 import { AttachmentList, FileLinks, useAttachments, withAttachments } from "./attachments";
 import { carriesFiles, inFolder } from "./files";
 import { Icon } from "./icons";
+import { Markdown } from "./md";
 import type { AgentDecision, AgentEvent, AgentLimit, PaneId, PaneMeta, PendingPermission, ReplyResult } from "./protocol";
 import { compactedHow, compactionSizes } from "./meters";
 
@@ -392,6 +393,27 @@ function toItems(events: AgentEvent[]): Item[] {
   return items;
 }
 
+/** When the agent started working, re-rendering every second while it works. */
+function useWorkingSince(busy: boolean): number | null {
+  const [since, setSince] = useState<number | null>(busy ? Date.now() : null);
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!busy) {
+      setSince(null);
+      return;
+    }
+    setSince((s) => s ?? Date.now());
+    const timer = window.setInterval(() => tick((n) => n + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [busy]);
+  return since;
+}
+
+function elapsed(since: number): string {
+  const s = Math.max(0, Math.floor((Date.now() - since) / 1000));
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
+}
+
 function failure(result: ReplyResult): string | null {
   return "Err" in result ? result.Err : null;
 }
@@ -512,7 +534,18 @@ export function ChatView({
       event.preventDefault();
       void send();
     }
+    // Esc stops a working agent, as in the provider's own CLI.
+    if (event.key === "Escape" && agent.busy && host.live) {
+      event.preventDefault();
+      void host.interrupt(pane);
+    }
   }
+
+  // The live working row: since when, and the tool that runs right now.
+  const since = useWorkingSince(agent.busy);
+  const runningTool = agent.busy
+    ? [...items].reverse().find((i): i is Extract<Item, { type: "tool" }> => i.type === "tool" && !i.result)
+    : undefined;
 
   const open = new Set(agent.pending.map((p) => p.request_id));
 
@@ -631,6 +664,18 @@ export function ChatView({
             }
           />
         ))}
+        {agent.busy && since !== null && agent.pending.length === 0 && (
+          <div className="working-row" role="status" aria-live="polite">
+            <span className="spin-ring" aria-hidden="true" />
+            <span className="strong">{runningTool ? visible(runningTool.name) : "Working"}</span>
+            {runningTool && <span className="mono faint working-what">{inputSummary(runningTool.input, runningTool.name)}</span>}
+            <span className="faint working-time">{elapsed(since)}</span>
+            <span className="spacer" />
+            <span className="faint working-esc">
+              <kbd>Esc</kbd> to stop
+            </span>
+          </div>
+        )}
       </div>
       {back.length > 0 && !agent.limit && !agent.busy && (
         <div className="switch-back">
@@ -722,7 +767,11 @@ function ChatItem({
     case "user":
       return <div className="msg user" data-event={item.id}>{visible(item.text)}</div>;
     case "text":
-      return <div className="msg assistant" data-event={item.id}>{visible(item.text)}</div>;
+      return (
+        <div className="msg assistant md" data-event={item.id}>
+          <Markdown text={visible(item.text)} />
+        </div>
+      );
     case "reasoning":
       return <div className="msg reasoning muted" data-event={item.id}>{visible(item.text)}</div>;
     case "tool": {
@@ -755,19 +804,14 @@ function ChatItem({
       const e = item.event;
       const parts = [e.is_error === true ? "turn failed" : "done"];
       if (typeof e.duration_ms === "number") parts.push(`${(e.duration_ms / 1000).toFixed(1)} s`);
-      // The session's running total, as the provider reports it.
-      if (typeof e.cost_usd === "number" && e.cost_usd > 0) parts.push(`session $${e.cost_usd.toFixed(4)}`);
+      // Cost and the session id sit in the pane header now, not in the chat.
       return <div className={`turn${e.is_error === true ? " failed" : ""}`} data-event={item.id}>{parts.join(" · ")}</div>;
     }
     case "notice":
       return <div className={`notice ${item.level}`} data-event={item.id}>{visible(item.text)}</div>;
     case "session":
-      return (
-        <div className="notice info" data-event={item.id}>
-          session {visible(item.session)}
-          {item.model ? ` · ${visible(item.model)}` : ""}
-        </div>
-      );
+      // The session id and model live in the pane header.
+      return null;
     case "limit": {
       const e = item.event;
       const when = resetsAt(e.resets_at);
