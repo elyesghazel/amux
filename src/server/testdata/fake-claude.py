@@ -33,14 +33,14 @@ def out(message):
     sys.stdout.write(json.dumps(message) + "\n")
     sys.stdout.flush()
 
+# Running totals of the session, as `total_cost_usd` and `modelUsage` are.
+spent = {"cost": 0.0, "read": 0}
+
 def finish(text, **result):
     out({"type": "assistant", "session_id": session,
          "message": {"content": [{"type": "text", "text": text}]}})
     out({"type": "result", "subtype": "success", "is_error": False, "result": text,
-         "session_id": session, "duration_ms": 5, "total_cost_usd": 0.0} | result)
-
-# Running totals of the session, as `total_cost_usd` and `modelUsage` are.
-spent = {"cost": 0.0, "read": 0}
+         "session_id": session, "duration_ms": 5, "total_cost_usd": spent["cost"]} | result)
 
 def usage(model, read, parent=None):
     out({"type": "assistant", "session_id": session, "parent_tool_use_id": parent,
