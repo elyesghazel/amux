@@ -3,7 +3,7 @@
 
 import { type ReactNode } from "react";
 import { visible } from "./agent";
-import { Icon } from "./icons";
+import { Icon, ProviderMark } from "./icons";
 import { type Activity, type InboxItem, type ProjectView, activity, activityLabel, parkedNote } from "./model";
 import type { PaneId, PaneMeta } from "./protocol";
 import { ContextHint } from "./meters";
@@ -14,16 +14,18 @@ export function shortPath(path: string): string {
   return parts.length > 3 ? `…/${parts.slice(-2).join("/")}` : path;
 }
 
-export type DeskView = "panes" | "inbox" | "overview" | "schedules" | "search";
+export type DeskView = "home" | "panes" | "inbox" | "overview" | "schedules" | "search";
 
-/** A round avatar whose ring shows the state: amber needs you, a turning arc
- * while working, green when done. A chat bubble for agent panes, a prompt for
- * terminals. */
+/** A round avatar whose ring shows the state: amber needs you, a turning
+ * warm arc while working, a closed green ring when done, red after a failed
+ * exit, dashed while parked. The provider's mark for agent panes, a prompt
+ * for terminals. */
 export function Avatar({ pane, state }: { pane: PaneMeta; state?: Activity }) {
   const s = state ?? activity(pane);
+  const failed = s === "exited" && pane.exited !== null && pane.exited !== 0;
   return (
-    <span className={`av ${s}`} aria-hidden="true">
-      <Icon name={pane.agent ? "chat" : "term"} />
+    <span className={`av ${s}${failed ? " err" : ""}`} data-p={pane.agent?.provider} aria-hidden="true">
+      {pane.agent ? <ProviderMark provider={pane.agent.provider} /> : <Icon name="term" />}
     </span>
   );
 }
@@ -57,6 +59,16 @@ export function Sidebar(props: SidebarProps) {
         <kbd>Ctrl K</kbd>
       </button>
       <nav className="nav" aria-label="Views">
+        <button
+          type="button"
+          className="nav-row"
+          data-view="home"
+          aria-current={view === "home" ? "page" : undefined}
+          onClick={() => props.onView(view === "home" ? "panes" : "home")}
+        >
+          <Icon name="plus" />
+          <span className="nav-name">New task</span>
+        </button>
         <button
           type="button"
           className="nav-row"

@@ -190,6 +190,8 @@ export type Command =
       op: "new_agent";
       provider?: string;
       preset?: string;
+      /** Start in this folder instead of the focused pane's. */
+      cwd?: string;
       cwd_from: PaneId | null;
       prompt?: string;
       area: { width: number; height: number };

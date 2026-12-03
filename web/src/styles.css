@@ -1,7 +1,9 @@
-/* perch web client, in the v2 look: a graphite ramp, hairlines only where two
-   surfaces of the same tone meet, soft radius, one easing curve, a 4px grid.
-   Colour is state only: amber needs you, blue working, green done, red error.
-   Sans for chrome and chat, mono only for terminals, code and paths. Sizes are
+/* perch web client, in the approved design (docs/design/screens): warm
+   near-black surfaces, hairlines only where two surfaces of the same tone
+   meet, soft radius, one easing curve, a 4px grid. State is a ring around the
+   avatar: amber needs you (and every primary button), a turning warm
+   off-white arc while working, green done, red error, dashed paused.
+   Bricolage Grotesque for chrome and chat, mono only for terminals and code. Sizes are
    in rem so the UI zoom (the root font size) scales everything. */
 
 :root {
@@ -10,34 +12,34 @@
   --f-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
 
-  --canvas: #0f0f10; /* main area, panes */
-  --chrome: #141415; /* top bar, sidebar, status bar */
-  --raised: #19191b; /* cards, bubbles, fields */
-  --raised-2: #232325; /* selected, pressed, avatars */
-  --float: #1c1c1e; /* menus, dialogs */
-  --inset: #0b0b0c; /* terminal, code */
-  --hover: rgba(255, 255, 255, 0.045);
-  --sel: rgba(255, 255, 255, 0.075);
-  --line: rgba(255, 255, 255, 0.08);
-  --line-2: rgba(255, 255, 255, 0.12);
-  --text: #ededed;
-  --text-2: #a1a1a6;
-  --text-3: #7d7d84;
-  --focus: rgba(255, 255, 255, 0.55);
-  --btn: #ededed; /* primary: off-white, not coloured */
-  --btn-ink: #111112;
-  --btn-2: #252527;
+  --canvas: #13110e; /* main area, panes */
+  --chrome: #191612; /* top bar, sidebar, status bar */
+  --raised: #201c17; /* cards, bubbles, fields */
+  --raised-2: #2b251e; /* selected, pressed, avatars */
+  --float: #231e18; /* menus, dialogs */
+  --inset: #0e0c0a; /* terminal, code */
+  --hover: rgba(255, 236, 210, 0.05);
+  --sel: rgba(255, 236, 210, 0.085);
+  --line: rgba(255, 236, 210, 0.08);
+  --line-2: rgba(255, 236, 210, 0.13);
+  --text: #f1eade;
+  --text-2: #b3a796;
+  --text-3: #8a7e6e;
+  --focus: rgba(255, 236, 210, 0.55);
+  --btn: #e0b056; /* primary: amber, like everything that needs you */
+  --btn-ink: #1b1300;
+  --btn-2: #2c261f;
   --btn-2-line: transparent;
   --need: #e0b056;
-  --need-soft: rgba(224, 176, 86, 0.14);
-  --work: #7fa6e0;
-  --work-soft: rgba(127, 166, 224, 0.2);
-  --ok: #6fbf8e;
-  --ok-soft: rgba(111, 191, 142, 0.12);
-  --bad: #ef6b63;
-  --bad-soft: rgba(239, 107, 99, 0.12);
-  --shadow: 0 12px 32px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.07);
-  --scrim: rgba(0, 0, 0, 0.42);
+  --need-soft: rgba(224, 176, 86, 0.13);
+  --work: #d9cfc1;
+  --work-soft: rgba(217, 207, 193, 0.16);
+  --ok: #8cc49a;
+  --ok-soft: rgba(140, 196, 154, 0.12);
+  --bad: #ec6f62;
+  --bad-soft: rgba(236, 111, 98, 0.12);
+  --shadow: 0 14px 36px rgba(8, 5, 2, 0.55), 0 0 0 1px rgba(255, 236, 210, 0.08);
+  --scrim: rgba(8, 5, 2, 0.5);
   /* The logo dot is always this amber, in both themes. */
   --logo-dot: #e0b056;
 
@@ -68,34 +70,34 @@
 
 @media (prefers-color-scheme: light) {
   :root {
-    --canvas: #ffffff;
-    --chrome: #fafafa;
-    --raised: #f5f5f6;
-    --raised-2: #ebebed;
-    --float: #ffffff;
-    --inset: #f7f7f8;
-    --hover: rgba(0, 0, 0, 0.04);
-    --sel: rgba(0, 0, 0, 0.06);
-    --line: rgba(0, 0, 0, 0.08);
-    --line-2: rgba(0, 0, 0, 0.13);
-    --text: #171717;
-    --text-2: #525252;
-    --text-3: #737373;
-    --focus: rgba(0, 0, 0, 0.5);
-    --btn: #171717;
-    --btn-ink: #ffffff;
-    --btn-2: #ffffff;
-    --btn-2-line: rgba(0, 0, 0, 0.12);
-    --need: #a46a00;
-    --need-soft: rgba(196, 130, 0, 0.12);
-    --work: #2f62b8;
-    --work-soft: rgba(47, 98, 184, 0.18);
-    --ok: #1e7a44;
-    --ok-soft: rgba(30, 122, 68, 0.09);
-    --bad: #c4281f;
-    --bad-soft: rgba(196, 40, 31, 0.08);
-    --shadow: 0 12px 32px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.08);
-    --scrim: rgba(0, 0, 0, 0.18);
+    --canvas: #fcfaf6;
+    --chrome: #f5f0e8;
+    --raised: #f0e9de;
+    --raised-2: #e7decf;
+    --float: #fffdf9;
+    --inset: #f7f2ea;
+    --hover: rgba(60, 40, 10, 0.04);
+    --sel: rgba(60, 40, 10, 0.07);
+    --line: rgba(60, 40, 10, 0.09);
+    --line-2: rgba(60, 40, 10, 0.15);
+    --text: #1f1a13;
+    --text-2: #5b5044;
+    --text-3: #7f7366;
+    --focus: rgba(60, 40, 10, 0.5);
+    --btn: #b07a12;
+    --btn-ink: #fffdf9;
+    --btn-2: #fffdf9;
+    --btn-2-line: rgba(60, 40, 10, 0.15);
+    --need: #b07a12;
+    --need-soft: rgba(224, 176, 86, 0.2);
+    --work: #5b5044;
+    --work-soft: rgba(91, 80, 68, 0.18);
+    --ok: #2d8048;
+    --ok-soft: rgba(45, 128, 72, 0.1);
+    --bad: #c4362a;
+    --bad-soft: rgba(196, 54, 42, 0.08);
+    --shadow: 0 12px 32px rgba(60, 40, 10, 0.12), 0 0 0 1px rgba(60, 40, 10, 0.1);
+    --scrim: rgba(60, 40, 10, 0.18);
     color-scheme: light;
   }
 }
@@ -293,27 +295,41 @@ kbd {
   width: 60%;
   height: 60%;
 }
+.av .pmark {
+  width: 62%;
+  height: 62%;
+}
+/* The ring sits just outside the avatar, so every state keeps its size. */
+.av::after {
+  content: "";
+  position: absolute;
+  inset: -3.5px;
+  border-radius: 50%;
+  border: 1.75px solid var(--ring, transparent);
+  pointer-events: none;
+}
 .av.needs {
-  outline: 1.5px solid var(--need);
-  outline-offset: 2px;
+  --ring: var(--need);
   color: var(--need);
 }
-.av.parked {
-  outline: 1.5px dashed var(--need);
-  outline-offset: 2px;
+.av.parked::after {
+  border-style: dashed;
+  border-color: var(--text-3);
 }
 .av.done {
-  outline: 1.5px solid color-mix(in srgb, var(--ok) 70%, transparent);
-  outline-offset: 2px;
+  --ring: color-mix(in srgb, var(--ok) 75%, transparent);
+}
+.av.err {
+  --ring: var(--bad);
 }
 .av.working::before {
   content: "";
   position: absolute;
   inset: -3.5px;
   border-radius: 50%;
-  border: 1.5px solid var(--work-soft);
-  border-top-color: var(--work);
-  animation: spin 2.8s linear infinite;
+  border: 1.75px solid var(--work);
+  border-left-color: transparent;
+  animation: spin 1.6s linear infinite;
 }
 .av.idle > *,
 .av.exited > * {
@@ -2929,5 +2945,245 @@ button.search-hit:hover {
   .chat-log .flash {
     animation: none;
     box-shadow: 0 0 0 1px var(--need);
+  }
+}
+
+/* ------------------------------------------------------------------ home (01-03) */
+
+.home {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6rem 2rem 1.5rem;
+}
+.home-in {
+  width: 100%;
+  max-width: 45rem;
+  margin: 0 auto;
+}
+.home-mark .logo {
+  width: 2.5rem;
+  height: 2.5rem;
+  margin-bottom: 0.875rem;
+  stroke: var(--text-3);
+}
+.home-h {
+  margin: 0 0 1rem;
+  color: var(--text);
+  font-size: 1.25rem;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+.home-h span {
+  display: block;
+  margin-top: 0.125rem;
+  color: var(--text-3);
+  font-size: 0.8125rem;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.cmp {
+  position: relative;
+  border-radius: 0.625rem;
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line);
+  transition: box-shadow 140ms var(--ease);
+}
+.cmp:focus-within {
+  box-shadow: inset 0 0 0 1px var(--line-2), 0 0 0 3px var(--hover);
+}
+.cmp-t {
+  display: block;
+  width: 100%;
+  min-height: 6rem;
+  padding: 0.875rem 1rem 0.25rem;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 0.875rem;
+  line-height: 1.55;
+}
+.cmp-t::placeholder {
+  color: var(--text-3);
+}
+.cmp-b {
+  display: flex;
+  align-items: center;
+  gap: 0.125rem;
+  padding: 0.375rem 0.5rem 0.5rem;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  height: 1.625rem;
+  padding: 0 0.5rem;
+  border-radius: var(--r-sm);
+  color: var(--text-2);
+  font-size: 0.75rem;
+  white-space: nowrap;
+  transition: background-color 140ms var(--ease);
+}
+.chip:not(.is-static):hover,
+.chip[aria-expanded="true"] {
+  background: var(--hover);
+  color: var(--text);
+}
+.chip .icon {
+  width: 0.875rem;
+  height: 0.875rem;
+  color: var(--text-3);
+}
+.chip .pmark {
+  width: 0.8125rem;
+  height: 0.8125rem;
+}
+.chip b {
+  font-weight: 500;
+  color: var(--text);
+}
+.chip .cv {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+.chip-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.125rem;
+  font-size: 0.6875rem;
+}
+.chip-branch .icon {
+  width: 0.6875rem;
+  height: 0.6875rem;
+}
+.send {
+  display: inline-grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  background: var(--btn);
+  color: var(--btn-ink);
+  transition: opacity 140ms var(--ease);
+}
+.send:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.send .icon {
+  width: 1rem;
+  height: 1rem;
+}
+.pop {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% - 0.25rem);
+  left: 0.375rem;
+  width: 22rem;
+  max-width: calc(100% - 0.75rem);
+  padding: 0.25rem;
+  border-radius: 0.625rem;
+  background: var(--float);
+  box-shadow: var(--shadow);
+}
+.pop.model {
+  left: 8rem;
+  width: 17rem;
+}
+.pop-in {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  height: 2rem;
+  padding: 0 0.5rem;
+  margin-bottom: 0.25rem;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-3);
+}
+.pop-in .icon {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex: none;
+}
+.pop-in input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+}
+.pop-h {
+  padding: 0.375rem 0.5rem 0.125rem;
+  color: var(--text-3);
+  font-size: 0.6875rem;
+  font-weight: 500;
+}
+.pop-o {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  height: 2rem;
+  padding: 0 0.5rem;
+  border-radius: var(--r);
+  text-align: left;
+  white-space: nowrap;
+}
+.pop-o:hover,
+.pop-o[aria-selected="true"] {
+  background: var(--hover);
+}
+.pop-o .icon,
+.pop-o .pmark {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex: none;
+  color: var(--text-3);
+}
+.pop-o .r {
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 0.6875rem;
+}
+.pop-o .ok {
+  color: var(--ok);
+}
+.home-err {
+  margin: 0.5rem 0 0;
+  color: var(--bad);
+}
+.home-rec {
+  margin-top: 2rem;
+}
+.home-rec-h {
+  display: flex;
+  align-items: center;
+  padding: 0 0.5rem 0.25rem;
+  color: var(--text-3);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+.home-rec-h .faint {
+  font-weight: 400;
+}
+.home-rec .ag {
+  height: 2.125rem;
+  padding-left: 0.5rem;
+}
+.home-w {
+  margin-left: auto;
+  padding-left: 0.5rem;
+  color: var(--text-3);
+  font-size: 0.6875rem;
+}
+@media (max-width: 40rem) {
+  .home {
+    padding: 2.5rem 1rem 1rem;
+  }
+  .home-w {
+    display: none;
   }
 }

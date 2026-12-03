@@ -29,6 +29,7 @@ import {
   leaves,
 } from "./protocol";
 import { usePrefs } from "./prefs";
+import { Home, type HomeStart } from "./home";
 import { Icon, Logo } from "./icons";
 import { SearchView } from "./search";
 import { type DeskView, Sidebar, shortPath } from "./sidebar";
@@ -652,9 +653,28 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     }
   }
 
+  /** Home's Send: an agent pane in the chosen folder with the first prompt. */
+  async function startFromHome(start: HomeStart): Promise<string | null> {
+    expectSpawn.current = true;
+    const result = await command({
+      op: "new_agent",
+      provider: start.provider,
+      cwd: start.cwd ?? undefined,
+      cwd_from: start.cwd ? null : focused,
+      prompt: start.prompt,
+      area: newArea(),
+    });
+    if ("Err" in result) {
+      expectSpawn.current = false;
+      return result.Err;
+    }
+    setDeskView("panes");
+    return null;
+  }
+
   function show(next: DeskView) {
     setDeskView(next);
-    if (phone) setPhoneView(next === "panes" ? "term" : next);
+    if (phone) setPhoneView(next === "panes" || next === "home" ? "term" : next);
   }
 
   useShortcuts({
@@ -1058,7 +1078,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
           )}
           {deskView === "schedules" && schedulesView}
           {deskView === "search" && search}
-          <div className="layout" ref={layoutBox} hidden={deskView !== "panes"}>
+          <div className="layout" ref={layoutBox} hidden={deskView !== "panes" || !workspace}>
             {workspace && (
               <Layout
                 node={workspace.root}
@@ -1070,10 +1090,15 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
                 onRatio={setRatio}
               />
             )}
-            {!workspace && live && (
-              <p className="empty muted">No workspaces. Press Ctrl+K to start one.</p>
-            )}
           </div>
+          {(deskView === "home" || (deskView === "panes" && !workspace && live)) && (
+            <Home
+              projects={projects}
+              env={env}
+              onStart={startFromHome}
+              onOpen={(_, pane) => openPane(pane)}
+            />
+          )}
         </section>
       </div>
       <footer className="statusbar">
