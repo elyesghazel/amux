@@ -28,12 +28,15 @@ export function safeHref(href: string): string | null {
 }
 
 const fence = /^ {0,3}(`{3,}|~{3,})\s*([\w+#.-]*)/;
-const heading = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
+// Every block regex stays linear: agent text can hold long lines built to
+// make overlapping quantifiers backtrack.
+const heading = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/;
 const bullet = /^( {0,3})([-*+])\s+(.*)$/;
 const ordered = /^( {0,3})(\d{1,9})[.)]\s+(.*)$/;
 const rule = /^ {0,3}([-*_])(\s*\1){2,}\s*$/;
 const quote = /^ {0,3}>\s?(.*)$/;
-const tableSep = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+// Tested against a trimmed line, so no leading or trailing whitespace runs.
+const tableSep = /^\|?\s*:?-{2,}:?(?:\s*\|\s*:?-{2,}:?)*\s*\|?$/;
 
 function cells(line: string): string[] {
   let s = line.trim();
@@ -64,7 +67,9 @@ export function parse(src: string, depth = 0): Block[] {
     }
     const h = heading.exec(line);
     if (h) {
-      out.push({ t: "h", level: h[1].length, c: inline(h[2]) });
+      // A closing run of #s is decoration; (^|\s) keeps this replace linear.
+      const text = (h[2] ?? "").trimEnd().replace(/(^|\s)#+$/, "").trimEnd();
+      out.push({ t: "h", level: h[1].length, c: inline(text) });
       i++;
       continue;
     }
@@ -107,7 +112,7 @@ export function parse(src: string, depth = 0): Block[] {
       });
       continue;
     }
-    if (line.includes("|") && i + 1 < lines.length && tableSep.test(lines[i + 1])) {
+    if (line.includes("|") && i + 1 < lines.length && tableSep.test(lines[i + 1].trim())) {
       const head = cells(line).map(inline);
       i += 2;
       const rows: Inline[][][] = [];

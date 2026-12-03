@@ -55,3 +55,19 @@ test("deep nesting is bounded", () => {
   inline("*".repeat(200000) + "`".repeat(1000) + "[a](".repeat(20000) + "_x".repeat(50000));
   assert.ok(Date.now() - t0 < 2000, "inline parsing stays near linear");
 });
+
+test("block regexes stay linear on hostile lines", () => {
+  const t0 = Date.now();
+  parse("# a" + " ".repeat(20000) + "x");
+  parse("a|b\n--" + " ".repeat(40000) + "x");
+  parse("a|b\n" + " ".repeat(40000) + "|--" + " ".repeat(40000) + "x");
+  parse("- ".repeat(20000) + "x\n" + "-".repeat(40000) + " x");
+  assert.ok(Date.now() - t0 < 1000, "block parsing stays near linear");
+});
+
+test("headings drop closing hashes only", () => {
+  assert.deepEqual(parse("## Title ##"), [{ t: "h", level: 2, c: [{ t: "text", v: "Title" }] }]);
+  assert.deepEqual(parse("# C#"), [{ t: "h", level: 1, c: [{ t: "text", v: "C#" }] }]);
+  assert.equal(parse("#nope")[0].t, "p");
+  assert.deepEqual(parse("| a |\n| --- |\n| 1 |")[0].t, "table");
+});
