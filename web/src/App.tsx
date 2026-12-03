@@ -4,6 +4,7 @@ import { Connection, type Status } from "./connection";
 import { Inbox, type InboxActions } from "./inbox";
 import { type Dismissal, activity, activityLabel, buildTree, dismissal, inboxItems, workspaceOf } from "./model";
 import { Overview } from "./overview";
+import { type ScheduleActions, Schedules } from "./schedules";
 import { Palette, type PaletteItem, Settings } from "./palette";
 import { PairForm, Unpaired, defaultLabel, takePairCode } from "./pair";
 import { Layout, type PaneHost } from "./panes";
@@ -17,6 +18,7 @@ import {
   type Presets,
   type ReplyResult,
   type Request,
+  type ScheduleMeta,
   type WorkspaceMeta,
   inputFrame,
   leaves,
@@ -122,6 +124,8 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
   const prefs = usePrefs();
   const [phoneView, setPhoneView] = useState<PhoneView>("inbox");
   const [deskView, setDeskView] = useState<DeskView>("panes");
+  const [schedules, setSchedules] = useState<ScheduleMeta[] | null>(null);
+  const [newSchedule, setNewSchedule] = useState(0);
   const [dialog, setDialog] = useState<"palette" | "settings" | null>(null);
   const [presets, setPresets] = useState<Presets | null>(null);
   const [pendingOpen, setPendingOpen] = useState<PaneId | null>(null);
@@ -187,6 +191,29 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     });
   }, []);
 
+  // Set below, once openPane exists.
+  const openPaneRef = useRef<(pane: PaneId) => void>(() => {});
+  const scheduleActions: ScheduleActions = useMemo(() => {
+    // Requests answer `{ok, error}` inside `Ok`.
+    const outcome = (result: ReplyResult): string | null => {
+      if ("Err" in result) return result.Err;
+      const value = result.Ok as { ok?: boolean; error?: string } | null;
+      return value?.ok ? null : (value?.error ?? "failed");
+    };
+    return {
+      save: async (schedule) => outcome(await request({ op: "schedule_save", schedule })),
+      remove: async (id) => outcome(await request({ op: "schedule_delete", id })),
+      runNow: async (id) => {
+        const result = await request({ op: "schedule_run", id });
+        const error = outcome(result);
+        if (error || !("Ok" in result)) return error;
+        const run = (result.Ok as { run?: { status?: string; reason?: string } }).run;
+        return run?.status === "skipped" || run?.status === "failed" ? `Not started: ${run.reason ?? run.status}` : null;
+      },
+      open: (pane) => openPaneRef.current(pane),
+    };
+  }, [request]);
+
   // One report per layout change: every visible pane of the workspace.
   const sendResize = useCallback(() => {
     const { workspace } = view.current;
@@ -251,6 +278,12 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
         switch (message.t) {
           case "welcome":
             setEnv(message.env);
+            // Older daemons don't know the message; they would drop us.
+            if (message.features?.includes("schedules")) conn.current?.send({ t: "schedule_subscribe" });
+            else setSchedules(null);
+            break;
+          case "schedules":
+            setSchedules(message.schedules);
             break;
           case "state":
             setWorkspaces(message.workspaces);
@@ -345,6 +378,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     },
     [workspaces, panes],
   );
+  openPaneRef.current = openPane;
 
   useEffect(() => {
     const open = (event: Event) => openPane((event as CustomEvent<PaneId>).detail);
@@ -545,7 +579,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
 
   function show(next: DeskView) {
     setDeskView(next);
-    if (phone) setPhoneView(next === "panes" ? "term" : next === "inbox" ? "inbox" : "overview");
+    if (phone) setPhoneView(next === "panes" ? "term" : next);
   }
 
   useShortcuts({
@@ -618,6 +652,34 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       ),
     ),
     { id: "overview", group: "View", label: "Overview", hint: "all agents", run: () => show("overview") },
+    {
+      id: "schedules",
+      group: "View",
+      label: "Schedules",
+      hint: schedules ? `${schedules.length} scheduled` : "",
+      run: () => show("schedules"),
+    },
+    ...(schedules
+      ? [
+          {
+            id: "new-schedule",
+            group: "Schedules",
+            label: "New schedule",
+            hint: "an agent on a cron schedule",
+            run: () => {
+              show("schedules");
+              setNewSchedule((n) => n + 1);
+            },
+          },
+          ...schedules.map((s) => ({
+            id: `run-schedule-${s.id}`,
+            group: "Schedules",
+            label: `Run ${s.name} now`,
+            hint: s.cron,
+            run: () => void scheduleActions.runNow(s.id).then((e) => e && setNotice(e)),
+          })),
+        ]
+      : []),
     { id: "inbox", group: "View", label: "Inbox", hint: `${items.length} waiting`, run: () => show("inbox") },
     { id: "panes", group: "View", label: "Terminals", run: () => show("panes") },
     { id: "settings", group: "Settings", label: "Settings", opens: true, run: () => setDialog("settings") },
@@ -646,6 +708,15 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     </>
   );
   const overview = <Overview projects={projects} live={live} actions={inboxActions} />;
+  const schedulesView = (
+    <Schedules
+      schedules={schedules}
+      presets={(presets?.presets ?? []).filter((p) => p.agent).map((p) => p.name)}
+      live={live}
+      actions={scheduleActions}
+      create={newSchedule}
+    />
+  );
 
   const banners = (
     <>
@@ -703,6 +774,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
         onWorkspace={(id) => setWsId(id)}
         inbox={inbox}
         overview={overview}
+        schedules={schedulesView}
         onPalette={() => setDialog("palette")}
         banners={banners}
         footer={footer}
@@ -715,7 +787,13 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
   const tally = (a: string) => allPanes.filter((x) => x === a).length;
   const project = projects.find((p) => p.workspaces.some((w) => w.ws.id === wsId));
   const crumb =
-    deskView === "inbox" ? "Inbox" : deskView === "overview" ? "All agents" : (wsLabel ?? "No workspace");
+    deskView === "inbox"
+      ? "Inbox"
+      : deskView === "overview"
+        ? "All agents"
+        : deskView === "schedules"
+          ? "Schedules"
+          : (wsLabel ?? "No workspace");
 
   return (
     <div className="app">
@@ -789,6 +867,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
           }}
           onPane={(_, pane) => openPane(pane)}
           onView={setDeskView}
+          schedules={schedules ? schedules.length : null}
           onSearch={() => setDialog("palette")}
           footer={deskFooter}
         />
@@ -828,6 +907,13 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
           )}
           {deskView === "inbox" && inbox}
           {deskView === "overview" && overview}
+          {deskView === "schedules" && (
+            <div className="view-head">
+              <span className="view-title">Schedules</span>
+              <span className="faint">Agents started on a schedule, with their runs</span>
+            </div>
+          )}
+          {deskView === "schedules" && schedulesView}
           <div className="layout" ref={layoutBox} hidden={deskView !== "panes"}>
             {workspace && (
               <Layout

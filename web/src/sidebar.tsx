@@ -13,7 +13,7 @@ export function shortPath(path: string): string {
   return parts.length > 3 ? `…/${parts.slice(-2).join("/")}` : path;
 }
 
-export type DeskView = "panes" | "inbox" | "overview";
+export type DeskView = "panes" | "inbox" | "overview" | "schedules";
 
 /** A round avatar whose ring shows the state: amber needs you, a turning arc
  * while working, green when done. A chat bubble for agent panes, a prompt for
@@ -31,6 +31,8 @@ interface SidebarProps {
   projects: ProjectView[];
   items: InboxItem[];
   view: DeskView;
+  /** How many schedules; null when the daemon has none (older). */
+  schedules: number | null;
   selectedWs: number | null;
   focused: PaneId | null;
   onWorkspace(ws: number): void;
@@ -76,6 +78,19 @@ export function Sidebar(props: SidebarProps) {
           <span className="nav-name">Inbox</span>
           {items.length > 0 ? <span className="count">{items.length}</span> : <span className="faint num">0</span>}
         </button>
+        {props.schedules !== null && (
+          <button
+            type="button"
+            className="nav-row"
+            data-view="schedules"
+            aria-current={view === "schedules" ? "page" : undefined}
+            onClick={() => props.onView(view === "schedules" ? "panes" : "schedules")}
+          >
+            <Icon name="clock" />
+            <span className="nav-name">Schedules</span>
+            <span className="faint num">{props.schedules}</span>
+          </button>
+        )}
       </nav>
       {items.length > 0 && (
         <section className="needs-list" aria-label="Needs you">

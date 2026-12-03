@@ -8,7 +8,7 @@ import { PaneBox, type PaneHost } from "./panes";
 import type { PaneId, PaneMeta } from "./protocol";
 import { AgentTree } from "./sidebar";
 
-export type PhoneView = "inbox" | "overview" | "agents" | "term";
+export type PhoneView = "inbox" | "overview" | "schedules" | "agents" | "term";
 
 interface PhoneProps {
   view: PhoneView;
@@ -29,6 +29,7 @@ interface PhoneProps {
   onWorkspace(ws: number): void;
   inbox: ReactNode;
   overview: ReactNode;
+  schedules: ReactNode;
   onPalette(): void;
   banners: ReactNode;
   footer: ReactNode;
@@ -55,11 +56,18 @@ export function Phone(props: PhoneProps) {
   const tabs: { id: PhoneView; label: string; icon: IconName; count?: number }[] = [
     { id: "inbox", label: "Inbox", icon: "inbox", count: props.items.length },
     { id: "overview", label: "Overview", icon: "grid" },
+    { id: "schedules", label: "Schedules", icon: "clock" },
     { id: "agents", label: "Agents", icon: "users" },
     { id: "term", label: "Terminal", icon: "term" },
   ];
   const state = current ? activity(current) : "idle";
-  const titles: Record<PhoneView, string> = { inbox: "Inbox", overview: "Overview", agents: "Agents", term: "Terminal" };
+  const titles: Record<PhoneView, string> = {
+    inbox: "Inbox",
+    overview: "Overview",
+    schedules: "Schedules",
+    agents: "Agents",
+    term: "Terminal",
+  };
   const menu = (
     <button type="button" className="icon-btn menu" aria-label="Commands" onClick={props.onPalette}>
       <Icon name="search" />
@@ -95,6 +103,7 @@ export function Phone(props: PhoneProps) {
 
       {view === "inbox" && props.inbox}
       {view === "overview" && props.overview}
+      {view === "schedules" && props.schedules}
 
       {view === "agents" && (
         <div className="phone-agents">

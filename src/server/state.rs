@@ -569,7 +569,7 @@ impl Server {
                 env: self.env.clone(),
                 client_id: id,
                 instance: self.instance.clone(),
-                features: vec!["agents".into()],
+                features: vec!["agents".into(), "schedules".into()],
             },
         );
         self.send_to(id, self.state_message());

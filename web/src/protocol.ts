@@ -120,7 +120,8 @@ export type ServerMsg =
   | { t: "reply"; id: number; result: ReplyResult }
   | { t: "spawned"; pane: PaneId; activate: boolean; agent: boolean }
   | { t: "exited"; pane: PaneId; code: number }
-  | { t: "agent_events"; pane: PaneId; agent: string; reset: boolean; events: AgentEvent[] };
+  | { t: "agent_events"; pane: PaneId; agent: string; reset: boolean; events: AgentEvent[] }
+  | { t: "schedules"; schedules: ScheduleMeta[] };
 
 export type Command =
   | {
@@ -163,11 +164,52 @@ export type AgentDecision = "allow" | "deny" | "always";
 export type Request =
   | { op: "read"; pane: PaneId; lines?: number }
   | { op: "send"; pane: PaneId; text: string; enter: boolean }
-  | { op: "presets" };
+  | { op: "presets" }
+  | { op: "schedule_save"; schedule: ScheduleSpec }
+  | { op: "schedule_delete"; id: number }
+  | { op: "schedule_run"; id: number };
+
+/** A schedule as created or edited (#26): an agent preset, a prompt and a
+ * folder, on a five-field cron expression in the daemon's local time. */
+export interface ScheduleSpec {
+  id?: number;
+  name: string;
+  cron: string;
+  preset: string;
+  prompt: string;
+  cwd: string;
+  enabled: boolean;
+}
+
+export type RunStatus = "running" | "needs_you" | "done" | "failed" | "limit" | "skipped";
+
+export interface RunMeta {
+  id: number;
+  schedule: number;
+  scheduled_ms: number;
+  started_ms: number;
+  ended_ms?: number;
+  status: RunStatus;
+  manual?: boolean;
+  reason?: string;
+  agent?: string;
+  /** The run's pane, while it is open. */
+  pane?: PaneId;
+  /** The agent's last message (agent output: untrusted). */
+  summary?: string;
+}
+
+export interface ScheduleMeta extends ScheduleSpec {
+  id: number;
+  /** Unix ms. */
+  next_run?: number;
+  /** Newest first. */
+  runs: RunMeta[];
+}
 
 /** The `presets` reply. */
 export interface Presets {
-  presets: { name: string; command: string[] }[];
+  presets: { name: string; command: string[]; agent?: string | null }[];
   default: string;
 }
 
@@ -189,7 +231,8 @@ export type ClientMsg =
   | ({ t: "cmd"; id: number } & Command)
   | { t: "request"; id: number; req: Request }
   | { t: "agent_subscribe"; panes: { id: PaneId; agent?: string; after?: number }[] }
-  | { t: "agent_unsubscribe"; panes: PaneId[] };
+  | { t: "agent_unsubscribe"; panes: PaneId[] }
+  | { t: "schedule_subscribe" };
 
 export interface Frame {
   kind: number;

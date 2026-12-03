@@ -1,0 +1,359 @@
+// Scheduled agents (#26): the list with next run and enable toggle, a form to
+// create or edit one, and each schedule's run history. A run opens its pane.
+
+import { type FormEvent, useEffect, useState } from "react";
+
+import { visible } from "./agent";
+import { Icon } from "./icons";
+import { shortTime } from "./model";
+import type { PaneId, RunMeta, RunStatus, ScheduleMeta, ScheduleSpec } from "./protocol";
+
+export interface ScheduleActions {
+  /** Create or edit; resolves to an error message or null. */
+  save(spec: ScheduleSpec): Promise<string | null>;
+  remove(id: number): Promise<string | null>;
+  runNow(id: number): Promise<string | null>;
+  open(pane: PaneId): void;
+}
+
+interface Props {
+  schedules: ScheduleMeta[] | null;
+  /** Agent presets a schedule can start. */
+  presets: string[];
+  live: boolean;
+  actions: ScheduleActions;
+  /** Bumped to open an empty form (palette "New schedule"). */
+  create: number;
+}
+
+const statusLabel: Record<RunStatus, string> = {
+  running: "running",
+  needs_you: "needs you",
+  done: "done",
+  failed: "failed",
+  limit: "usage limit",
+  skipped: "skipped",
+};
+
+/** The pill class: the app's state colours. */
+const statusClass: Record<RunStatus, string> = {
+  running: "working",
+  needs_you: "needs",
+  done: "done",
+  failed: "failed",
+  limit: "parked",
+  skipped: "idle",
+};
+
+type When = "daily" | "weekdays" | "hourly" | "cron";
+
+/** Read a cron expression back as one of the form's presets. */
+function parseWhen(cron: string): { when: When; time: string } {
+  const daily = /^(\d{1,2}) (\d{1,2}) \* \* (\*|1-5)$/.exec(cron.trim());
+  if (daily) {
+    const time = `${daily[2].padStart(2, "0")}:${daily[1].padStart(2, "0")}`;
+    return { when: daily[3] === "*" ? "daily" : "weekdays", time };
+  }
+  if (cron.trim() === "0 * * * *" || cron.trim() === "@hourly") return { when: "hourly", time: "09:00" };
+  return { when: "cron", time: "09:00" };
+}
+
+function buildCron(when: When, time: string, cron: string): string {
+  const [h, m] = time.split(":").map((n) => Number.parseInt(n, 10));
+  switch (when) {
+    case "daily":
+      return `${m} ${h} * * *`;
+    case "weekdays":
+      return `${m} ${h} * * 1-5`;
+    case "hourly":
+      return "0 * * * *";
+    case "cron":
+      return cron.trim();
+  }
+}
+
+/** A schedule's timing for people. */
+export function describeCron(cron: string): string {
+  const { when, time } = parseWhen(cron);
+  if (when === "daily") return `Daily at ${time}`;
+  if (when === "weekdays") return `Weekdays at ${time}`;
+  if (when === "hourly") return "Hourly";
+  return cron;
+}
+
+function dateTime(ms: number): string {
+  return new Date(ms).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+export function Schedules({ schedules, presets, live, actions, create }: Props) {
+  const [editing, setEditing] = useState<ScheduleSpec | null>(null);
+  const blank = (): ScheduleSpec => ({
+    name: "",
+    cron: "0 9 * * *",
+    preset: presets[0] ?? "",
+    prompt: "",
+    cwd: "",
+    enabled: true,
+  });
+  useEffect(() => {
+    if (create > 0) setEditing(blank());
+    // Only a new request opens the form.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [create]);
+
+  if (schedules === null) {
+    return <p className="empty muted">This perch has no schedules (update the daemon).</p>;
+  }
+  return (
+    <div className="schedules">
+      <div className="sched-bar">
+        <span className="faint">
+          {schedules.length === 0 ? "No schedules yet." : `${schedules.length} schedule${schedules.length > 1 ? "s" : ""}`}
+        </span>
+        <button
+          type="button"
+          className="button primary"
+          disabled={!live || editing !== null}
+          onClick={() => setEditing(blank())}
+        >
+          <Icon name="plus" />
+          New schedule
+        </button>
+      </div>
+      {editing && (
+        <ScheduleForm
+          initial={editing}
+          presets={presets}
+          live={live}
+          onSave={async (spec) => {
+            const error = await actions.save(spec);
+            if (!error) setEditing(null);
+            return error;
+          }}
+          onCancel={() => setEditing(null)}
+        />
+      )}
+      <ul className="sched-list">
+        {schedules.map((s) => (
+          <ScheduleCard key={s.id} schedule={s} live={live} actions={actions} onEdit={() => setEditing({ ...s })} />
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function ScheduleCard({
+  schedule: s,
+  live,
+  actions,
+  onEdit,
+}: {
+  schedule: ScheduleMeta;
+  live: boolean;
+  actions: ScheduleActions;
+  onEdit(): void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState(false);
+  const [all, setAll] = useState(false);
+  async function act(p: Promise<string | null>) {
+    setError(null);
+    setError(await p);
+  }
+  const { runs, next_run, ...spec } = s;
+  const shown = all ? runs : runs.slice(0, 5);
+  return (
+    <li className={`sched-card${s.enabled ? "" : " off"}`} data-schedule={s.id}>
+      <div className="sched-head">
+        <Icon name="clock" />
+        <span className="title">{visible(s.name)}</span>
+        <label className="switch">
+          <input
+            type="checkbox"
+            checked={s.enabled}
+            disabled={!live}
+            onChange={(e) => void act(actions.save({ ...spec, enabled: e.target.checked }))}
+          />
+          <span>{s.enabled ? "On" : "Off"}</span>
+        </label>
+      </div>
+      <p className="sched-when">
+        <span>{describeCron(s.cron)}</span>
+        <span className="faint">
+          {s.enabled && next_run ? `next ${dateTime(next_run)}` : s.enabled ? "no next run" : "paused"}
+        </span>
+      </p>
+      <p className="sched-where muted">
+        <span>{visible(s.preset)}</span>
+        <code>{visible(s.cwd)}</code>
+      </p>
+      <p className="sched-prompt">{visible(s.prompt)}</p>
+      <div className="actions">
+        <button type="button" className="button quiet" disabled={!live} onClick={() => void act(actions.runNow(s.id))}>
+          Run now
+        </button>
+        <button type="button" className="button quiet" disabled={!live} onClick={onEdit}>
+          Edit
+        </button>
+        {confirm ? (
+          <button type="button" className="button deny" disabled={!live} onClick={() => void act(actions.remove(s.id))}>
+            Delete with history
+          </button>
+        ) : (
+          <button type="button" className="button quiet" disabled={!live} onClick={() => setConfirm(true)}>
+            Delete
+          </button>
+        )}
+      </div>
+      {error && <p className="error">{error}</p>}
+      {runs.length > 0 && (
+        <ol className="runs" aria-label={`Runs of ${s.name}`}>
+          {shown.map((r) => (
+            <RunRow key={r.id} run={r} open={actions.open} />
+          ))}
+        </ol>
+      )}
+      {runs.length > 5 && (
+        <button type="button" className="link" onClick={() => setAll(!all)}>
+          {all ? "Fewer runs" : `All ${runs.length} runs`}
+        </button>
+      )}
+    </li>
+  );
+}
+
+function RunRow({ run, open }: { run: RunMeta; open(pane: PaneId): void }) {
+  const text = run.reason ?? run.summary ?? (run.status === "running" ? "working" : "");
+  const body = (
+    <>
+      <span className={`pill ${statusClass[run.status]}`}>{statusLabel[run.status]}</span>
+      <span className="run-time">
+        {shortTime(run.started_ms / 1000)}
+        {run.manual ? " · by hand" : ""}
+      </span>
+      <span className="run-text">{visible(text)}</span>
+    </>
+  );
+  return (
+    <li>
+      {run.pane !== undefined ? (
+        <button type="button" className="run" title="Open its pane" onClick={() => open(run.pane as PaneId)}>
+          {body}
+        </button>
+      ) : (
+        <div className="run" title={run.agent ? "Its pane was closed" : undefined}>
+          {body}
+        </div>
+      )}
+    </li>
+  );
+}
+
+function ScheduleForm({
+  initial,
+  presets,
+  live,
+  onSave,
+  onCancel,
+}: {
+  initial: ScheduleSpec;
+  presets: string[];
+  live: boolean;
+  onSave(spec: ScheduleSpec): Promise<string | null>;
+  onCancel(): void;
+}) {
+  const parsed = parseWhen(initial.cron);
+  const [name, setName] = useState(initial.name);
+  const [when, setWhen] = useState<When>(parsed.when);
+  const [time, setTime] = useState(parsed.time);
+  const [cron, setCron] = useState(initial.cron);
+  const [preset, setPreset] = useState(initial.preset || presets[0] || "");
+  const [cwd, setCwd] = useState(initial.cwd);
+  const [prompt, setPrompt] = useState(initial.prompt);
+  const [enabled, setEnabled] = useState(initial.enabled);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(
+      await onSave({ id: initial.id, name, cron: buildCron(when, time, cron), preset, prompt, cwd, enabled }),
+    );
+    setBusy(false);
+  }
+  return (
+    <form className="sched-form" onSubmit={submit}>
+      <span className="view-title">{initial.id ? "Edit schedule" : "New schedule"}</span>
+      <label>
+        <span>Name</span>
+        <input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} required />
+      </label>
+      <div className="sched-row">
+        <label>
+          <span>When</span>
+          <select value={when} onChange={(e) => setWhen(e.target.value as When)}>
+            <option value="daily">Daily at</option>
+            <option value="weekdays">Weekdays at</option>
+            <option value="hourly">Hourly</option>
+            <option value="cron">Cron expression</option>
+          </select>
+        </label>
+        {(when === "daily" || when === "weekdays") && (
+          <label>
+            <span>Time</span>
+            <input type="time" value={time} onChange={(e) => setTime(e.target.value)} required />
+          </label>
+        )}
+        {when === "cron" && (
+          <label className="grow">
+            <span>Minute hour day month weekday</span>
+            <input className="mono" value={cron} onChange={(e) => setCron(e.target.value)} required />
+          </label>
+        )}
+      </div>
+      <div className="sched-row">
+        <label>
+          <span>Agent preset</span>
+          <select value={preset} onChange={(e) => setPreset(e.target.value)} required>
+            {presets.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="grow">
+          <span>Folder</span>
+          <input
+            className="mono"
+            value={cwd}
+            onChange={(e) => setCwd(e.target.value)}
+            placeholder="/path/to/project"
+            required
+          />
+        </label>
+      </div>
+      <label>
+        <span>Prompt</span>
+        <textarea value={prompt} rows={4} onChange={(e) => setPrompt(e.target.value)} required />
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+        <span>On</span>
+      </label>
+      <p className="faint">
+        Local time of the machine perch runs on. Approvals still wait in the inbox; a run never approves by itself.
+      </p>
+      {error && <p className="error">{error}</p>}
+      <div className="actions">
+        <button type="submit" className="button primary" disabled={!live || busy}>
+          Save
+        </button>
+        <button type="button" className="button quiet" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
