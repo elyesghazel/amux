@@ -112,8 +112,11 @@ is refused, and the stdio prompt flag is always passed, because without it a str
 without asking). The daemon sends `control_request{subtype:"initialize"}` on start, turns the agent's messages
 into provider-neutral events and also renders them as plain text into the pane's vt100 screen, so the TUI and
 older clients show an agent pane like any terminal (typing a line and Enter sends it as a prompt, Ctrl+C
-interrupts). Agent output never reaches a terminal unfiltered: control characters and bidi overrides are
-stripped before rendering. A `can_use_tool` control request is held by `request_id` until answered; it blocks
+interrupts). Agent output never reaches a terminal unfiltered: control characters, bidi embeddings,
+overrides and isolates (U+202A-202E, U+2066-2069), zero-width characters and direction marks
+(U+200B-200F) and U+FEFF are shown as `<U+XXXX>` instead of being passed through or silently dropped. Summaries
+in rings mark them the same way, and the web client marks the invisible ones in every agent string it shows
+(chat, tool input and output, descriptions, suggestions, inbox, overview, sidebar). A `can_use_tool` control request is held by `request_id` until answered; it blocks
 only that agent.
 
 - Trusted folders: `claude -p` skips Claude Code's own trust dialog, so perch keeps its own list,

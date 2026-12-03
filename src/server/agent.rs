@@ -791,19 +791,41 @@ pub fn clip_json(value: &Value, max: usize) -> Value {
     }
 }
 
-/// Text safe to write into a terminal: no control characters except newlines.
+/// Text safe to write into a terminal: no control characters except
+/// newlines; every other control and invisible character shows as `<U+XXXX>`.
 pub fn plain(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
             '\n' => out.push_str("\r\n"),
             '\t' => out.push_str("    "),
-            c if c.is_control() => {}
-            // Bidi overrides can disguise what a command does.
-            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {}
-            c => out.push(c),
+            c => push_visible(&mut out, c),
         }
     }
+    out
+}
+
+/// Characters that change how text around them looks without showing
+/// themselves: bidi embeddings, overrides and isolates (which can make
+/// `rm -rf ~ #txt.exe` read differently), zero-width spaces and joiners,
+/// direction marks and the byte order mark.
+pub fn invisible(c: char) -> bool {
+    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200b}'..='\u{200f}' | '\u{feff}')
+}
+
+fn push_visible(out: &mut String, c: char) {
+    if c.is_control() || invisible(c) {
+        out.push_str(&format!("<U+{:04X}>", c as u32));
+    } else {
+        out.push(c);
+    }
+}
+
+/// `s` with control and invisible characters marked as `<U+XXXX>`, for
+/// one-line texts shown outside the terminal (rings, the inbox).
+pub fn visible(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    s.chars().for_each(|c| push_visible(&mut out, c));
     out
 }
 
@@ -820,7 +842,7 @@ pub fn summary(input: &Value) -> String {
     ] {
         if let Some(s) = input.get(key).and_then(Value::as_str) {
             let mut lines = s.lines();
-            let first = clip(lines.next().unwrap_or(""), 200);
+            let first = visible(&clip(lines.next().unwrap_or(""), 200));
             let more = lines.count();
             return if more > 0 {
                 format!(
@@ -832,7 +854,7 @@ pub fn summary(input: &Value) -> String {
             };
         }
     }
-    clip(&input.to_string(), 200)
+    visible(&clip(&input.to_string(), 200))
 }
 
 /// Whether any string in `value` spans several lines.
@@ -1189,7 +1211,20 @@ mod tests {
         assert!(!out.contains('\x07'));
         assert!(!out.contains('\u{9b}'));
         assert!(!out.contains('\u{202e}'));
-        assert!(out.contains("ok]0;pwned[2J31mtxt.exe\r\nnext"));
+        assert_eq!(
+            out,
+            "ok<U+001B>]0;pwned<U+0007><U+001B>[2J<U+009B>31m<U+202E>txt.exe\r\nnext"
+        );
+        // Zero-width and direction marks are shown, not kept or dropped.
+        for c in [
+            '\u{200b}', '\u{200f}', '\u{2066}', '\u{2069}', '\u{feff}', '\u{202a}',
+        ] {
+            let marked = plain(&format!("a{c}b"));
+            assert_eq!(marked, format!("a<U+{:04X}>b", c as u32));
+        }
+        // Summaries (rings, the inbox) mark them too, and a lone \r.
+        let input = json!({"command": "ls \u{202e}cod.exe\rrm -rf ~"});
+        assert_eq!(summary(&input), "ls <U+202E>cod.exe<U+000D>rm -rf ~");
         let event = json!({"kind": "text", "text": "\x1b[31mred"});
         assert!(!render(&event).contains("\x1b[31m"));
     }
