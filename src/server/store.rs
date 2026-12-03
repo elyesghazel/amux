@@ -18,7 +18,7 @@ use rusqlite::{Connection, params};
 use super::agent::AgentSpec;
 
 /// Events kept per agent; older ones are pruned.
-const KEEP_EVENTS: u64 = 50_000;
+pub(super) const KEEP_EVENTS: u64 = 50_000;
 /// Prune every this many events.
 const PRUNE_EVERY: u64 = 1_000;
 /// Closed agents are kept this long (for later history search), then dropped.
@@ -70,8 +70,11 @@ CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value INTEGER NOT NULL
 );
-PRAGMA user_version = 4;
 ";
+
+/// Schema version: 2 added `agents.legs` (#55), 3 `agents.parked_limit`
+/// (#31), 4 the schedules (#26), 5 the search index (#29).
+const VERSION: i64 = 5;
 
 /// An agent that was open when the daemon stopped.
 pub struct StoredAgent {
@@ -89,7 +92,9 @@ pub struct StoredAgent {
 }
 
 pub struct Store {
-    db: Connection,
+    pub(super) db: Connection,
+    /// Where the file is, for the search thread's own connection.
+    pub path: PathBuf,
     failed: bool,
     /// Bytes appended per agent since its total was last checked.
     unchecked: HashMap<String, u64>,
@@ -127,11 +132,18 @@ impl Store {
             file.set_permissions(Permissions::from_mode(0o600))?;
         }
         drop(file);
-        let db = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let mut db =
+            Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         // Deleted events are overwritten with zeros, not left in free pages.
         db.pragma_update(None, "secure_delete", "ON")?;
+        // An event replaced in place leaves the search index through the
+        // delete trigger too.
+        db.pragma_update(None, "recursive_triggers", "ON")?;
+        // The search thread reads in parallel; a checkpoint waits for it.
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         db.execute_batch(SCHEMA)
             .context("creating the agent store")?;
         // Version 2 (#55): the providers a thread was handed between.
@@ -159,8 +171,16 @@ impl Store {
             [],
         )
         .context("upgrading the agent store")?;
+        // Version 5 (#29): the search index, built from the events already
+        // stored. Idempotent, so an older perch that set the version back
+        // only makes the next start index again.
+        if version < VERSION {
+            super::search::migrate(&mut db).context("building the search index")?;
+            db.pragma_update(None, "user_version", VERSION)?;
+        }
         let store = Self {
             db,
+            path: path.to_path_buf(),
             failed: false,
             unchecked: HashMap::new(),
             keep_bytes: KEEP_BYTES,
@@ -338,12 +358,24 @@ impl Store {
                 Some(agent) => tx.execute("DELETE FROM events WHERE agent = ?1", params![agent])?,
                 None => {
                     tx.execute("DELETE FROM agents WHERE closed_ms IS NOT NULL", [])?;
+                    // The whole index at once instead of event by event in
+                    // the delete trigger.
+                    super::search::clear(&tx)?;
                     tx.execute("DELETE FROM events", [])?
                 }
             };
             tx.commit()?;
-            self.db
-                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+            // A reader (the search thread) can hold the log; the busy timeout
+            // waits for it, and a log that still could not be emptied is an error.
+            let busy: i64 = self
+                .db
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+            if busy != 0 {
+                return Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                    Some("the write-ahead log is in use; purge again".into()),
+                ));
+            }
             Ok::<_, rusqlite::Error>(deleted)
         })();
         match agent {

@@ -12,6 +12,7 @@ mod listen;
 mod remote;
 mod resume;
 mod schedules;
+mod search;
 mod session;
 mod state;
 mod store;
@@ -62,6 +63,8 @@ enum ServerEvent {
     AgentExited(PaneId, u64),
     /// A worker thread finished a git worktree step (#40).
     Worktree(Box<worktree::Job>),
+    /// A search finished for a client's `request{id}`.
+    SearchDone(ClientId, u64, Value),
 }
 
 /// `local` is the auto-started daemon, which never opens TCP.
@@ -225,6 +228,22 @@ fn run(
                     id: request,
                     command,
                 } => server.client_cmd(id, request, command),
+                ClientMsg::Request {
+                    id: request,
+                    req: Request::Search(search),
+                } => {
+                    if let Some(response) =
+                        server.search_async(search, search::Reply::Client(id, request))
+                    {
+                        server.send_to(
+                            id,
+                            ServerMsg::Reply {
+                                id: request,
+                                result: Ok(response),
+                            },
+                        );
+                    }
+                }
                 ClientMsg::Request { id: request, req } => {
                     if req.refused_in_pane() && server.client_in_pane(id) {
                         let error = worktree::in_pane_error(&req);
@@ -264,6 +283,24 @@ fn run(
                 server.answer(req, worktree::Reply::Socket(reply))
             }
             Ok(ServerEvent::Worktree(job)) => server.worktree_done(*job),
+            Ok(ServerEvent::Request(Request::Search(search), reply)) => {
+                if let Some(response) =
+                    server.search_async(search, search::Reply::Line(reply.clone()))
+                {
+                    let _ = reply.send(response);
+                }
+            }
+            Ok(ServerEvent::SearchDone(client, request, response)) => {
+                if server.has_client(client) {
+                    server.send_to(
+                        client,
+                        ServerMsg::Reply {
+                            id: request,
+                            result: Ok(response),
+                        },
+                    );
+                }
+            }
             Ok(ServerEvent::Request(req, reply)) => {
                 let response = server.request(req);
                 if server.should_exit() {

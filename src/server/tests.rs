@@ -53,6 +53,15 @@ impl TestDaemon {
     }
 
     fn start_inner(configure: impl FnOnce(&Path) -> Config, tcp: bool) -> Self {
+        Self::start_full(configure, tcp, |_| None)
+    }
+
+    /// `store` may open an agent store in the daemon's dir.
+    fn start_full(
+        configure: impl FnOnce(&Path) -> Config,
+        tcp: bool,
+        store: impl FnOnce(&Path) -> Option<store::Store>,
+    ) -> Self {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -61,11 +70,12 @@ impl TestDaemon {
         let socket = dir.join("test.sock");
         let path = socket.clone();
         let cfg = configure(&dir);
+        let store = store(&dir);
         let daemon = Self {
             socket,
             thread: Some(thread::spawn(move || {
                 let devices = tcp.then(|| path.with_file_name("devices.toml"));
-                serve_at(cfg, "test".into(), path, devices, None)
+                serve_at(cfg, "test".into(), path, devices, store)
             })),
         };
         let deadline = Instant::now() + TIMEOUT;
@@ -2283,6 +2293,86 @@ with open(sys.argv[2], "w") as out:
             .unwrap();
         let checked = reply(&mut full, 4);
         assert!(!checked.contains("view-only"), "{checked}");
+    }
+
+    #[test]
+    fn search_runs_on_its_thread_for_full_devices_and_the_socket_only() {
+        // A closed agent's history in the store (it is not restored as a pane).
+        let daemon = TestDaemon::start_full(
+            |_| {
+                let mut cfg = Config::default();
+                cfg.server.exit_when_empty = false;
+                cfg.server.listen = Some("127.0.0.1:0".into());
+                cfg
+            },
+            true,
+            |dir| {
+                std::fs::create_dir_all(dir).unwrap();
+                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+                let mut store = store::Store::open(&store::Store::path(dir, "test")).unwrap();
+                let spec = super::super::agent::AgentSpec {
+                    provider: "codex".into(),
+                    program: vec!["codex".into()],
+                    cwd: Some(dir.to_path_buf()),
+                    env: Vec::new(),
+                    model: None,
+                    permission_mode: "default".into(),
+                    project_settings: false,
+                };
+                store.add_agent("old", "codex-agent", &spec, 1);
+                let body = r#"{"kind":"tool_result","tool_use_id":"t","is_error":false,"text":"token qqgamma","provider":"codex","id":1,"ts":5}"#;
+                store.append(
+                    "old",
+                    &[store::Row {
+                        id: 1,
+                        ts: 5,
+                        kind: "tool_result",
+                        body,
+                    }],
+                    &[],
+                    &[],
+                );
+                store.close_agent("old", 6);
+                Some(store)
+            },
+        );
+        let search = || {
+            Request::Search(crate::proto::SearchReq {
+                query: "qqgamma".into(),
+                ..Default::default()
+            })
+        };
+
+        // The local socket (perch search).
+        let reply = daemon.legacy(r#"{"op":"search","query":"qqgamma"}"#);
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["results"][0]["agent"], "old");
+        assert_eq!(reply["results"][0]["closed"], true);
+        assert_eq!(reply["results"][0]["marks"], json!([[6, 13]]));
+
+        // A full device over TCP.
+        let (full_token, authority) = pair(&daemon, "laptop", "full");
+        let mut full = attach(&authority, &full_token);
+        let reply = request(&mut full, 7, search());
+        assert_eq!(reply["results"][0]["snippet"], "token qqgamma", "{reply}");
+
+        // A view device may watch open panes but not read history.
+        let (view_token, _) = pair(&daemon, "viewer", "view");
+        let mut view = attach(&authority, &view_token);
+        view.send(
+            transport::encode_client(&ClientMsg::Request {
+                id: 8,
+                req: search(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let refused = loop {
+            if let ServerMsg::Reply { id: 8, result } = receive(&mut view) {
+                break result.unwrap_err();
+            }
+        };
+        assert!(refused.contains("view-only"), "{refused}");
     }
 
     #[test]

@@ -94,6 +94,8 @@ pub(super) struct Server {
     pub(super) clock: Option<u64>,
     /// Local time for schedules and reset times (tests use UTC).
     pub(super) zone: super::cron::Zone,
+    /// The search thread, started by the first search (#29).
+    pub(super) searcher: Option<super::search::Searcher>,
 }
 
 impl Server {
@@ -134,6 +136,7 @@ impl Server {
             schedules: Default::default(),
             clock: None,
             zone: super::cron::local,
+            searcher: None,
         }
     }
 

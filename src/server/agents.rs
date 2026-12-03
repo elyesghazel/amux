@@ -36,7 +36,8 @@ impl Server {
             | Request::NewWorktree { .. }
             | Request::Worktrees
             | Request::WorktreeInfo { .. }
-            | Request::CloseWorkspace { .. } => (None, None),
+            | Request::CloseWorkspace { .. }
+            | Request::Search(_) => (None, None),
         };
         if let Err(e) = self.verify_caller(from, token) {
             return err(e);
@@ -106,6 +107,7 @@ impl Server {
                     .collect();
                 json!({ "ok": true, "panes": panes })
             }
+            Request::Search(search) => self.search(search),
             Request::Presets => {
                 let presets: Vec<Value> = self
                     .cfg
