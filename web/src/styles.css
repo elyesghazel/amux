@@ -1607,6 +1607,23 @@ kbd {
 .field input[aria-invalid="true"] {
   border-color: var(--bad);
 }
+.wt-trust {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin: 0.5rem 0 0;
+  color: var(--text-2);
+}
+.wt-trust .icon {
+  flex: none;
+  margin-top: 0.125rem;
+}
+.wt-trust.trusted .icon {
+  color: var(--ok);
+}
+.wt-trust.untrusted .icon {
+  color: var(--need);
+}
 .wt-error {
   margin: 0.75rem 0 0;
   color: var(--bad);

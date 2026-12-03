@@ -18,9 +18,11 @@ import {
   type Presets,
   type ReplyResult,
   type Request,
+  type CloseRefusal,
   type ScheduleMeta,
   type ScheduleSpec,
   type WorkspaceMeta,
+  type WorktreeInfo,
   type WorktreeSpec,
   inputFrame,
   leaves,
@@ -130,6 +132,9 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
   const [schedules, setSchedules] = useState<ScheduleMeta[] | null>(null);
   const [newSchedule, setNewSchedule] = useState(0);
   const [dialog, setDialog] = useState<"palette" | "settings" | "worktree" | "close-ws" | null>(null);
+  // The workspace the close dialog is for, fixed when it opens.
+  const [closingWs, setClosingWs] = useState<number | null>(null);
+  const [repoTrusted, setRepoTrusted] = useState<boolean | null>(null);
   const [features, setFeatures] = useState<string[]>([]);
   const [presets, setPresets] = useState<Presets | null>(null);
   const [pendingOpen, setPendingOpen] = useState<PaneId | null>(null);
@@ -418,6 +423,11 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     return () => cancelAnimationFrame(frame);
   }, [picked, terms]);
 
+  // The close dialog belongs to one workspace: when that one goes, so does it.
+  useEffect(() => {
+    if (dialog === "close-ws" && !workspaces.some((w) => w.id === closingWs)) setDialog(null);
+  }, [dialog, workspaces, closingWs]);
+
   // Keep a valid workspace selected, else the first.
   useEffect(() => {
     if (wsId !== null && workspaces.some((w) => w.id === wsId)) return;
@@ -595,10 +605,26 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     return null;
   }
 
-  async function closeWorkspace(remove: boolean, force: boolean): Promise<string | null> {
-    if (!workspace) return null;
-    const result = await command({ op: "close_workspace", ws: workspace.id, remove_worktree: remove, force });
-    return "Err" in result ? result.Err : null;
+  /** Close workspace `ws` (the dialog's, not whichever is selected now). */
+  async function closeWorkspace(ws: number, remove: boolean, force: boolean): Promise<CloseRefusal | null> {
+    const result = await command({ op: "close_workspace", ws, remove_worktree: remove, force });
+    if ("Err" in result) return { error: result.Err, workLoss: false };
+    // A work-loss refusal is an Ok reply with a flag, so it can be forced.
+    const body = result.Ok as { ok?: boolean; error?: string; refusal?: string } | null;
+    if (body && body.ok === false) {
+      return { error: body.error ?? "refused", workLoss: body.refusal === "work_loss" };
+    }
+    return null;
+  }
+
+  function openNewWorktree() {
+    setRepoTrusted(null);
+    setDialog("worktree");
+    if (focused === null) return;
+    void request({ op: "worktree_info", pane: focused }).then((result) => {
+      const body = "Ok" in result ? (result.Ok as WorktreeInfo) : null;
+      setRepoTrusted(body?.ok ? !!body.trusted : null);
+    });
   }
 
   async function newAgent(provider: "claude" | "codex") {
@@ -670,7 +696,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
             label: "New worktree workspace",
             hint: `branch of ${current.project.split("/").pop()}`,
             opens: true,
-            run: () => setDialog("worktree"),
+            run: openNewWorktree,
           },
         ]
       : []),
@@ -682,7 +708,10 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
             label: workspace.worktree ? "Close workspace and worktree" : "Close workspace",
             hint: workspace.worktree ? `keep or remove ${workspace.worktree.branch}` : wsLabel,
             opens: true,
-            run: () => setDialog("close-ws"),
+            run: () => {
+              setClosingWs(workspace.id);
+              setDialog("close-ws");
+            },
           },
         ]
       : []),
@@ -759,18 +788,25 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
           repo={current.project}
           presets={(presets?.presets ?? []).map((p) => p.name)}
           defaultPreset={defaultPreset}
+          trusted={repoTrusted}
           onCreate={newWorktree}
           onClose={() => setDialog(null)}
         />
       )}
-      {dialog === "close-ws" && workspace && (
-        <CloseWorkspace
-          ws={workspace}
-          label={wsLabel ?? "workspace"}
-          onCloseWorkspace={closeWorkspace}
-          onClose={() => setDialog(null)}
-        />
-      )}
+      {dialog === "close-ws" && closingWs !== null && (() => {
+        const ws = workspaces.find((w) => w.id === closingWs);
+        if (!ws) return null;
+        const label = projects.flatMap((p) => p.workspaces).find((w) => w.ws.id === ws.id)?.label;
+        return (
+          <CloseWorkspace
+            key={ws.id}
+            ws={ws}
+            label={label ?? "workspace"}
+            onCloseWorkspace={(remove, force) => closeWorkspace(ws.id, remove, force)}
+            onClose={() => setDialog(null)}
+          />
+        );
+      })()}
       {dialog === "settings" && (
         <Settings
           prefs={prefs}

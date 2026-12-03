@@ -188,7 +188,8 @@ export type Request =
   | { op: "schedule_delete"; id: number; rev?: number }
   | { op: "schedule_run"; id: number; rev?: number }
   | { op: "schedule_get"; id: number }
-  | { op: "schedule_enable"; id: number; enabled: boolean; rev: number };
+  | { op: "schedule_enable"; id: number; enabled: boolean; rev: number }
+  | { op: "worktree_info"; pane: PaneId };
 
 /** A schedule as created or edited (#26): an agent preset, a prompt and a
  * folder, on a five-field cron expression in the daemon's local time. */
@@ -231,6 +232,20 @@ export interface ScheduleMeta extends ScheduleSpec {
   prompt_clipped?: boolean;
   /** Newest first. */
   runs: RunMeta[];
+}
+
+/** The `worktree_info` reply: the pane's repository and its trust in perch. */
+export interface WorktreeInfo {
+  ok: boolean;
+  repo?: string;
+  trusted?: boolean;
+}
+
+/** Why closing a workspace with `remove_worktree` was refused. `workLoss`:
+ * removing would lose work, so forcing it can be offered. */
+export interface CloseRefusal {
+  error: string;
+  workLoss: boolean;
 }
 
 /** The `presets` reply. */

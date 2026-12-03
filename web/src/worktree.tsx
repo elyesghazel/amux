@@ -4,7 +4,7 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Icon } from "./icons";
 import { Dialog } from "./palette";
-import type { WorkspaceMeta, WorktreeSpec } from "./protocol";
+import type { CloseRefusal, WorkspaceMeta, WorktreeSpec } from "./protocol";
 import { shortPath } from "./sidebar";
 
 /** A quick client-side check; the daemon runs `git check-ref-format`. */
@@ -20,11 +20,13 @@ interface NewProps {
   repo: string;
   presets: string[];
   defaultPreset: string;
+  /** Whether the repository is trusted in perch; null while unknown. */
+  trusted: boolean | null;
   onCreate(preset: string, spec: WorktreeSpec): Promise<string | null>;
   onClose(): void;
 }
 
-export function NewWorktree({ repo, presets, defaultPreset, onCreate, onClose }: NewProps) {
+export function NewWorktree({ repo, presets, defaultPreset, trusted, onCreate, onClose }: NewProps) {
   const [branch, setBranch] = useState("");
   const [base, setBase] = useState("");
   const [preset, setPreset] = useState(defaultPreset);
@@ -91,6 +93,18 @@ export function NewWorktree({ repo, presets, defaultPreset, onCreate, onClose }:
         <p className="muted small">
           A new branch with its own checkout. Every pane of the workspace starts there.
         </p>
+        {trusted !== null && (
+          <p className={`small wt-trust ${trusted ? "trusted" : "untrusted"}`}>
+            <Icon name={trusted ? "check" : "lock"} />
+            <span>
+              {trusted
+                ? base.trim() && base.trim() !== "HEAD"
+                  ? "Repository trusted. The worktree is trusted too only if From is a local branch."
+                  : "Repository trusted. The worktree is trusted too: agents load its project settings."
+                : "Repository not trusted in perch. Its hooks and filters don't run, and the worktree isn't trusted either."}
+            </span>
+          </p>
+        )}
         {(problem || error) && <p className="wt-error small">{problem ?? error}</p>}
         <div className="dialog-actions">
           <button type="button" className="button quiet" onClick={onClose}>
@@ -108,14 +122,14 @@ export function NewWorktree({ repo, presets, defaultPreset, onCreate, onClose }:
 interface CloseProps {
   ws: WorkspaceMeta;
   label: string;
-  onCloseWorkspace(remove: boolean, force: boolean): Promise<string | null>;
+  onCloseWorkspace(remove: boolean, force: boolean): Promise<CloseRefusal | null>;
   onClose(): void;
 }
 
 /** Close a workspace. One with a worktree offers keep (default) or remove;
  * remove is refused while work would be lost, and then offers force. */
 export function CloseWorkspace({ ws, label, onCloseWorkspace, onClose }: CloseProps) {
-  const [error, setError] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<CloseRefusal | null>(null);
   const [busy, setBusy] = useState(false);
   const keep = useRef<HTMLButtonElement>(null);
   useEffect(() => keep.current?.focus(), []);
@@ -123,9 +137,9 @@ export function CloseWorkspace({ ws, label, onCloseWorkspace, onClose }: ClosePr
 
   async function run(remove: boolean, force: boolean) {
     setBusy(true);
-    const err = await onCloseWorkspace(remove, force);
+    const refused = await onCloseWorkspace(remove, force);
     setBusy(false);
-    if (err) setError(err);
+    if (refused) setRefusal(refused);
     else onClose();
   }
 
@@ -150,17 +164,17 @@ export function CloseWorkspace({ ws, label, onCloseWorkspace, onClose }: ClosePr
         ) : (
           <p className="muted small">Closes every pane of this workspace.</p>
         )}
-        {error && <p className="wt-error small">{error}</p>}
+        {refusal && <p className="wt-error small">{refusal.error}</p>}
         <div className="dialog-actions">
           <button type="button" className="button quiet" onClick={onClose}>
             Cancel
           </button>
-          {wt && error && (
+          {wt && refusal?.workLoss && (
             <button type="button" className="button danger" disabled={busy} onClick={() => run(true, true)}>
               Remove anyway
             </button>
           )}
-          {wt && !error && (
+          {wt && !refusal && (
             <button type="button" className="button" disabled={busy} onClick={() => run(true, false)}>
               Remove worktree
             </button>
