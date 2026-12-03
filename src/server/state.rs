@@ -1389,7 +1389,7 @@ mod tests {
     }
 
     #[test]
-    fn presets_request_lists_names_commands_and_the_default() {
+    fn presets_request_lists_names_commands_kinds_and_the_default() {
         let mut f = fixture();
         f.server.cfg.presets = vec![Preset {
             name: "claude".into(),
@@ -1404,7 +1404,7 @@ mod tests {
             reply,
             serde_json::json!({
                 "ok": true,
-                "presets": [{ "name": "claude", "command": ["claude"] }],
+                "presets": [{ "name": "claude", "command": ["claude"], "agent": null }],
                 "default": "claude",
             })
         );
