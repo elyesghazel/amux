@@ -175,8 +175,9 @@ impl Store {
         )
         .context("upgrading the agent store")?;
         // Version 5 (#29): the search index, built from the events already
-        // stored. Idempotent, so an older perch that set the version back
-        // only makes the next start index again.
+        // stored, in batches. The version is set once every event is in, so
+        // a start cut short goes on at the next one; an older perch that set
+        // the version back only makes the next start look over them again.
         if version < VERSION {
             super::search::migrate(&mut db).context("building the search index")?;
             db.pragma_update(None, "user_version", VERSION)?;

@@ -111,8 +111,14 @@ END;
     )
 }
 
-/// Create the index and fill it from the events already stored. Safe to run
-/// again: documents are added once and the index is rebuilt from them.
+/// Stored events looked at per transaction while the index is built.
+const MIGRATE_BATCH: i64 = 5000;
+
+/// Create the index and fill it from the events already stored. The triggers
+/// index new events from the start; the stored ones are added in batches of
+/// `MIGRATE_BATCH` events, each its own transaction, so a large store never
+/// makes one huge transaction, and a start cut short keeps what was done:
+/// the next one goes on, skipping events already indexed. Safe to run again.
 pub fn migrate(db: &mut Connection) -> rusqlite::Result<()> {
     let tx = db.transaction()?;
     tx.execute_batch(&schema())?;
@@ -120,17 +126,75 @@ pub fn migrate(db: &mut Connection) -> rusqlite::Result<()> {
         "INSERT INTO search(search, rank) VALUES ('secure-delete', 1)",
         [],
     )?;
-    tx.execute(
-        &format!(
-            "INSERT OR IGNORE INTO search_docs (agent, event, ts, kind, provider, text)
-             SELECT agent, id, ts, kind, coalesce(json_extract(body, '$.provider'), ''), {}
-             FROM events WHERE kind IN ({KINDS}) AND json_valid(body)",
-            text_of("body")
-        ),
-        [],
-    )?;
-    tx.execute("INSERT INTO search(search) VALUES ('rebuild')", [])?;
-    tx.commit()
+    tx.commit()?;
+    fill(db, MIGRATE_BATCH, None).map(|_| ())
+}
+
+/// Index the stored events not indexed yet, `batch` events (in key order)
+/// per transaction, at most `max_batches`. Logs its progress on a store
+/// larger than one batch. Whether it got to the end.
+fn fill(db: &mut Connection, batch: i64, max_batches: Option<usize>) -> rusqlite::Result<bool> {
+    let total: i64 = db.query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))?;
+    let log = total > batch;
+    if log {
+        eprintln!("perch: indexing {total} stored agent events for search");
+    }
+    let insert = format!(
+        "INSERT INTO search_docs (agent, event, ts, kind, provider, text)
+         SELECT agent, id, ts, kind, coalesce(json_extract(body, '$.provider'), ''), {}
+         FROM events e
+         WHERE (agent, id) > (?1, ?2) AND (?3 IS NULL OR (agent, id) <= (?3, ?4))
+           AND kind IN ({KINDS}) AND json_valid(body)
+           AND NOT EXISTS (SELECT 1 FROM search_docs d WHERE d.agent = e.agent AND d.event = e.id)
+         ORDER BY agent, id",
+        text_of("body")
+    );
+    // Keys start after ("", i64::MIN): every agent id sorts after "".
+    let mut after = (String::new(), i64::MIN);
+    let (mut done, mut batches, mut logged) = (0i64, 0usize, 0i64);
+    loop {
+        if max_batches.is_some_and(|max| batches >= max) {
+            return Ok(false);
+        }
+        let tx = db.transaction()?;
+        // The batch's last event, or None for the rest.
+        let last: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT agent, id FROM events WHERE (agent, id) > (?1, ?2)
+                 ORDER BY agent, id LIMIT 1 OFFSET ?3",
+                params![after.0, after.1, batch - 1],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                e => Err(e),
+            })?;
+        let before: i64 =
+            tx.query_row("SELECT coalesce(MAX(doc), 0) FROM search_docs", [], |r| {
+                r.get(0)
+            })?;
+        let (to_agent, to_id) = last.clone().unzip();
+        tx.execute(&insert, params![after.0, after.1, to_agent, to_id])?;
+        tx.execute(
+            "INSERT INTO search (rowid, text) SELECT doc, text FROM search_docs WHERE doc > ?1",
+            [before],
+        )?;
+        tx.commit()?;
+        batches += 1;
+        let Some(last) = last else {
+            if log {
+                eprintln!("perch: indexed {total} stored agent events for search");
+            }
+            return Ok(true);
+        };
+        after = last;
+        done += batch;
+        if log && done - logged >= total / 10 {
+            logged = done;
+            eprintln!("perch: indexing for search: {done} of {total} events");
+        }
+    }
 }
 
 /// Empty the whole index (purge of every agent).
@@ -1361,56 +1425,141 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[test]
-    fn an_older_store_is_indexed_once_on_open() {
-        let dir = super::super::agent_panes::tests::scratch("search-migrate");
-        let path = Store::path(&dir, "test");
-        // A version 2 store as the previous perch left it.
-        {
-            let db = Connection::open(&path).unwrap();
+    /// A store as an older perch left it: version 2 (#55), 3 (#31) or 4
+    /// (#26), with three events, one of them malformed.
+    fn older_store(path: &Path, version: i64) {
+        let db = Connection::open(path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE agents (id TEXT PRIMARY KEY, label TEXT NOT NULL, provider TEXT NOT NULL,
+                 program TEXT NOT NULL, cwd TEXT, model TEXT, permission_mode TEXT NOT NULL,
+                 session_id TEXT, created_ms INTEGER NOT NULL, closed_ms INTEGER, legs TEXT);
+             CREATE TABLE events (agent TEXT NOT NULL, id INTEGER NOT NULL, ts INTEGER NOT NULL,
+                 kind TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (agent, id)) WITHOUT ROWID;
+             CREATE TABLE pending (agent TEXT NOT NULL, request_id TEXT NOT NULL,
+                 event INTEGER NOT NULL, PRIMARY KEY (agent, request_id)) WITHOUT ROWID;
+             INSERT INTO agents VALUES ('a1', 'x', 'claude', '[]', '/tmp', NULL, 'default', NULL, 1, NULL, NULL);
+             INSERT INTO events VALUES ('a1', 1, 5, 'user', '{\"kind\":\"user\",\"text\":\"legacy prompt\",\"provider\":\"claude\"}');
+             INSERT INTO events VALUES ('a1', 2, 6, 'text', 'not json at all');
+             INSERT INTO events VALUES ('a1', 3, 7, 'tool_use', '{\"kind\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"legacy command\"}}');",
+        )
+        .unwrap();
+        if version >= 3 {
+            db.execute_batch("ALTER TABLE agents ADD COLUMN parked_limit TEXT;")
+                .unwrap();
+        }
+        if version >= 4 {
             db.execute_batch(
-                "CREATE TABLE agents (id TEXT PRIMARY KEY, label TEXT NOT NULL, provider TEXT NOT NULL,
-                     program TEXT NOT NULL, cwd TEXT, model TEXT, permission_mode TEXT NOT NULL,
-                     session_id TEXT, created_ms INTEGER NOT NULL, closed_ms INTEGER, legs TEXT);
-                 CREATE TABLE events (agent TEXT NOT NULL, id INTEGER NOT NULL, ts INTEGER NOT NULL,
-                     kind TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (agent, id)) WITHOUT ROWID;
-                 CREATE TABLE pending (agent TEXT NOT NULL, request_id TEXT NOT NULL,
-                     event INTEGER NOT NULL, PRIMARY KEY (agent, request_id)) WITHOUT ROWID;
-                 PRAGMA user_version = 2;
-                 INSERT INTO agents VALUES ('a1', 'x', 'claude', '[]', '/tmp', NULL, 'default', NULL, 1, NULL, NULL);
-                 INSERT INTO events VALUES ('a1', 1, 5, 'user', '{\"kind\":\"user\",\"text\":\"legacy prompt\",\"provider\":\"claude\"}');
-                 INSERT INTO events VALUES ('a1', 2, 6, 'text', 'not json at all');
-                 INSERT INTO events VALUES ('a1', 3, 7, 'tool_use', '{\"kind\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"legacy command\"}}');",
+                "CREATE TABLE schedules (id INTEGER PRIMARY KEY, body TEXT NOT NULL);
+                 CREATE TABLE runs (id INTEGER PRIMARY KEY, schedule INTEGER NOT NULL, body TEXT NOT NULL);
+                 CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+                 INSERT INTO schedules VALUES (7, '{}');
+                 INSERT INTO meta VALUES ('next_schedule_id', 9);",
             )
             .unwrap();
         }
-        let mut store = Store::open(&path).unwrap();
-        assert_eq!(
-            find(&mut store, "legacy"),
-            [("a1".to_string(), 3), ("a1".to_string(), 1)]
-        );
-        let version: i64 = store
+        db.pragma_update(None, "user_version", version).unwrap();
+    }
+
+    fn version(store: &Store) -> i64 {
+        store
             .db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(version, 3);
-        integrity(&store);
-        drop(store);
-        // Again, as after an older perch set the version back: nothing doubles.
-        Connection::open(&path)
             .unwrap()
-            .execute_batch("PRAGMA user_version = 2")
-            .unwrap();
+    }
+
+    #[test]
+    fn an_older_store_is_indexed_once_on_open() {
+        for from in [2, 3, 4] {
+            let dir = super::super::agent_panes::tests::scratch(&format!("search-migrate-{from}"));
+            let path = Store::path(&dir, "test");
+            older_store(&path, from);
+            let mut store = Store::open(&path).unwrap();
+            assert_eq!(
+                find(&mut store, "legacy"),
+                [("a1".to_string(), 3), ("a1".to_string(), 1)],
+                "from version {from}"
+            );
+            assert_eq!(version(&store), 5);
+            integrity(&store);
+            if from == 4 {
+                assert_eq!(store.schedules(), ["{}"], "schedules are kept");
+                assert_eq!(store.next_schedule_id(), Some(9));
+            }
+            drop(store);
+            // Again, as after an older perch set the version back: nothing doubles.
+            Connection::open(&path)
+                .unwrap()
+                .pragma_update(None, "user_version", from)
+                .unwrap();
+            let mut store = Store::open(&path).unwrap();
+            assert_eq!(find(&mut store, "legacy").len(), 2);
+            let docs: i64 = store
+                .db
+                .query_row("SELECT COUNT(*) FROM search_docs", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(docs, 2, "the malformed event is skipped, not an error");
+            integrity(&store);
+            // The malformed event can still be deleted.
+            store.purge(Some("a1")).unwrap();
+            integrity(&store);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn a_migration_cut_short_goes_on_at_the_next_start() {
+        let dir = super::super::agent_panes::tests::scratch("search-migrate-resume");
+        let path = Store::path(&dir, "test");
+        older_store(&path, 4);
+        {
+            let db = Connection::open(&path).unwrap();
+            for agent in ["a0", "a2", "b"] {
+                for id in 1..=7 {
+                    db.execute(
+                        "INSERT INTO events VALUES (?1, ?2, ?2, 'text', ?3)",
+                        params![
+                            agent,
+                            id,
+                            json!({"kind": "text", "text": format!("word{agent}x{id}")})
+                                .to_string()
+                        ],
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        // 24 events, 4 per batch: two batches, then the daemon stops.
+        let mut db = Connection::open(&path).unwrap();
+        db.execute_batch(&schema()).unwrap();
+        assert!(!fill(&mut db, 4, Some(2)).unwrap());
+        let docs = |db: &Connection| -> i64 {
+            db.query_row("SELECT COUNT(*) FROM search_docs", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(docs(&db), 8, "a0's seven events and a1's first");
+        // Started again, it walks the indexed events without adding them
+        // and goes on after them: the third batch is new.
+        assert!(!fill(&mut db, 4, Some(3)).unwrap());
+        assert_eq!(
+            docs(&db),
+            11,
+            "a1's other two (one malformed), a2's first two"
+        );
+        drop(db);
+        // The next start finishes the rest: each event once.
         let mut store = Store::open(&path).unwrap();
+        assert_eq!(version(&store), 5);
+        assert_eq!(docs(&store.db), 23, "24 events, one malformed");
+        for agent in ["a0", "a2", "b"] {
+            for id in 1..=7 {
+                assert_eq!(find(&mut store, &format!("word{agent}x{id}")).len(), 1);
+            }
+        }
         assert_eq!(find(&mut store, "legacy").len(), 2);
-        let docs: i64 = store
-            .db
-            .query_row("SELECT COUNT(*) FROM search_docs", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(docs, 2, "the malformed event is skipped, not an error");
         integrity(&store);
-        // The malformed event can still be deleted.
-        store.purge(Some("a1")).unwrap();
+        // Batches of one, over a store that is already indexed: nothing changes.
+        assert!(fill(&mut store.db, 1, None).unwrap());
+        assert_eq!(docs(&store.db), 23);
         integrity(&store);
         let _ = std::fs::remove_dir_all(dir);
     }
