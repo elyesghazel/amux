@@ -1749,6 +1749,11 @@ kbd {
   background: transparent;
   box-shadow: none;
 }
+.agent-ask .permission + .permission {
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
 .turn,
 .notice {
   color: var(--text-3);
