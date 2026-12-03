@@ -18,6 +18,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender, SyncSender, TrySendError};
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Value, json};
@@ -45,6 +46,14 @@ const SNIPPET_CHARS: usize = 240;
 const SNIPPET_BEFORE: usize = 60;
 /// Searches waiting for the search thread; more are refused.
 const QUEUE: usize = 8;
+/// How long one search may run before it is interrupted.
+pub const DEADLINE: Duration = Duration::from_secs(3);
+/// VM instructions between deadline checks.
+const CHECK_EVERY_OPS: i32 = 1000;
+/// Letters or digits a prefix (`word*`) needs: a one-letter prefix expands to
+/// a large share of the vocabulary, which FTS5 merges in one step that the
+/// deadline can't interrupt.
+const MIN_PREFIX: usize = 2;
 
 /// The searchable text of an event whose JSON body is `body`: the text of
 /// prompts, replies, reasoning and tool results; for a tool call its name and
@@ -164,6 +173,7 @@ pub fn words_query(input: &str) -> Result<String, String> {
                 .any(char::is_alphanumeric);
         if prefix {
             word = word.trim_end_matches('*').to_string();
+            short_prefix(&word)?;
         }
         terms.push((word, prefix));
     }
@@ -183,6 +193,80 @@ pub fn words_query(input: &str) -> Result<String, String> {
         })
         .collect::<Vec<_>>()
         .join(" "))
+}
+
+/// A prefix applies to the last token of a term: it needs `MIN_PREFIX`
+/// letters or digits.
+fn short_prefix(term: &str) -> Result<(), String> {
+    let last = term
+        .trim_end_matches(|c: char| !c.is_alphanumeric())
+        .chars()
+        .rev()
+        .take_while(|c| c.is_alphanumeric())
+        .count();
+    if last < MIN_PREFIX {
+        return Err(format!(
+            "a prefix needs at least {MIN_PREFIX} letters before the *"
+        ));
+    }
+    Ok(())
+}
+
+/// Check an FTS5 expression typed in `fts` mode against the same limits as
+/// words mode: at most `MAX_TERMS` terms and no prefix shorter than
+/// `MIN_PREFIX`. Operators, `NEAR`'s distance and column names don't count.
+/// FTS5 still parses it; this only bounds what a valid expression may cost.
+pub fn check_fts(expr: &str) -> Result<(), String> {
+    if expr.trim().is_empty() {
+        return Err("type a word to search for".into());
+    }
+    let delimiter = |c: char| c.is_whitespace() || "\"():^+-*,{}".contains(c);
+    let mut terms = 0;
+    let mut chars = expr.chars().peekable();
+    while let Some(c) = chars.next() {
+        let term = if c == '"' {
+            let mut term = String::new();
+            while let Some(c) = chars.next() {
+                if c != '"' {
+                    term.push(c);
+                } else if chars.peek() == Some(&'"') {
+                    chars.next();
+                    term.push('"');
+                } else {
+                    break;
+                }
+            }
+            term
+        } else if delimiter(c) {
+            continue;
+        } else {
+            let mut term = String::from(c);
+            while let Some(&c) = chars.peek() {
+                if delimiter(c) {
+                    break;
+                }
+                term.push(c);
+                chars.next();
+            }
+            if matches!(term.as_str(), "AND" | "OR" | "NOT" | "NEAR")
+                || chars.peek() == Some(&':')
+                || term.chars().all(|c| c.is_ascii_digit())
+            {
+                continue;
+            }
+            term
+        };
+        if chars.peek() == Some(&'*') {
+            short_prefix(&term)?;
+        }
+        if term.chars().any(char::is_alphanumeric) {
+            terms += 1;
+        }
+    }
+    if terms > MAX_TERMS {
+        return Err(format!("at most {MAX_TERMS} words"));
+    }
+    Ok(())
 }
 
 /// A search, checked and ready to run.
@@ -227,8 +311,26 @@ pub fn parse_cursor(cursor: &str) -> Result<(i64, i64), String> {
 
 /// Run `query` and answer with the `search` reply: a page of results, newest
 /// first, and the cursor of the next page when there is one.
-pub fn run(db: &Connection, query: &Query, places: &HashMap<String, Place>) -> Value {
-    match hits(db, query, places) {
+pub fn run(db: &mut Connection, query: &Query, places: &HashMap<String, Place>) -> Value {
+    run_within(db, query, places, DEADLINE)
+}
+
+/// `run`, interrupted after `limit`. SQLite checks the deadline between VM
+/// instructions, so one step that runs long (FTS5 merging a prefix's terms)
+/// finishes first: the prefix and term limits bound those.
+pub fn run_within(
+    db: &mut Connection,
+    query: &Query,
+    places: &HashMap<String, Place>,
+    limit: Duration,
+) -> Value {
+    let deadline = Instant::now() + limit;
+    let armed = db.progress_handler(CHECK_EVERY_OPS, Some(move || Instant::now() >= deadline));
+    let found = armed
+        .map_err(sql_error)
+        .and_then(|()| hits(db, query, places));
+    let _ = db.progress_handler(0, None::<fn() -> bool>);
+    match found {
         Ok((results, next)) => json!({ "ok": true, "results": results, "next": next }),
         Err(error) => json!({ "ok": false, "error": error }),
     }
@@ -244,21 +346,32 @@ fn hits(
         .as_ref()
         .map(|a| serde_json::to_string(a).unwrap_or_else(|_| "[]".into()));
     let (before_ts, before_doc) = query.before.unzip();
-    // The index drives the join (CROSS JOIN keeps that order): every match is
-    // looked up once, then sorted by time.
+    // One statement, so the deadline covers all of it. The page: the index
+    // drives the join (CROSS JOIN keeps that order), every match is looked up
+    // once, then sorted by time. Snippets only for the page: each page row
+    // seeks the index by its rowid (FTS5 takes `rowid =` with `MATCH`), not
+    // a second full query per row.
     let mut select = db
         .prepare_cached(
-            "SELECT d.doc, d.agent, d.event, d.ts, d.kind, d.provider, a.label, a.cwd, a.closed_ms
-             FROM search CROSS JOIN search_docs d ON d.doc = search.rowid
-             LEFT JOIN agents a ON a.id = d.agent
+            "WITH page AS MATERIALIZED (
+                 SELECT d.doc, d.agent, d.event, d.ts, d.kind, d.provider
+                 FROM search CROSS JOIN search_docs d ON d.doc = search.rowid
+                 WHERE search MATCH ?1
+                   AND (?2 IS NULL OR d.provider = ?2)
+                   AND (?3 IS NULL OR d.ts >= ?3)
+                   AND (?4 IS NULL OR d.ts < ?4)
+                   AND (?5 IS NULL OR d.ts < ?5 OR (d.ts = ?5 AND d.doc < ?6))
+                   AND (?7 IS NULL OR d.agent IN (SELECT value FROM json_each(?7)))
+                 ORDER BY d.ts DESC, d.doc DESC
+                 LIMIT ?8
+             )
+             SELECT page.doc, page.agent, page.event, page.ts, page.kind, page.provider,
+                    a.label, a.cwd, a.closed_ms,
+                    snippet(search, 0, char(2), char(3), '', 32)
+             FROM page CROSS JOIN search ON search.rowid = page.doc
+             LEFT JOIN agents a ON a.id = page.agent
              WHERE search MATCH ?1
-               AND (?2 IS NULL OR d.provider = ?2)
-               AND (?3 IS NULL OR d.ts >= ?3)
-               AND (?4 IS NULL OR d.ts < ?4)
-               AND (?5 IS NULL OR d.ts < ?5 OR (d.ts = ?5 AND d.doc < ?6))
-               AND (?7 IS NULL OR d.agent IN (SELECT value FROM json_each(?7)))
-             ORDER BY d.ts DESC, d.doc DESC
-             LIMIT ?8",
+             ORDER BY page.ts DESC, page.doc DESC",
         )
         .map_err(sql_error)?;
     struct Row {
@@ -271,6 +384,7 @@ fn hits(
         label: Option<String>,
         cwd: Option<String>,
         closed: Option<i64>,
+        snippet: String,
     }
     let mut rows = select
         .query_map(
@@ -295,6 +409,7 @@ fn hits(
                     label: row.get(6)?,
                     cwd: row.get(7)?,
                     closed: row.get(8)?,
+                    snippet: row.get(9)?,
                 })
             },
         )
@@ -306,19 +421,9 @@ fn hits(
         let last = rows.last().expect("limit is at least 1");
         format!("{}-{}", last.ts, last.doc)
     });
-    // Snippets only for the page, not for every match.
-    let mut snippet = db
-        .prepare_cached(
-            "SELECT snippet(search, 0, char(2), char(3), '', 32)
-             FROM search WHERE search MATCH ?1 AND rowid = ?2",
-        )
-        .map_err(sql_error)?;
     let mut results = Vec::with_capacity(rows.len());
     for row in rows {
-        let raw: String = snippet
-            .query_row(params![query.fts, row.doc], |r| r.get(0))
-            .unwrap_or_default();
-        let (text, marks) = highlight(&raw);
+        let (text, marks) = highlight(&row.snippet);
         let place = places.get(&row.agent);
         results.push(json!({
             "agent": row.agent,
@@ -343,6 +448,11 @@ fn hits(
 /// failures have their own codes.
 fn sql_error(error: rusqlite::Error) -> String {
     match &error {
+        rusqlite::Error::SqliteFailure(e, _)
+            if e.code == rusqlite::ErrorCode::OperationInterrupted =>
+        {
+            "search took too long, narrow the query".into()
+        }
         rusqlite::Error::SqliteFailure(e, Some(message))
             if e.extended_code == rusqlite::ffi::SQLITE_ERROR =>
         {
@@ -483,7 +593,10 @@ impl Searcher {
     }
 }
 
-fn connection<'a>(db: &'a mut Option<Connection>, path: &Path) -> Result<&'a Connection, String> {
+fn connection<'a>(
+    db: &'a mut Option<Connection>,
+    path: &Path,
+) -> Result<&'a mut Connection, String> {
     if db.is_none() {
         let opened = Connection::open_with_flags(
             path,
@@ -493,7 +606,7 @@ fn connection<'a>(db: &'a mut Option<Connection>, path: &Path) -> Result<&'a Con
         let _ = opened.busy_timeout(std::time::Duration::from_secs(2));
         *db = Some(opened);
     }
-    Ok(db.as_ref().expect("just opened"))
+    Ok(db.as_mut().expect("just opened"))
 }
 
 impl super::state::Server {
@@ -508,10 +621,10 @@ impl super::state::Server {
         }
         let fts = match req.mode.as_deref() {
             None | Some("words") => words_query(&req.query)?,
-            Some("fts") if req.query.trim().is_empty() => {
-                return Err("type a word to search for".into());
+            Some("fts") => {
+                check_fts(&req.query)?;
+                req.query
             }
-            Some("fts") => req.query,
             Some(other) => return Err(format!("unknown search mode {other:?} (words or fts)")),
         };
         let mut places = HashMap::new();
@@ -582,8 +695,8 @@ impl super::state::Server {
             Ok(q) => q,
             Err(error) => return json!({ "ok": false, "error": error }),
         };
-        match self.store.as_ref() {
-            Some(store) => run(&store.db, &query, &places),
+        match self.store.as_mut() {
+            Some(store) => run(&mut store.db, &query, &places),
             None => no_store(),
         }
     }
@@ -710,7 +823,7 @@ mod tests {
         store.append(agent, &rows, &[], &[]);
     }
 
-    fn find(store: &Store, words: &str) -> Vec<(String, i64)> {
+    fn find(store: &mut Store, words: &str) -> Vec<(String, i64)> {
         find_q(
             store,
             Query {
@@ -721,8 +834,8 @@ mod tests {
         )
     }
 
-    fn find_q(store: &Store, query: Query) -> Vec<(String, i64)> {
-        let reply = run(&store.db, &query, &HashMap::new());
+    fn find_q(store: &mut Store, query: Query) -> Vec<(String, i64)> {
+        let reply = run(&mut store.db, &query, &HashMap::new());
         assert_eq!(reply["ok"], true, "{reply}");
         reply["results"]
             .as_array()
@@ -805,33 +918,33 @@ mod tests {
         // Prompts, replies, tool calls (name and input strings) and results;
         // notices and permission cards are not indexed.
         assert_eq!(
-            find(&store, "deploy"),
+            find(&mut store, "deploy"),
             [("a1", 3), ("a1", 2), ("a2", 1), ("a1", 1)]
                 .map(|(a, e)| (a.to_string(), e))
                 .to_vec()
         );
-        assert_eq!(find(&store, "zeta42"), [("a1".to_string(), 4)]);
-        assert_eq!(find(&store, "bash ship"), [("a1".to_string(), 3)]);
-        assert_eq!(find(&store, "rollout"), [("a2".to_string(), 2)]);
+        assert_eq!(find(&mut store, "zeta42"), [("a1".to_string(), 4)]);
+        assert_eq!(find(&mut store, "bash ship"), [("a1".to_string(), 3)]);
+        assert_eq!(find(&mut store, "rollout"), [("a2".to_string(), 2)]);
         // Case and diacritics fold; a trailing * is a prefix.
-        assert_eq!(find(&store, "UBERSICHT"), [("a1".to_string(), 1)]);
-        assert_eq!(find(&store, "zet*").len(), 1);
-        assert!(find(&store, "zet").is_empty());
-        assert!(find(&store, "notice").is_empty());
-        assert!(find(&store, "permission").is_empty());
+        assert_eq!(find(&mut store, "UBERSICHT"), [("a1".to_string(), 1)]);
+        assert_eq!(find(&mut store, "zet*").len(), 1);
+        assert!(find(&mut store, "zet").is_empty());
+        assert!(find(&mut store, "notice").is_empty());
+        assert!(find(&mut store, "permission").is_empty());
         // A phrase must be in order.
-        assert_eq!(find(&store, "\"deploy script\"").len(), 1);
-        assert!(find(&store, "\"script deploy\"").is_empty());
+        assert_eq!(find(&mut store, "\"deploy script\"").len(), 1);
+        assert!(find(&mut store, "\"script deploy\"").is_empty());
 
         // Filters: provider, agents, dates.
-        let q = |f: &dyn Fn(&mut Query)| {
+        let mut q = |f: &dyn Fn(&mut Query)| {
             let mut query = Query {
                 fts: words_query("deploy").unwrap(),
                 limit: MAX_LIMIT,
                 ..Query::default()
             };
             f(&mut query);
-            find_q(&store, query).len()
+            find_q(&mut store, query).len()
         };
         assert_eq!(q(&|q| q.provider = Some("codex".into())), 1);
         assert_eq!(q(&|q| q.agents = Some(vec!["a1".into()])), 3);
@@ -841,7 +954,7 @@ mod tests {
 
         // The result carries the agent, time and a highlighted snippet.
         let reply = run(
-            &store.db,
+            &mut store.db,
             &Query {
                 fts: words_query("zeta42").unwrap(),
                 limit: 5,
@@ -908,7 +1021,7 @@ mod tests {
         ] {
             let reply = match words_query(typed) {
                 Ok(fts) => run(
-                    &store.db,
+                    &mut store.db,
                     &Query {
                         fts,
                         limit: 5,
@@ -921,20 +1034,20 @@ mod tests {
             assert_eq!(reply["ok"], true, "{typed}: {reply}");
         }
         assert_eq!(
-            find(&store, "text:secret").len(),
+            find(&mut store, "text:secret").len(),
             1,
             "a typed column filter is text"
         );
         assert!(
-            find(&store, "kind:user").is_empty(),
+            find(&mut store, "kind:user").is_empty(),
             "and never reaches another column"
         );
-        assert_eq!(find(&store, "NEAR(x y)").len(), 1);
+        assert_eq!(find(&mut store, "NEAR(x y)").len(), 1);
 
         // FTS mode: the expression as typed; a mistake is an error, not a crash.
-        let fts = |expr: &str| {
+        let mut fts = |expr: &str| {
             run(
-                &store.db,
+                &mut store.db,
                 &Query {
                     fts: expr.into(),
                     limit: 5,
@@ -1013,7 +1126,7 @@ mod tests {
                 before: cursor.as_deref().map(parse_cursor).transpose().unwrap(),
                 ..Query::default()
             };
-            let reply = run(&store.db, &query, &HashMap::new());
+            let reply = run(&mut store.db, &query, &HashMap::new());
             let results = reply["results"].as_array().unwrap();
             assert!(results.len() <= 7);
             for r in results {
@@ -1106,8 +1219,8 @@ mod tests {
             })
         };
         store.purge(Some("a1")).unwrap();
-        assert!(find(&store, "qqsecretalphaq").is_empty());
-        assert!(find(&store, "qqsecretinputq").is_empty());
+        assert!(find(&mut store, "qqsecretalphaq").is_empty());
+        assert!(find(&mut store, "qqsecretinputq").is_empty());
         assert!(
             !indexed(&store, "qqsecretalphaq"),
             "secure-delete took the term out of the index"
@@ -1118,14 +1231,14 @@ mod tests {
             "no copy in the file or its log"
         );
         assert_eq!(
-            find(&store, "qqsecretbetaq").len(),
+            find(&mut store, "qqsecretbetaq").len(),
             1,
             "other agents stay searchable"
         );
         integrity(&store);
 
         store.purge(None).unwrap();
-        assert!(find(&store, "qqsecretbetaq").is_empty());
+        assert!(find(&mut store, "qqsecretbetaq").is_empty());
         assert!(!indexed(&store, "qqsecretbetaq") && !on_disk("secretbeta"));
         integrity(&store);
         let docs: i64 = store
@@ -1140,7 +1253,7 @@ mod tests {
             "a1",
             &[(3, 3, json!({"kind": "user", "text": "after purge"}))],
         );
-        assert_eq!(find(&store, "after purge").len(), 1);
+        assert_eq!(find(&mut store, "after purge").len(), 1);
 
         // An event replaced in place is indexed with its new text only.
         add(
@@ -1148,8 +1261,8 @@ mod tests {
             "a1",
             &[(3, 3, json!({"kind": "user", "text": "replaced text"}))],
         );
-        assert!(find(&store, "purge").is_empty());
-        assert_eq!(find(&store, "replaced").len(), 1);
+        assert!(find(&mut store, "purge").is_empty());
+        assert_eq!(find(&mut store, "replaced").len(), 1);
         integrity(&store);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1173,14 +1286,14 @@ mod tests {
         for chunk in events.chunks(1000) {
             add(&mut store, "a1", chunk);
         }
-        assert!(find(&store, "w1").is_empty(), "pruned with its event");
-        assert!(find(&store, "w1000").is_empty());
-        assert_eq!(find(&store, "w1001").len(), 1);
+        assert!(find(&mut store, "w1").is_empty(), "pruned with its event");
+        assert!(find(&mut store, "w1000").is_empty());
+        assert_eq!(find(&mut store, "w1001").len(), 1);
         integrity(&store);
         // Reopening drops agents closed more than 30 days ago, and their index.
         drop(store);
-        let store = Store::open(&path).unwrap();
-        assert!(find(&store, "ancient").is_empty());
+        let mut store = Store::open(&path).unwrap();
+        assert!(find(&mut store, "ancient").is_empty());
         integrity(&store);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1208,9 +1321,9 @@ mod tests {
             )
             .unwrap();
         }
-        let store = Store::open(&path).unwrap();
+        let mut store = Store::open(&path).unwrap();
         assert_eq!(
-            find(&store, "legacy"),
+            find(&mut store, "legacy"),
             [("a1".to_string(), 3), ("a1".to_string(), 1)]
         );
         let version: i64 = store
@@ -1226,7 +1339,7 @@ mod tests {
             .execute_batch("PRAGMA user_version = 2")
             .unwrap();
         let mut store = Store::open(&path).unwrap();
-        assert_eq!(find(&store, "legacy").len(), 2);
+        assert_eq!(find(&mut store, "legacy").len(), 2);
         let docs: i64 = store
             .db
             .query_row("SELECT COUNT(*) FROM search_docs", [], |r| r.get(0))
@@ -1334,6 +1447,87 @@ mod tests {
         let hit = &reply["results"][0];
         assert_eq!(hit["closed"], true, "{reply}");
         assert!(hit["pane"].is_null() && hit["workspace"].is_null());
+    }
+
+    #[test]
+    fn prefixes_need_two_letters_and_fts_terms_are_capped() {
+        for short in ["a*", "x-a*", "ok b*", "\u{fc}*", "1*"] {
+            let error = words_query(short).unwrap_err();
+            assert!(error.contains("prefix"), "{short}: {error}");
+        }
+        assert_eq!(words_query("ab*").unwrap(), r#""ab"*"#);
+        assert_eq!(words_query("x-ab*").unwrap(), r#""x-ab"*"#);
+        // A lone star is no prefix, and a star inside a word is text.
+        assert_eq!(words_query("ab *").unwrap(), r#""ab""#);
+        assert_eq!(words_query("x*y").unwrap(), r#""x*y""#);
+
+        for ok in [
+            "ab* OR cd*",
+            "deploy NOT staging",
+            "NEAR(alpha beta, 10)",
+            "\"exact phrase\" AND more",
+            "\"two words\"*",
+            "text:secret",
+        ] {
+            assert!(check_fts(ok).is_ok(), "{ok}");
+        }
+        for short in ["a*", "ab OR c*", "\"foo b\"*", "NEAR(a* bc)", "^x*"] {
+            let error = check_fts(short).unwrap_err();
+            assert!(error.contains("prefix"), "{short}: {error}");
+        }
+        assert!(check_fts("  ").is_err());
+        let many = vec!["w"; MAX_TERMS + 1].join(" OR ");
+        assert!(check_fts(&many).unwrap_err().contains("at most"));
+        let quoted = vec!["\"w\""; MAX_TERMS + 1].join(" ");
+        assert!(check_fts(&quoted).is_err());
+        let fine = vec!["w"; MAX_TERMS].join(" OR ");
+        assert!(check_fts(&fine).is_ok());
+    }
+
+    #[test]
+    fn a_slow_search_is_interrupted_at_the_deadline() {
+        let dir = super::super::agent_panes::tests::scratch("search-deadline");
+        let mut store = Store::open(&Store::path(&dir, "test")).unwrap();
+        store.add_agent("a1", "x", &spec("claude"), 1);
+        // 4000 documents of 30 distinct words each: every prefix below
+        // expands to thousands of terms and matches every document.
+        let events: Vec<(u64, u64, Value)> = (1..=4000u64)
+            .map(|i| {
+                let text: Vec<String> = (0..30u64)
+                    .map(|w| format!("q{}{}", (b'a' + (w % 26) as u8) as char, i * 31 + w))
+                    .collect();
+                (i, i, json!({"kind": "text", "text": text.join(" ")}))
+            })
+            .collect();
+        for chunk in events.chunks(1000) {
+            add(&mut store, "a1", chunk);
+        }
+        let fts = (0..26u8)
+            .map(|c| format!("q{}*", (b'a' + c) as char))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        check_fts(&fts).unwrap();
+        let query = Query {
+            fts,
+            limit: MAX_LIMIT,
+            ..Query::default()
+        };
+        let started = Instant::now();
+        let full = run(&mut store.db, &query, &HashMap::new());
+        let took = started.elapsed();
+        assert_eq!(full["ok"], true, "{full}");
+        assert_eq!(full["results"].as_array().unwrap().len(), MAX_LIMIT);
+        let tiny = Duration::from_micros(200);
+        assert!(
+            took > tiny * 5,
+            "the query is slow enough to test: {took:?}"
+        );
+        let cut = run_within(&mut store.db, &query, &HashMap::new(), tiny);
+        assert_eq!(cut["ok"], false, "{cut}");
+        assert_eq!(cut["error"], "search took too long, narrow the query");
+        // The connection is fine afterwards, with the normal deadline again.
+        assert_eq!(run(&mut store.db, &query, &HashMap::new())["ok"], true);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
