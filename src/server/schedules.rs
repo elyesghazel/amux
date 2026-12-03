@@ -263,6 +263,10 @@ impl Server {
             return Err(format!("prompt longer than {} bytes", agent::MAX_PROMPT));
         }
         Self::check_folder(&spec.cwd)?;
+        // Stored resolved: a link in the path swapped later can't move the
+        // run elsewhere (`launch` checks it again).
+        spec.cwd =
+            std::fs::canonicalize(&spec.cwd).map_err(|e| format!("{}: {e}", spec.cwd.display()))?;
         let schedule = match spec.id {
             Some(id) => {
                 let old = self
@@ -476,8 +480,18 @@ impl Server {
             .map(|s| s.spec.clone())
             .ok_or_else(|| format!("no schedule {id}"))?;
         let provider = self.schedule_preset(&spec.preset)?;
-        // Checked again: the folder may be gone since the schedule was saved.
+        // Checked again: the folder may be gone since the schedule was saved,
+        // or a link in its path may now point somewhere else.
         Self::check_folder(&spec.cwd)?;
+        let real =
+            std::fs::canonicalize(&spec.cwd).map_err(|e| format!("{}: {e}", spec.cwd.display()))?;
+        if real != spec.cwd {
+            return Err(format!(
+                "{} now resolves to {} (a link in its path changed since the schedule was saved); save the schedule again to run there",
+                spec.cwd.display(),
+                real.display()
+            ));
+        }
         self.close_finished_run(id);
         let (name, agent) = self.resolve_agent(
             Some(provider),
@@ -1131,6 +1145,30 @@ mod tests {
             super::super::remote::access(&ClientMsg::ScheduleSubscribe),
             crate::auth::Access::Read
         );
+    }
+
+    #[test]
+    fn the_folder_is_stored_resolved_and_a_swapped_link_fails_the_run() {
+        use std::os::unix::fs::symlink;
+        let mut h = harness("sched-cwd", false);
+        let real = h.dir.join("real");
+        let other = h.dir.join("other");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let real = std::fs::canonicalize(&real).unwrap();
+        symlink(&real, h.dir.join("link")).unwrap();
+        let mut s = spec(&h, "linked", "0 8 * * *", "p");
+        s.cwd = h.dir.join("link");
+        let saved = h.server.schedule_save(s).unwrap().spec;
+        assert_eq!(saved.cwd, real, "stored resolved");
+        // After saving, the folder is replaced by a link to another one.
+        std::fs::rename(&real, h.dir.join("real-old")).unwrap();
+        symlink(&other, &real).unwrap();
+        let run = h.server.schedule_run_now(saved.id.unwrap(), None).unwrap();
+        assert_eq!(run.status, RunStatus::Failed);
+        let reason = run.reason.unwrap();
+        assert!(reason.contains("now resolves to"), "{reason}");
+        assert!(h.server.panes.is_empty());
     }
 
     #[test]
