@@ -527,7 +527,12 @@ impl Server {
                 self.own(client, pane);
                 self.spawned(pane, wi, true, false);
             }
-            Command::AgentPrompt { pane, text } => self.agent_prompt(pane, &text)?,
+            Command::AgentPrompt { pane, text } => {
+                if self.client_in_pane(client) {
+                    self.refuse_elevated(pane)?;
+                }
+                self.agent_prompt(pane, &text)?
+            }
             Command::AgentInterrupt { pane } => self.agent_interrupt(pane)?,
             Command::TrustFolder { pane } => self.trust_folder(pane)?,
             Command::AgentSetMode {

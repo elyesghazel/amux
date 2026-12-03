@@ -479,6 +479,25 @@ impl Server {
         Ok(())
     }
 
+    /// Refuse a prompt from inside a pane when `pane` runs Claude in Auto or
+    /// Bypass (#62): those agents run tools without asking, so only a client
+    /// outside every pane may tell them what to do.
+    pub(super) fn refuse_elevated(&self, pane: PaneId) -> Result<(), String> {
+        let Some(agent) = self.panes.get(&pane).and_then(|p| p.agent.as_deref()) else {
+            return Ok(());
+        };
+        let spec = &agent.spec;
+        if spec.provider == "codex"
+            || !agent::ELEVATED_MODES.contains(&spec.permission_mode.as_str())
+        {
+            return Ok(());
+        }
+        Err(format!(
+            "pane {pane} runs in {}: only a client outside perch's panes may prompt it",
+            agent::mode_label(&spec.provider, &spec.permission_mode)
+        ))
+    }
+
     pub fn agent_prompt(&mut self, pane: PaneId, text: &str) -> Result<(), String> {
         self.agent_mut(pane)?;
         self.ensure_running(pane)?;
@@ -700,6 +719,9 @@ impl Server {
             let result = match typed {
                 Typed::Prompt(text) => match self.typed_answer(pane, &text, outside) {
                     Some(result) => result,
+                    None if !outside => self
+                        .refuse_elevated(pane)
+                        .and_then(|()| self.agent_prompt(pane, &text)),
                     None => self.agent_prompt(pane, &text),
                 },
                 Typed::Interrupt => self.agent_interrupt(pane),

@@ -732,13 +732,17 @@ fn legacy(mut stream: UnixStream, shared: &Shared) -> Result<()> {
     if BufReader::new(&stream).read_line(&mut line)? == 0 {
         return Ok(());
     }
-    let parsed = serde_json::from_str::<Value>(&line).and_then(|value| {
+    let mut parsed = serde_json::from_str::<Value>(&line).and_then(|value| {
         if value.get("op").is_some() {
             serde_json::from_value::<Request>(value)
         } else {
             serde_json::from_value::<NotifyMsg>(value).map(Request::Notify)
         }
     });
+    if let Ok(Request::Send { in_pane, .. }) = &mut parsed {
+        // Prompting an agent in Auto or Bypass needs a sender outside perch.
+        *in_pane = peer_in_pane(&stream, shared);
+    }
     let reply = match parsed {
         Ok(Request::Pair { .. } | Request::Revoke { .. }) if peer_in_pane(&stream, shared) => {
             json!({

@@ -1763,6 +1763,140 @@ with open(sys.argv[2], "w") as out:
         }
     }
 
+    /// #62: an agent in Bypass takes prompts only from outside perch's panes.
+    /// A pane's legacy `send` (what `perch send` and the MCP tool use), its
+    /// WebSocket `send` request and its `agent_prompt` command are refused;
+    /// the same `send` from outside goes through.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn panes_cannot_prompt_an_agent_in_bypass() {
+        let daemon = TestDaemon::start_inner(
+            |dir| {
+                let mut cfg = Config::default();
+                cfg.server.exit_when_empty = false;
+                cfg.presets.push(super::agent_panes::tests::fake_preset(
+                    &dir.join("fake.log"),
+                ));
+                cfg
+            },
+            false,
+        );
+        let dir = daemon.socket.parent().unwrap().to_path_buf();
+        let log = dir.join("fake.log");
+        let mut client = daemon.connect();
+        let command = serde_json::from_value(json!({"op": "new_agent",
+            "preset": "fake-agent", "cwd": dir, "area": {"width": 80, "height": 24},
+            "permission_mode": "bypassPermissions", "confirm_bypass": true}))
+        .unwrap();
+        client
+            .send(transport::encode_client(&ClientMsg::Cmd { id: 1, command }).unwrap())
+            .unwrap();
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            assert!(Instant::now() < deadline, "no reply");
+            if let ServerMsg::Reply { id: 1, result } = receive(&mut client) {
+                result.unwrap();
+                break;
+            }
+        }
+        let pane = daemon.legacy(r#"{"op":"list"}"#)["panes"][0]["id"]
+            .as_u64()
+            .unwrap();
+        let logged = |key: &str| -> Vec<Value> {
+            std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                .filter_map(|v| v.get(key).cloned())
+                .collect()
+        };
+        let deadline = Instant::now() + TIMEOUT;
+        while logged("argv").is_empty() {
+            assert!(Instant::now() < deadline, "the agent did not start");
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        // The legacy socket from a pane, with and without a pane claim.
+        let script = dir.join("send.py");
+        let out = dir.join("send.out");
+        std::fs::write(
+            &script,
+            r#"import json, socket, sys
+with open(sys.argv[2], "w") as out:
+    for request in [{"op": "send", "pane": int(sys.argv[3]), "text": "from a pane"}]:
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(sys.argv[1])
+        s.sendall(json.dumps(request).encode() + b"\n")
+        out.write(s.makefile().readline())
+    out.write("end\n")
+"#,
+        )
+        .unwrap();
+        let command = format!(
+            "sh -c 'python3 -I \"{}\" \"{}\" \"{}\" {pane}; exec sleep 30'",
+            script.display(),
+            daemon.socket.display(),
+            out.display(),
+        );
+        daemon.legacy(&json!({"op": "spawn", "command": command}).to_string());
+        let replies = pane_replies(&out, 1);
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        assert_eq!(replies[0]["ok"], false, "{replies:?}");
+        assert!(
+            replies[0]["error"]
+                .as_str()
+                .unwrap()
+                .contains("outside perch's panes"),
+            "{replies:?}"
+        );
+
+        // The WebSocket from a pane: the `send` request and `agent_prompt`.
+        let script = dir.join("ws.py");
+        let out = dir.join("ws.out");
+        std::fs::write(&script, WS_PY).unwrap();
+        let send = json!({"t": "request", "id": 1,
+            "req": {"op": "send", "pane": pane, "text": "from a pane"}});
+        let prompt = json!({"t": "cmd", "id": 2, "op": "agent_prompt", "pane": pane,
+            "text": "from a pane"});
+        let quote = |v: &Value| format!("'{v}'").replace('\'', "'\\''");
+        let command = format!(
+            "sh -c 'python3 -I \"{}\" \"{}\" \"{}\" {} {} {}; exec sleep 30'",
+            script.display(),
+            daemon.socket.display(),
+            out.display(),
+            PROTOCOL_VERSION,
+            quote(&send),
+            quote(&prompt),
+        );
+        daemon.legacy(&json!({"op": "spawn", "command": command}).to_string());
+        let replies = pane_replies(&out, 2);
+        assert_eq!(replies.len(), 2, "{replies:?}");
+        assert_eq!(replies[0]["result"]["Ok"]["ok"], false, "{replies:?}");
+        for refused in [
+            &replies[0]["result"]["Ok"]["error"],
+            &replies[1]["result"]["Err"],
+        ] {
+            assert!(
+                refused
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("outside perch's panes"),
+                "{replies:?}"
+            );
+        }
+
+        // From outside every pane it goes through.
+        let reply =
+            daemon.legacy(&json!({"op": "send", "pane": pane, "text": "from outside"}).to_string());
+        assert_eq!(reply["ok"], true, "{reply}");
+        let deadline = Instant::now() + TIMEOUT;
+        while logged("prompt").is_empty() {
+            assert!(Instant::now() < deadline, "the prompt never arrived");
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(logged("prompt"), vec![json!("from outside")]);
+    }
+
     #[test]
     fn device_requests_need_the_tcp_listener_and_the_local_socket() {
         let daemon = TestDaemon::start(Config::default());

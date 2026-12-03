@@ -186,6 +186,7 @@ fn call(name: &str, a: &Value) -> Result<Value> {
                 pane: arg_pane(a)?,
                 text,
                 enter,
+                in_pane: false,
             })?;
             json!({ "sent": true })
         }

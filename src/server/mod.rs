@@ -249,7 +249,13 @@ fn run(
                         );
                     }
                 }
-                ClientMsg::Request { id: request, req } => {
+                ClientMsg::Request {
+                    id: request,
+                    mut req,
+                } => {
+                    if let Request::Send { in_pane, .. } = &mut req {
+                        *in_pane = server.client_in_pane(id);
+                    }
                     if req.refused_in_pane() && server.client_in_pane(id) {
                         let error = worktree::in_pane_error(&req);
                         server.send_to(

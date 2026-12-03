@@ -153,9 +153,15 @@ impl Server {
                 pane,
                 text,
                 enter,
+                in_pane,
                 ..
             } => {
                 if let Err(e) = self.may_control(from, pane) {
+                    return err(e);
+                }
+                if (in_pane || from.is_some())
+                    && let Err(e) = self.refuse_elevated(pane)
+                {
                     return err(e);
                 }
                 if self.panes[&pane].agent.is_some() {
@@ -549,6 +555,7 @@ mod tests {
                 pane: f.b,
                 text: "x".into(),
                 enter: false,
+                in_pane: false,
             },
             Request::Close {
                 from: Some(f.a),

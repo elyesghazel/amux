@@ -754,6 +754,10 @@ pub enum Request {
         text: String,
         #[serde(default = "yes")]
         enter: bool,
+        /// Set by the daemon, never by a client: the sender runs inside a
+        /// pane, so may not prompt an agent in Auto or Bypass (#62).
+        #[serde(skip)]
+        in_pane: bool,
     },
     Close {
         #[serde(default)]

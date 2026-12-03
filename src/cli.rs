@@ -523,6 +523,7 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
                 pane,
                 text: text.join(" "),
                 enter,
+                in_pane: false,
             })?;
         }
         "close" => {

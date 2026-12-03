@@ -73,6 +73,10 @@ pub const CLAUDE_MODES: &[&str] = &[
     "bypassPermissions",
 ];
 
+/// Claude modes that run tools without asking: only a client outside every
+/// pane may prompt an agent in one of them.
+pub const ELEVATED_MODES: &[&str] = &["auto", "bypassPermissions"];
+
 /// The permission modes `provider` can run in when a client picks one.
 pub fn provider_modes(provider: &str) -> &'static [&'static str] {
     if provider == "codex" {
