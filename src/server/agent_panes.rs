@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 
 use crate::config::Preset;
 use crate::layout::PaneId;
-use crate::proto::{AgentCursor, AgentDecision, AgentState, PaneToken, RingKind, ServerMsg};
+use crate::proto::{
+    AgentCursor, AgentDecision, AgentMeters, AgentState, PaneToken, RingKind, ServerMsg,
+};
 use crate::transport;
 
 use super::ClientId;
@@ -298,7 +300,11 @@ impl Server {
         agent.meters = stored
             .meters
             .as_deref()
-            .and_then(|json| serde_json::from_str(json).ok())
+            .and_then(|json| serde_json::from_str::<AgentMeters>(json).ok())
+            .map(|mut meters| {
+                meters.sanitize();
+                meters
+            })
             .unwrap_or_default();
         agent.saved_meters = agent.meters.clone();
         // A turn the old daemon never saw end counts up to its last event.
@@ -758,7 +764,11 @@ impl Server {
         let before = (agent.busy, agent.pending.len(), agent.session_id.clone());
         let meters = agent.meters.clone();
         let events = match line {
-            Line::Json(message) => agent.ingest(message),
+            Line::Json(message) => {
+                let events = agent.ingest(message);
+                agent.meters.sanitize();
+                events
+            }
             Line::Invalid => Vec::new(),
             Line::Oversize => vec![json!({
                 "kind": "notice",

@@ -639,7 +639,8 @@ impl AgentPane {
                 ]
                 .map(|key| meters::tokens(&m[key]).unwrap_or(0))
             })
-            .fold(0, u64::saturating_add);
+            .fold(0, u64::saturating_add)
+            .min(meters::MAX_TOKENS);
         if total > 0 {
             self.meters.total_tokens = Some(total);
         }

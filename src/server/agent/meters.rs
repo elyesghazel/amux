@@ -9,7 +9,7 @@ use crate::proto::{AgentCompaction, AgentCost, AgentMeters};
 
 /// Token counts beyond this are nonsense (and would not fit a JavaScript number
 /// once summed).
-const MAX_TOKENS: u64 = 1 << 50;
+pub const MAX_TOKENS: u64 = 1 << 50;
 
 /// A token count from a provider message.
 pub fn tokens(value: &Value) -> Option<u64> {
@@ -38,6 +38,17 @@ impl AgentMeters {
                 micro_usd: (usd * 1e6).round() as u64,
                 provider: provider.into(),
             });
+        }
+    }
+
+    /// Drop what contradicts itself: a compaction point beyond the window
+    /// (the numbers are the provider's own, so a misbehaving agent can send
+    /// anything).
+    pub fn sanitize(&mut self) {
+        if let (Some(at), Some(window)) = (self.compact_at, self.context_window)
+            && at > window
+        {
+            self.compact_at = None;
         }
     }
 
@@ -372,6 +383,33 @@ mod tests {
         assert_eq!(agent.meters, agent.saved_meters, "saved with the refresh");
         assert_eq!(h.server.rev, rev + 1, "published with the refresh");
         assert!(!h.server.meters_dirty);
+    }
+
+    #[test]
+    fn provider_numbers_stay_in_range() {
+        let mut agent = claude();
+        agent.ingest(assistant("claude-big", 1_000));
+        let huge = json!({"inputTokens": MAX_TOKENS, "outputTokens": MAX_TOKENS,
+            "cacheReadInputTokens": MAX_TOKENS, "cacheCreationInputTokens": MAX_TOKENS,
+            "contextWindow": 1_000});
+        agent.ingest(
+            json!({"type": "result", "subtype": "success", "is_error": false,
+            "total_cost_usd": 1e300, "modelUsage": {"claude-big": huge}}),
+        );
+        assert_eq!(agent.meters.total_tokens, Some(MAX_TOKENS), "capped sum");
+        assert_eq!(agent.meters.cost, None, "an absurd cost is dropped");
+
+        // A compaction point beyond the window says nothing.
+        let mut m = AgentMeters {
+            context_window: Some(1_000),
+            compact_at: Some(5_000),
+            ..AgentMeters::default()
+        };
+        m.sanitize();
+        assert_eq!(m.compact_at, None);
+        m.compact_at = Some(900);
+        m.sanitize();
+        assert_eq!(m.compact_at, Some(900));
     }
 
     #[test]

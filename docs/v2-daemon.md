@@ -302,8 +302,11 @@ only that agent.
   last_turn_ms?, turn_started_ms?}`. Every number but the run times is the provider's own report; one it
   doesn't report is absent, and the clients show nothing for it. The percentage is `context_tokens /
   context_window` and exists only when both do. They are stored as JSON in `agents.meters` (schema version
-  5), so they survive reconnects and restarts. A line that only moves a number publishes state without an
-  event.
+  5), so they survive reconnects and restarts. A line that only moves a number records no event; the new
+  numbers go out (and to the store) with the once-a-second state refresh. The numbers are what the agent
+  process says, so a misbehaving one can report anything: they are for display only, never for budget or
+  limit enforcement. perch only keeps them in range (token counts and sums at most 2^50, cost 0 to
+  $1e9, `compact_at` dropped when it is beyond the window).
   - Claude (message shapes from the SDK schemas in Claude Code 2.1.335): `context_tokens` is
     `input_tokens + cache_creation_input_tokens + cache_read_input_tokens` of the newest main-loop
     `assistant` message (sub-agent messages with a `parent_tool_use_id`, error and `<synthetic>` messages
