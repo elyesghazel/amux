@@ -1824,6 +1824,92 @@ mod tcp {
         assert!(count > 500, "flood opened only {count} connections");
     }
 
+    fn bearer(token: &str) -> String {
+        format!("Authorization: Bearer {token}\r\n")
+    }
+
+    /// A browser that authenticates in its `hello`; returns the first reply.
+    fn hello_reply(authority: &str, token: &str) -> ServerMsg {
+        let mut socket = browser(authority);
+        socket
+            .send(
+                transport::encode_client(&ClientMsg::Hello {
+                    proto: PROTOCOL_VERSION,
+                    kind: "web".into(),
+                    name: "test".into(),
+                    token: Some(token.to_owned()),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        receive(&mut socket)
+    }
+
+    #[test]
+    fn one_device_cannot_take_every_session_slot() {
+        use super::listen::MAX_DEVICE_SESSIONS;
+
+        let daemon = TestDaemon::start_tcp();
+        let (viewer, authority) = pair(&daemon, "viewer", "view");
+        let (laptop, _) = pair(&daemon, "laptop", "full");
+        let held: Vec<_> = (0..MAX_DEVICE_SESSIONS)
+            .map(|_| attach(&authority, &viewer))
+            .collect();
+
+        assert_eq!(upgrade(&authority, "/", &authority, &bearer(&viewer)), 503);
+        assert!(matches!(
+            hello_reply(&authority, &viewer),
+            ServerMsg::Error { message } if message == "503: too many sessions for this device"
+        ));
+        let mut other = attach(&authority, &laptop);
+        assert_eq!(request(&mut other, 1, Request::Devices)["ok"], false);
+
+        // Closing sessions frees the device's budget again.
+        drop(held);
+        let deadline = Instant::now() + TIMEOUT;
+        while upgrade(&authority, "/", &authority, &bearer(&viewer)) != 101 {
+            assert!(Instant::now() < deadline, "sessions were not released");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn view_devices_cannot_fill_the_slots_kept_for_full_devices() {
+        use super::listen::{MAX_DEVICE_SESSIONS, MAX_TCP_SESSIONS, MAX_VIEW_SESSIONS};
+
+        let daemon = TestDaemon::start_tcp();
+        let viewers = MAX_VIEW_SESSIONS / MAX_DEVICE_SESSIONS;
+        let fulls = (MAX_TCP_SESSIONS - MAX_VIEW_SESSIONS) / MAX_DEVICE_SESSIONS;
+        let mut held = Vec::new();
+        let mut authority = String::new();
+        for index in 0..viewers {
+            let (token, at) = pair(&daemon, &format!("viewer{index}"), "view");
+            authority = at;
+            held.extend((0..MAX_DEVICE_SESSIONS).map(|_| attach(&authority, &token)));
+        }
+        let (late_viewer, _) = pair(&daemon, "late viewer", "view");
+        assert_eq!(
+            upgrade(&authority, "/", &authority, &bearer(&late_viewer)),
+            503
+        );
+        assert!(matches!(
+            hello_reply(&authority, &late_viewer),
+            ServerMsg::Error { message } if message == "503: too many view-only sessions"
+        ));
+
+        // The reserved slots are still free for full-scope devices.
+        for index in 0..fulls {
+            let (token, _) = pair(&daemon, &format!("laptop{index}"), "full");
+            held.extend((0..MAX_DEVICE_SESSIONS).map(|_| attach(&authority, &token)));
+        }
+        assert_eq!(held.len(), MAX_TCP_SESSIONS);
+        let (late_laptop, _) = pair(&daemon, "late laptop", "full");
+        assert_eq!(
+            upgrade(&authority, "/", &authority, &bearer(&late_laptop)),
+            503
+        );
+    }
+
     /// `POST /pair` with extra headers. Returns the status, the head and the body.
     fn redeem_raw(authority: &str, host: &str, code: &str, extra: &str) -> (u16, String, Value) {
         let body = format!(r#"{{"code":"{code}"}}"#);

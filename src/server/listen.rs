@@ -1,14 +1,14 @@
 //! The local socket (WebSocket attachments and legacy line-JSON requests) and
 //! the optional loopback TCP listener for paired devices.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
@@ -21,7 +21,7 @@ use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tungstenite::{Error, Message, WebSocket};
 
-use crate::auth::Scope;
+use crate::auth::{Device, Scope};
 use crate::ipc;
 use crate::proto::{ClientMsg, NotifyMsg, PROTOCOL_VERSION, Request, ServerMsg};
 use crate::transport::{self, HANDSHAKE_TIMEOUT, Stream};
@@ -33,7 +33,12 @@ use super::{ClientId, ServerEvent};
 const SOCKET_POLL: Duration = Duration::from_millis(2);
 const PING_INTERVAL: Duration = Duration::from_secs(10);
 /// Concurrent authenticated TCP sessions.
-const MAX_TCP_SESSIONS: usize = 32;
+pub(super) const MAX_TCP_SESSIONS: usize = 32;
+/// Concurrent sessions of one device, so one token cannot take every slot.
+pub(super) const MAX_DEVICE_SESSIONS: usize = 8;
+/// Sessions view-only devices may hold together. The rest stay free for
+/// full-scope devices.
+pub(super) const MAX_VIEW_SESSIONS: usize = 24;
 /// Concurrent TCP connections that have not authenticated yet: handshakes,
 /// pairing requests and browser upgrades waiting for their `hello`. A new
 /// connection closes an older one when this is full, so slow clients cannot
@@ -185,8 +190,47 @@ pub fn listen(path: &Path, shared: Shared) -> Result<Listener> {
 /// counted separately.
 struct Gate {
     pending: Mutex<VecDeque<Pending>>,
-    sessions: AtomicUsize,
+    sessions: Mutex<Sessions>,
     next: AtomicU64,
+}
+
+/// Authenticated sessions: in total, of view-only devices and per device.
+#[derive(Default)]
+struct Sessions {
+    total: usize,
+    view: usize,
+    devices: HashMap<String, usize>,
+}
+
+impl Sessions {
+    fn reserve(&mut self, device: &Device) -> Result<(), &'static str> {
+        let view = device.scope == Scope::View;
+        let own = self.devices.get(&device.id).copied().unwrap_or(0);
+        if self.total >= MAX_TCP_SESSIONS {
+            return Err("too many connections");
+        }
+        if own >= MAX_DEVICE_SESSIONS {
+            return Err("too many sessions for this device");
+        }
+        if view && self.view >= MAX_VIEW_SESSIONS {
+            return Err("too many view-only sessions");
+        }
+        self.total += 1;
+        self.view += usize::from(view);
+        *self.devices.entry(device.id.clone()).or_default() += 1;
+        Ok(())
+    }
+
+    fn release(&mut self, device: &str, view: bool) {
+        self.total -= 1;
+        self.view -= usize::from(view);
+        if let Some(count) = self.devices.get_mut(device) {
+            *count -= 1;
+            if *count == 0 {
+                self.devices.remove(device);
+            }
+        }
+    }
 }
 
 /// An unauthenticated connection and the instants it is closed.
@@ -208,9 +252,15 @@ impl Gate {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             pending: Mutex::new(VecDeque::new()),
-            sessions: AtomicUsize::new(0),
+            sessions: Mutex::new(Sessions::default()),
             next: AtomicU64::new(0),
         })
+    }
+
+    fn sessions(&self) -> MutexGuard<'_, Sessions> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
     }
 
     fn pending(&self) -> MutexGuard<'_, VecDeque<Pending>> {
@@ -280,23 +330,24 @@ impl Ticket {
         }
     }
 
-    /// Trade the unauthenticated slot for a session slot. `None` when the
-    /// connection was already closed (deadline or eviction) or sessions are full.
-    fn promote(self) -> Option<SessionSlot> {
+    /// Trade the unauthenticated slot for a session slot of `device`. Fails
+    /// when the connection was already closed (deadline or eviction) or a
+    /// session budget is full.
+    fn promote(self, device: &Device) -> Result<SessionSlot, &'static str> {
         let found = {
             let mut pending = self.gate.pending();
             let index = pending.iter().position(|entry| entry.id == self.id);
             index.and_then(|index| pending.remove(index)).is_some()
         };
-        let reserved = found
-            && self
-                .gate
-                .sessions
-                .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                    (count < MAX_TCP_SESSIONS).then_some(count + 1)
-                })
-                .is_ok();
-        reserved.then(|| SessionSlot(Arc::clone(&self.gate)))
+        if !found {
+            return Err("too many connections");
+        }
+        self.gate.sessions().reserve(device)?;
+        Ok(SessionSlot {
+            gate: Arc::clone(&self.gate),
+            device: device.id.clone(),
+            view: device.scope == Scope::View,
+        })
     }
 }
 
@@ -307,11 +358,15 @@ impl Drop for Ticket {
 }
 
 /// One of the authenticated TCP sessions, released on drop.
-struct SessionSlot(Arc<Gate>);
+struct SessionSlot {
+    gate: Arc<Gate>,
+    device: String,
+    view: bool,
+}
 
 impl Drop for SessionSlot {
     fn drop(&mut self) {
-        self.0.sessions.fetch_sub(1, Ordering::AcqRel);
+        self.gate.sessions().release(&self.device, self.view);
     }
 }
 
@@ -390,13 +445,17 @@ fn serve_tcp(
             .iter()
             .filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?)));
         match Head::from_pairs(pairs).and_then(|head| remote.check_upgrade(&head)) {
-            Ok(result @ Auth::Device(_)) => match ticket.take().and_then(Ticket::promote) {
-                Some(session) => {
+            Ok(Auth::Device(device)) => match ticket
+                .take()
+                .ok_or("too many connections")
+                .and_then(|ticket| ticket.promote(&device))
+            {
+                Ok(session) => {
                     slot = Some(session);
-                    auth = Some(result);
+                    auth = Some(Auth::Device(device));
                     Ok(response)
                 }
-                None => Err(error_response(503, "too many connections")),
+                Err(message) => Err(error_response(503, message)),
             },
             Ok(result) => {
                 auth = Some(result);
@@ -609,11 +668,14 @@ fn websocket(
             let _ = socket.flush();
             return Ok(());
         };
-        let Some(slot) = ticket.promote() else {
-            socket.send(transport::text_frame(&ServerMsg::Error {
-                message: "503: too many connections".into(),
-            })?)?;
-            return Ok(());
+        let slot = match ticket.promote(&device) {
+            Ok(slot) => slot,
+            Err(message) => {
+                socket.send(transport::text_frame(&ServerMsg::Error {
+                    message: format!("503: {message}"),
+                })?)?;
+                return Ok(());
+            }
         };
         lift_limits(&mut socket);
         session.scope = device.scope;
