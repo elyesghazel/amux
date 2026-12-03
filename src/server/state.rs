@@ -487,13 +487,15 @@ impl Server {
                 decision,
                 suggestion,
                 message,
-            } => self.agent_answer(
+                full_view,
+            } => self.answer_request(
                 pane,
                 &request_id,
                 tool_use_id.as_deref(),
                 decision,
                 suggestion,
                 message.as_deref(),
+                full_view,
             )?,
             Command::SetRatio { ws, path, ratio } => {
                 let workspace = self

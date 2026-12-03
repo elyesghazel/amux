@@ -130,8 +130,12 @@ only that agent.
   wherever a preset is used (`new_workspace`, `split`, `perch spawn --preset`). The default config has
   `claude-agent`.
 - `PaneMeta.agent` (left out for terminal panes): `{id, provider, session_id?, model?, permission_mode,
-  last_event, untrusted?, busy, running, pending:[{request_id, tool_use_id, tool_name, description, input, blocked_path,
-  suggestions, event}]}`. `id` is stable for the agent; event cursors belong to it.
+  last_event, untrusted?, busy, running, pending:[{request_id, number, tool_use_id, tool_name, description, input, blocked_path,
+  suggestions, event, truncated?, needs_review?}]}`. `number` counts the agent's requests from 1 (the
+  terminal view answers by it). `truncated`: `input` here is clipped to 16 KiB (the `permission` event has it
+  whole). `needs_review`: the input is truncated, longer than 1 KiB or has a string with a line break, so a
+  one-line summary can hide part of it (see `agent_answer`). `description` is written by the agent, not by
+  perch or Claude Code, and clients label it so. `id` is stable for the agent; event cursors belong to it.
 - `welcome.features` lists optional features (`["agents"]`); older daemons leave it out, so a client only
   offers agent panes when it is there.
 - Client to daemon:
@@ -142,15 +146,28 @@ only that agent.
     agent whose process ended starts it again with `--resume <session_id>`. `request{op:"send"}` with
     `enter:true` to an agent pane is a prompt too.
   - `cmd{op:"agent_answer", pane, request_id, tool_use_id?, decision:"allow"|"deny"|"always", suggestion?,
-    message?}` answers an open permission request. It is a command, so view devices are refused (`view-only
+    message?, full_view?}` answers an open permission request. It is a command, so view devices are refused (`view-only
     device`). The daemon only answers a `request_id` that is open on that pane (and `tool_use_id`, when given,
     must match it); the first answer removes the request, so a second answer from another client gets an
     error, and nothing else can make the daemon write a `control_response`. `allow` sends `behavior:"allow"`
     with the tool input exactly as asked as `updatedInput`; `deny` sends `behavior:"deny"` with `message` (at
     most 2 KiB, a default text when empty); `always` needs `suggestion`, an index into the request's
     `suggestions`, and sends that entry as `updatedPermissions` with the allow. Each answer becomes a
-    `decision{request_id, tool_use_id, behavior, message?, suggestion?}` event. In the terminal view,
-    `/allow`, `/deny [reason]` and `/always N` answer the oldest open request the same way.
+    `decision{request_id, tool_use_id, behavior, message?, suggestion?}` event.
+    - Approve only what was shown: for a request with `needs_review`, `allow` and `always` are refused
+      unless `full_view:true`, which a client sends only from a view that showed the whole input (the chat
+      view; the inbox and overview offer only Deny and Open for such requests). Deny is always accepted.
+    - Inputs over 256 KiB are denied at once with a notice: too long to review anywhere.
+    - `suggestions` keep a `setMode` entry only to `default` or `plan`: a switch to a mode that asks less
+      (`acceptEdits`, `auto`, `dontAsk`, `bypassPermissions`, or a mode perch doesn't know) is dropped, as
+      is any entry over 16 KiB of JSON. Only the kept entries can be chosen.
+    - In the terminal view each request prints as `? [n] Tool wants to run: summary`, then the whole input
+      when it fits (at most 40 lines and 4 KiB of pretty JSON), the agent's description, and the
+      suggestions. `/allow n`, `/deny n [reason]` and `/always n N` answer request `n`; the number may be
+      left out only while exactly one request is open (with several, `/allow` alone is an error, it never
+      picks one). `/allow` there counts as `full_view` only when the input was printed whole.
+    - Summaries (rings, inbox, the `? ` line) end in `(+N more lines)` when the command has lines they
+      don't show.
   - `agent_subscribe{panes:[{id, agent?, after?}]}` / `agent_unsubscribe{panes:[id]}`: read access (view
     devices may watch). With `agent` equal to the pane's `AgentMeta.id` and `after` at most its `last_event`,
     the daemon sends only events with a larger id; otherwise it starts over.
@@ -159,8 +176,8 @@ only that agent.
   Delivery is pulled from the agent's log on each flush, so a slow client gets later batches instead of losing
   events, and at most one batch per pane waits in its queue.
 - Event kinds: `user{text}`, `text{text}`, `tool_use{tool_use_id, name, input}`, `tool_result{tool_use_id,
-  is_error, text}`, `permission{request_id, tool_use_id, tool_name, description, input, blocked_path,
-  suggestions}`, `decision{request_id, behavior}`, `turn_end{subtype, is_error, text, duration_ms, cost_usd}`,
+  is_error, text}`, `permission{request_id, number, tool_use_id, tool_name, description, input, blocked_path,
+  suggestions, needs_review?}` (the whole input, up to 256 KiB), `decision{request_id, behavior}`, `turn_end{subtype, is_error, text, duration_ms, cost_usd}`,
   `session{session_id, model}`, `notice{level, text}`. They don't depend on Claude's wire format, so a Codex
   driver (`codex app-server`) can emit the same kinds and a thread can later move between providers.
 - Limits: stdout lines over 4 MiB are dropped (a notice says so), texts are clipped to 32 KiB and tool inputs

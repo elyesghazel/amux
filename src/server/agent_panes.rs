@@ -339,7 +339,8 @@ impl Server {
         self.agent_mut(pane)?.interrupt()
     }
 
-    /// Answer an open permission request. The caller checked the scope.
+    /// Answer a request as a client that showed its whole input (tests).
+    #[cfg(test)]
     pub fn agent_answer(
         &mut self,
         pane: PaneId,
@@ -349,8 +350,40 @@ impl Server {
         suggestion: Option<usize>,
         message: Option<&str>,
     ) -> Result<(), String> {
+        self.answer_request(
+            pane,
+            request_id,
+            tool_use_id,
+            decision,
+            suggestion,
+            message,
+            true,
+        )
+    }
+
+    /// Answer an open permission request. The caller checked the scope and
+    /// that the client runs outside every pane. `full_view`: the client showed
+    /// the whole input.
+    #[allow(clippy::too_many_arguments)]
+    pub fn answer_request(
+        &mut self,
+        pane: PaneId,
+        request_id: &str,
+        tool_use_id: Option<&str>,
+        decision: AgentDecision,
+        suggestion: Option<usize>,
+        message: Option<&str>,
+        full_view: bool,
+    ) -> Result<(), String> {
         let agent = self.agent_mut(pane)?;
-        let event = agent.answer(request_id, tool_use_id, decision, suggestion, message)?;
+        let event = agent.answer(
+            request_id,
+            tool_use_id,
+            decision,
+            suggestion,
+            message,
+            full_view,
+        )?;
         let next = agent
             .pending
             .first()
@@ -369,9 +402,10 @@ impl Server {
         Ok(())
     }
 
-    /// `/allow`, `/deny [reason]` and `/always N` typed in the terminal view
-    /// answer the oldest open request, `/trust` trusts the agent's folder.
-    /// Anything else is a prompt.
+    /// `/allow [n]`, `/deny [n] [reason]` and `/always [n] N` typed in the
+    /// terminal view answer open request number `n` (printed with each
+    /// request); `n` may be left out only while exactly one request is open.
+    /// `/trust` trusts the agent's folder. Anything else is a prompt.
     fn typed_answer(
         &mut self,
         pane: PaneId,
@@ -395,24 +429,86 @@ impl Server {
         if !outside {
             return Some(Err(super::state::IN_PANE.into()));
         }
-        let request = self
+        let open: Vec<(u64, String)> = self
             .agent_mut(pane)
             .ok()?
             .pending
-            .first()
-            .map(|p| p.meta.request_id.clone());
-        let Some(request) = request else {
-            return Some(Err("no open permission request".into()));
+            .iter()
+            .map(|p| (p.meta.number, p.meta.request_id.clone()))
+            .collect();
+        Some(self.typed_decision(pane, decision, rest.trim(), &open))
+    }
+
+    fn typed_decision(
+        &mut self,
+        pane: PaneId,
+        decision: AgentDecision,
+        rest: &str,
+        open: &[(u64, String)],
+    ) -> Result<(), String> {
+        if open.is_empty() {
+            return Err("no open permission request".into());
+        }
+        let (first, after) = rest.split_once(' ').unwrap_or((rest, ""));
+        let numbers: Vec<u64> = rest
+            .split_whitespace()
+            .map_while(|w| w.parse().ok())
+            .collect();
+        let only = || match open {
+            [(_, request)] => Ok(request.clone()),
+            _ => Err(format!(
+                "{} requests are open: answer one by its number, e.g. /allow {}",
+                open.len(),
+                open[0].0
+            )),
         };
-        let (suggestion, message) = match decision {
-            AgentDecision::Always => match rest.trim().parse::<usize>() {
-                Ok(n) if n >= 1 => (Some(n - 1), None),
-                _ => return Some(Err("usage: /always N (a numbered suggestion)".into())),
+        let by_number = |n: u64| {
+            open.iter()
+                .find(|(number, _)| *number == n)
+                .map(|(_, request)| request.clone())
+                .ok_or_else(|| format!("no open request number {n}"))
+        };
+        let (request, suggestion, message) = match decision {
+            AgentDecision::Always => match numbers.as_slice() {
+                [n] if rest.split_whitespace().count() == 1 => (only()?, Some(*n), None),
+                [request, n] if rest.split_whitespace().count() == 2 => {
+                    (by_number(*request)?, Some(*n), None)
+                }
+                _ => return Err("usage: /always [request] N (a numbered suggestion)".into()),
             },
-            AgentDecision::Deny => (None, Some(rest)),
-            AgentDecision::Allow => (None, None),
+            AgentDecision::Allow => match rest {
+                "" => (only()?, None, None),
+                _ => match first.parse::<u64>() {
+                    Ok(n) if after.trim().is_empty() => (by_number(n)?, None, None),
+                    _ => return Err("usage: /allow [request]".into()),
+                },
+            },
+            AgentDecision::Deny => {
+                let numbered = first
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| open.iter().any(|(number, _)| number == n));
+                match numbered {
+                    Some(n) => (by_number(n)?, None, Some(after.trim())),
+                    None => (only()?, None, Some(rest)),
+                }
+            }
         };
-        Some(self.agent_answer(pane, &request, None, decision, suggestion, message))
+        let suggestion = match suggestion {
+            Some(0) => return Err("suggestions are numbered from 1".into()),
+            Some(n) => Some(n as usize - 1),
+            None => None,
+        };
+        // The terminal printed the whole input only when it was short enough.
+        let full_view = self
+            .agent_mut(pane)?
+            .pending
+            .iter()
+            .find(|p| p.meta.request_id == request)
+            .is_some_and(|p| agent::terminal_input(&p.input).is_some());
+        self.answer_request(
+            pane, &request, None, decision, suggestion, message, full_view,
+        )
     }
 
     /// Keys typed into an agent pane from a terminal client.
@@ -1414,12 +1510,12 @@ pub(super) mod tests {
         let mut h = Harness::new("agent-slash");
         let pane = h.new_agent();
         ask(&mut h, pane, "touch typed.txt");
-        h.server.input(pane, b"/always 2\r");
+        h.server.input(pane, b"/always 1\r");
         h.pump("done", |s| s.panes[&pane].state == AgentState::Done);
         assert!(h.dir.join("typed.txt").exists());
         assert_eq!(
             answers(&h)[0]["response"]["updatedPermissions"][0]["type"],
-            "setMode"
+            "addRules"
         );
         h.server.input(pane, b"/allow\r");
         let last = h.events(pane).pop().unwrap();
@@ -1427,6 +1523,147 @@ pub(super) mod tests {
             (last["kind"].as_str(), last["level"].as_str()),
             (Some("notice"), Some("error"))
         );
+    }
+
+    fn last_error(h: &Harness, pane: PaneId) -> String {
+        h.events(pane)
+            .into_iter()
+            .rev()
+            .find(|e| e["level"] == "error")
+            .map(|e| e["text"].as_str().unwrap().to_string())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn with_several_requests_open_slash_answers_need_a_number() {
+        let mut h = Harness::new("agent-slash-numbers");
+        let pane = h.new_agent();
+        ask(&mut h, pane, "touch first.txt");
+        h.server.agent_prompt(pane, "touch second.txt").unwrap();
+        h.pump("second request", |s| {
+            s.panes[&pane].agent.as_ref().unwrap().pending.len() == 2
+        });
+        let numbers: Vec<u64> = h.server.panes[&pane]
+            .agent
+            .as_ref()
+            .unwrap()
+            .pending
+            .iter()
+            .map(|p| p.meta.number)
+            .collect();
+        assert_eq!(numbers, [1, 2]);
+
+        // Which one? Not the oldest by default.
+        h.server.input(pane, b"/allow\r");
+        assert!(last_error(&h, pane).contains("2 requests are open"));
+        h.server.input(pane, b"/always 1\r");
+        assert!(last_error(&h, pane).contains("2 requests are open"));
+        h.server.input(pane, b"/allow 7\r");
+        assert!(last_error(&h, pane).contains("no open request number 7"));
+        assert!(answers(&h).is_empty());
+
+        h.server.input(pane, b"/allow 2\r");
+        let second = h.dir.join("second.txt");
+        h.pump("second.txt", |_| second.exists());
+        let pending = &h.server.panes[&pane].agent.as_ref().unwrap().pending;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].meta.number, 1);
+        // One open again: the number may be left out, and a deny reason that
+        // starts with a number is still a reason.
+        h.server.input(pane, b"/deny 5 files is too many\r");
+        let log = h.dir.join("fake.log");
+        h.pump("denied", |_| {
+            std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .matches("\"answer\"")
+                .count()
+                == 2
+        });
+        assert!(
+            h.server.panes[&pane]
+                .agent
+                .as_ref()
+                .unwrap()
+                .pending
+                .is_empty()
+        );
+        let sent = answers(&h);
+        assert_eq!(
+            sent[1]["response"],
+            json!({"behavior": "deny", "message": "5 files is too many"})
+        );
+        assert!(!h.dir.join("first.txt").exists());
+    }
+
+    #[test]
+    fn the_terminal_view_allows_only_what_it_printed_in_full() {
+        let mut h = Harness::new("agent-slash-review");
+        let pane = h.new_agent();
+        // Two lines, printed in full: /allow works and the hidden line shows.
+        ask(&mut h, pane, "multi shown.txt");
+        let ring = h.server.panes[&pane].ring.as_ref().unwrap().message.clone();
+        assert_eq!(ring, "Bash: touch shown.txt (+1 more line)");
+        assert!(
+            h.server.panes[&pane]
+                .screen_text(30)
+                .contains("echo second line")
+        );
+        h.server.input(pane, b"/allow\r");
+        h.pump("done", |s| s.panes[&pane].state == AgentState::Done);
+        assert!(h.dir.join("shown.txt").exists());
+
+        // Too long for the terminal: refused there, a full view allows it.
+        let (request, _) = ask(&mut h, pane, "big long.txt");
+        h.server.input(pane, b"/allow\r");
+        assert!(last_error(&h, pane).contains("review the whole input"));
+        assert!(
+            h.server
+                .answer_request(
+                    pane,
+                    &request,
+                    None,
+                    AgentDecision::Allow,
+                    None,
+                    None,
+                    false
+                )
+                .is_err(),
+            "a client that showed only the summary can't allow it"
+        );
+        h.server
+            .answer_request(pane, &request, None, AgentDecision::Allow, None, None, true)
+            .unwrap();
+        h.pump("done", |s| s.panes[&pane].state == AgentState::Done);
+        assert!(h.dir.join("long.txt").exists());
+
+        // Too long to review at all: perch denies it.
+        h.server.agent_prompt(pane, "huge never.txt").unwrap();
+        let log = h.dir.join("fake.log");
+        let denied = |_: &Server| {
+            std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.contains("\"answer\""))
+                .count()
+                == 3
+        };
+        h.pump("denied", denied);
+        let sent = answers(&h);
+        assert_eq!(sent[2]["response"]["behavior"], "deny");
+        assert!(
+            h.server.panes[&pane]
+                .agent
+                .as_ref()
+                .unwrap()
+                .pending
+                .is_empty()
+        );
+        assert!(h.events(pane).iter().any(|e| {
+            e["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("too long to review"))
+        }));
+        assert!(!h.dir.join("never.txt").exists());
     }
 
     #[test]
@@ -1442,6 +1679,7 @@ pub(super) mod tests {
             decision: AgentDecision::Allow,
             suggestion: None,
             message: None,
+            full_view: true,
         };
         let refused = h.server.command(7, answer).unwrap_err();
         assert!(refused.contains("inside a perch pane"), "{refused}");
@@ -1492,6 +1730,7 @@ pub(super) mod tests {
                     decision: AgentDecision::Allow,
                     suggestion: None,
                     message: None,
+                    full_view: true,
                 },
             )
             .unwrap();

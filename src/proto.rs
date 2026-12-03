@@ -154,6 +154,10 @@ pub enum Command {
         /// The reason given to the agent, for `deny`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
+        /// The client showed the request's whole input, as in its `permission`
+        /// event. Needed to allow a request that `needs_review`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        full_view: bool,
     },
 }
 
@@ -368,6 +372,16 @@ pub struct PendingPermission {
     pub suggestions: Vec<Value>,
     /// The id of the `permission` event that asked.
     pub event: u64,
+    /// Numbered per agent from 1, for `/allow N` in the terminal view.
+    #[serde(default)]
+    pub number: u64,
+    /// `input` here is shortened; the `permission` event has all of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    /// Long, multi-line or truncated input: allowing it needs a client that
+    /// showed the whole input (`agent_answer` with `full_view`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_review: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

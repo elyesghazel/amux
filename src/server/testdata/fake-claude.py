@@ -47,11 +47,16 @@ for line in sys.stdin:
     elif kind == "user":
         text = message["message"]["content"]
         record({"prompt": text})
-        if text.startswith("touch ") or text == "hang":
+        if text.split()[0] in ("touch", "multi", "big", "huge") or text == "hang":
             count += 1
+            kind = text.split()[0]
             name = text.split()[1] if text != "hang" else "never"
             tool_use = f"toolu_{count}"
-            command = {"command": f"touch {name}", "description": f"Create {name}"}
+            # "multi" hides a second line, "big" is long, "huge" too long to review.
+            shell = {"multi": f"touch {name}\necho second line",
+                     "big": f"touch {name} # " + "x" * 5000,
+                     "huge": f"touch {name} # " + "x" * 300000}.get(kind, f"touch {name}")
+            command = {"command": shell, "description": f"Create {name}"}
             out({"type": "assistant", "session_id": session, "message": {"content": [
                 {"type": "tool_use", "id": tool_use, "name": "Bash", "input": command}]}})
             request_id = f"req-{uuid.uuid4()}"
@@ -63,12 +68,16 @@ for line in sys.stdin:
                 "permission_suggestions": [
                     {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": f"touch {name}"}],
                      "behavior": "allow", "destination": "localSettings"},
-                    {"type": "setMode", "mode": "acceptEdits", "destination": "session"}]}})
+                    {"type": "setMode", "mode": "acceptEdits", "destination": "session"},
+                    {"type": "setMode", "mode": "bypassPermissions", "destination": "session"},
+                    {"type": "setMode", "mode": "plan", "destination": "session"}]}})
         else:
             finish("echo: " + text)
     elif kind == "control_response":
         response = message["response"]
         record({"answer": response})
+        if response["request_id"] not in pending:
+            continue  # e.g. perch denied a request it couldn't show
         tool_use, name = pending.pop(response["request_id"])
         decision = response["response"]
         if decision["behavior"] == "allow":

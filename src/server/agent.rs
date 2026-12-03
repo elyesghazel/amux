@@ -30,6 +30,17 @@ pub const MAX_LINE: usize = 4 << 20;
 pub const MAX_TEXT: usize = 32 << 10;
 /// Longest tool input (as JSON) kept in an event or the pane metadata.
 pub const MAX_INPUT_JSON: usize = 16 << 10;
+/// Longest tool input a permission request may have. Its `permission` event
+/// carries it whole, so the chat view shows exactly what Allow sends; larger
+/// requests are denied at once, since nobody could review them.
+pub const MAX_PERMISSION_INPUT: usize = 256 << 10;
+/// A tool input whose compact JSON is longer than this needs the full view
+/// before it can be allowed, like a multi-line or truncated one.
+pub const REVIEW_INPUT: usize = 1024;
+/// The terminal view prints a permission request's whole input when its
+/// pretty JSON has at most this many lines and bytes.
+const TERMINAL_INPUT_LINES: usize = 40;
+const TERMINAL_INPUT_BYTES: usize = 4096;
 /// Longest prompt a client may send.
 pub const MAX_PROMPT: usize = 64 << 10;
 /// Open permission requests per agent; more are denied at once.
@@ -184,6 +195,8 @@ pub struct AgentPane {
     pub pending: Vec<Pending>,
     pub editor: Editor,
     next_request: u64,
+    /// The number the next permission request gets (`/allow N`).
+    next_number: u64,
     stderr: Arc<Mutex<VecDeque<u8>>>,
 }
 
@@ -202,6 +215,7 @@ impl AgentPane {
             pending: Vec::new(),
             editor: Editor::default(),
             next_request: 1,
+            next_number: 1,
             stderr: Arc::default(),
         }
     }
@@ -358,8 +372,10 @@ impl AgentPane {
 
     /// Answer the open permission request `request_id`. Only a request this
     /// agent is waiting on can be answered, once: the first answer removes it,
-    /// so a second one (from another client) finds nothing and fails. Returns
-    /// the `decision` event.
+    /// so a second one (from another client) finds nothing and fails.
+    /// `full_view`: the client showed the whole input (Allow sends all of it);
+    /// a request that `needs_review` can't be allowed without it. Returns the
+    /// `decision` event.
     pub fn answer(
         &mut self,
         request_id: &str,
@@ -367,6 +383,7 @@ impl AgentPane {
         decision: AgentDecision,
         suggestion: Option<usize>,
         message: Option<&str>,
+        full_view: bool,
     ) -> Result<Value, String> {
         let index = self
             .pending
@@ -376,6 +393,13 @@ impl AgentPane {
         let pending = &self.pending[index];
         if tool_use_id.is_some_and(|t| pending.meta.tool_use_id.as_deref() != Some(t)) {
             return Err("tool_use_id does not match the request".into());
+        }
+        if decision != AgentDecision::Deny && pending.meta.needs_review && !full_view {
+            return Err(
+                "this request's input is long, spans several lines or was shortened for display: \
+                 open the agent and review the whole input before allowing it (or deny it)"
+                    .into(),
+            );
         }
         let mut response = match decision {
             AgentDecision::Allow | AgentDecision::Always => {
@@ -537,11 +561,33 @@ impl AgentPane {
             return Vec::new();
         }
         let input = request.get("input").cloned().unwrap_or(json!({}));
+        let compact = input.to_string();
+        if compact.len() > MAX_PERMISSION_INPUT {
+            let message = format!(
+                "perch: the tool input is {} bytes, too long to review for approval; denied",
+                compact.len()
+            );
+            let _ = self.respond(&request_id, json!({"behavior": "deny", "message": message}));
+            return vec![json!({
+                "kind": "notice",
+                "level": "warn",
+                "text": format!("Denied {tool_name}: its input ({} bytes) is over {MAX_PERMISSION_INPUT} bytes, too long to review.", compact.len()),
+            })];
+        }
+        // Only suggestions shown whole, and none that switch to a mode that
+        // asks less: those would outlast this one approval.
         let suggestions: Vec<Value> = request
             .get("permission_suggestions")
             .and_then(Value::as_array)
-            .map(|s| s.iter().take(8).cloned().collect())
-            .unwrap_or_default();
+            .into_iter()
+            .flatten()
+            .filter(|s| allowed_suggestion(s))
+            .take(8)
+            .cloned()
+            .collect();
+        let truncated = compact.len() > MAX_INPUT_JSON;
+        let number = self.next_number;
+        self.next_number += 1;
         let meta = PendingPermission {
             request_id: request_id.clone(),
             tool_use_id: str_at(request, "tool_use_id").map(|s| clip(s, 200)),
@@ -549,21 +595,25 @@ impl AgentPane {
             description: str_at(request, "description").map(|s| clip(s, MAX_TEXT)),
             input: clip_json(&input, MAX_INPUT_JSON),
             blocked_path: str_at(request, "blocked_path").map(|s| clip(s, 4096)),
-            suggestions: suggestions
-                .iter()
-                .map(|s| clip_json(s, MAX_INPUT_JSON))
-                .collect(),
+            suggestions: suggestions.clone(),
             event: 0,
+            number,
+            truncated,
+            needs_review: truncated || compact.len() > REVIEW_INPUT || has_multiline(&input),
         };
+        // The event carries the whole input: the chat view shows exactly
+        // what Allow sends back.
         let event = json!({
             "kind": "permission",
             "request_id": meta.request_id,
             "tool_use_id": meta.tool_use_id,
             "tool_name": meta.tool_name,
             "description": meta.description,
-            "input": meta.input,
+            "input": input,
             "blocked_path": meta.blocked_path,
             "suggestions": meta.suggestions,
+            "number": number,
+            "needs_review": meta.needs_review,
         });
         self.pending.push(Pending {
             meta,
@@ -757,7 +807,8 @@ pub fn plain(s: &str) -> String {
     out
 }
 
-/// A one-line summary of a tool input for the terminal view.
+/// A one-line summary of a tool input for the terminal view, rings and the
+/// inbox. More lines are counted, never hidden: `first line (+N lines)`.
 pub fn summary(input: &Value) -> String {
     for key in [
         "command",
@@ -768,10 +819,52 @@ pub fn summary(input: &Value) -> String {
         "description",
     ] {
         if let Some(s) = input.get(key).and_then(Value::as_str) {
-            return clip(s.lines().next().unwrap_or(""), 200);
+            let mut lines = s.lines();
+            let first = clip(lines.next().unwrap_or(""), 200);
+            let more = lines.count();
+            return if more > 0 {
+                format!(
+                    "{first} (+{more} more line{})",
+                    if more == 1 { "" } else { "s" }
+                )
+            } else {
+                first
+            };
         }
     }
     clip(&input.to_string(), 200)
+}
+
+/// Whether any string in `value` spans several lines.
+fn has_multiline(value: &Value) -> bool {
+    match value {
+        Value::String(s) => s.contains(['\n', '\r']),
+        Value::Array(items) => items.iter().any(has_multiline),
+        Value::Object(map) => map.values().any(has_multiline),
+        _ => false,
+    }
+}
+
+/// Whether a `permission_suggestions` entry may be offered for "always
+/// allow": shown whole, and no switch to a mode that asks less than the
+/// default (`acceptEdits`, `auto`, `dontAsk`, `bypassPermissions`, or any
+/// mode perch doesn't know).
+fn allowed_suggestion(s: &Value) -> bool {
+    if s.to_string().len() > MAX_INPUT_JSON {
+        return false;
+    }
+    match str_at(s, "type") {
+        Some("setMode") => matches!(str_at(s, "mode"), Some("default" | "plan")),
+        _ => true,
+    }
+}
+
+/// The input as the terminal view prints it in full, or None when it is too
+/// long for that (then `/allow` there is refused).
+pub fn terminal_input(input: &Value) -> Option<String> {
+    let pretty = serde_json::to_string_pretty(input).ok()?;
+    (pretty.len() <= TERMINAL_INPUT_BYTES && pretty.lines().count() <= TERMINAL_INPUT_LINES)
+        .then_some(pretty)
 }
 
 const DIM: &str = "\x1b[2m";
@@ -811,13 +904,29 @@ pub fn render(event: &Value) -> String {
             }
         }
         "permission" => {
+            let input = event.get("input").unwrap_or(&Value::Null);
+            let number = event["number"].as_u64().unwrap_or(0);
             let mut out = format!(
-                "\x1b[1;35m? {} wants to run: {}{RESET}",
+                "\x1b[1;35m? [{number}] {} wants to run: {}{RESET}",
                 text("tool_name"),
-                plain(&summary(event.get("input").unwrap_or(&Value::Null)))
+                plain(&summary(input))
             );
+            match terminal_input(input) {
+                Some(pretty) => {
+                    for line in pretty.lines() {
+                        out.push_str(&format!("\r\n  {DIM}|{RESET} {}", plain(line)));
+                    }
+                }
+                None => out.push_str(&format!(
+                    "\r\n  {DIM}(the input is too long to show here: review it in the web client \
+                     before allowing, or deny it){RESET}"
+                )),
+            }
             if let Some(d) = str_at(event, "description") {
-                out.push_str(&format!("\r\n  {}", plain(d)));
+                out.push_str(&format!(
+                    "\r\n  {DIM}the agent's description:{RESET} {}",
+                    plain(d)
+                ));
             }
             if let Some(p) = str_at(event, "blocked_path") {
                 out.push_str(&format!("\r\n  {DIM}path: {}{RESET}", plain(p)));
@@ -832,7 +941,8 @@ pub fn render(event: &Value) -> String {
                 }
             }
             out.push_str(&format!(
-                "\r\n  {DIM}/allow, /deny [reason] or /always N{RESET}"
+                "\r\n  {DIM}/allow {number}, /deny {number} [reason] or /always {number} N \
+                 (the number can be left out while only one request is open){RESET}"
             ));
             out
         }
@@ -1142,7 +1252,15 @@ mod tests {
                 "description": "Create ok.txt",
                 "tool_use_id": "toolu_1",
                 "blocked_path": "/w/ok.txt",
-                "permission_suggestions": [{"type": "setMode", "mode": "acceptEdits", "destination": "session"}],
+                "permission_suggestions": [
+                    {"type": "setMode", "mode": "bypassPermissions", "destination": "session"},
+                    {"type": "setMode", "mode": "dontAsk", "destination": "session"},
+                    {"type": "setMode", "mode": "acceptEdits", "destination": "session"},
+                    {"type": "setMode", "mode": "auto", "destination": "session"},
+                    {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "touch ok.txt"}],
+                     "behavior": "allow", "destination": "localSettings"},
+                    {"type": "setMode", "mode": "plan", "destination": "session"},
+                ],
             },
         }));
         assert_eq!(events.len(), 1);
@@ -1160,11 +1278,131 @@ mod tests {
         }));
         assert!(again.is_empty());
         assert_eq!(agent.pending.len(), 1);
-        let shown = render(&events[0]);
-        assert!(shown.contains("1) always: "), "{shown}");
-        assert!(
-            shown.contains("/allow, /deny [reason] or /always N"),
-            "{shown}"
+        // Mode switches that ask less are never offered for "always".
+        let offered: Vec<String> = agent.pending[0]
+            .suggestions
+            .iter()
+            .map(suggestion_label)
+            .collect();
+        assert_eq!(
+            offered,
+            [
+                "allow Bash(touch ok.txt) (localSettings)",
+                "switch to plan mode (session)"
+            ]
         );
+        assert_eq!(agent.pending[0].meta.suggestions.len(), 2);
+        let shown = render(&events[0]);
+        assert!(shown.contains("? [1] Bash"), "{shown}");
+        assert!(shown.contains("1) always: allow Bash"), "{shown}");
+        assert!(shown.contains("the agent's description:"), "{shown}");
+        assert!(shown.contains("/allow 1, /deny 1 [reason]"), "{shown}");
+    }
+
+    fn agent() -> AgentPane {
+        AgentPane::new(
+            "a".into(),
+            AgentSpec {
+                provider: "claude".into(),
+                program: vec!["claude".into()],
+                cwd: None,
+                env: Vec::new(),
+                model: None,
+                permission_mode: "default".into(),
+                project_settings: false,
+            },
+        )
+    }
+
+    fn can_use_tool(agent: &mut AgentPane, id: &str, input: Value) -> Vec<Value> {
+        agent.ingest(json!({
+            "type": "control_request",
+            "request_id": id,
+            "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": input},
+        }))
+    }
+
+    #[test]
+    fn long_or_multi_line_inputs_need_the_full_view_to_be_allowed() {
+        let mut agent = agent();
+        // Short and on one line: allowed from a summary.
+        can_use_tool(&mut agent, "short", json!({"command": "ls"}));
+        // A second line the summary would hide, a long line, and an input
+        // shortened in the pane metadata.
+        let hidden = "ls\nrm -rf ~/important";
+        let events = can_use_tool(&mut agent, "multi", json!({"command": hidden}));
+        can_use_tool(
+            &mut agent,
+            "long",
+            json!({"command": "x".repeat(REVIEW_INPUT)}),
+        );
+        let big = "y".repeat(MAX_INPUT_JSON + 10);
+        let shortened = can_use_tool(&mut agent, "big", json!({"command": big}));
+        let review: Vec<bool> = agent.pending.iter().map(|p| p.meta.needs_review).collect();
+        assert_eq!(review, [false, true, true, true]);
+        assert!(agent.pending[3].meta.truncated);
+        assert!(agent.pending[3].meta.input.get("perch_truncated").is_some());
+        // The event has the whole input, as Allow sends it.
+        assert_eq!(shortened[0]["input"]["command"], big.as_str());
+        // Summaries count the lines they don't show.
+        assert_eq!(
+            summary(&events[0]["input"]),
+            "ls (+1 more line)",
+            "the hidden line is counted"
+        );
+
+        for id in ["multi", "long", "big"] {
+            for decision in [AgentDecision::Allow, AgentDecision::Always] {
+                let suggestion = (decision == AgentDecision::Always).then_some(0);
+                let refused = agent
+                    .answer(id, None, decision, suggestion, None, false)
+                    .unwrap_err();
+                assert!(refused.contains("review the whole input"), "{refused}");
+            }
+        }
+        assert_eq!(agent.pending.len(), 4, "nothing was answered");
+        // Deny never needs it, the full view allows, and so does a summary
+        // of a short one-line input. (Past the check, sending fails here: no
+        // process runs in this test.)
+        let past_the_check = [
+            ("multi", AgentDecision::Deny, false),
+            ("long", AgentDecision::Allow, true),
+            ("short", AgentDecision::Allow, false),
+        ];
+        for (id, decision, full_view) in past_the_check {
+            let err = agent
+                .answer(id, None, decision, None, None, full_view)
+                .unwrap_err();
+            assert_eq!(err, "the agent is not running", "{id}");
+        }
+    }
+
+    #[test]
+    fn inputs_too_long_to_review_are_denied_at_once() {
+        let mut agent = agent();
+        let huge = "z".repeat(MAX_PERMISSION_INPUT + 1);
+        let events = can_use_tool(&mut agent, "huge", json!({"command": huge}));
+        assert!(agent.pending.is_empty());
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["kind"], "notice");
+        assert!(
+            events[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("too long to review")
+        );
+    }
+
+    #[test]
+    fn requests_are_numbered_per_agent() {
+        let mut agent = agent();
+        let first = can_use_tool(&mut agent, "r1", json!({"command": "a"}));
+        let second = can_use_tool(&mut agent, "r2", json!({"command": "b"}));
+        assert_eq!(
+            (first[0]["number"].as_u64(), second[0]["number"].as_u64()),
+            (Some(1), Some(2))
+        );
+        let numbers: Vec<u64> = agent.pending.iter().map(|p| p.meta.number).collect();
+        assert_eq!(numbers, [1, 2]);
     }
 }

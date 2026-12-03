@@ -2189,6 +2189,7 @@ with open(sys.argv[2], "w") as out:
                 decision: crate::proto::AgentDecision::Allow,
                 suggestion: None,
                 message: None,
+                full_view: false,
             },
         };
         let reply = |socket: &mut WebSocket<Stream>, want: u64| loop {

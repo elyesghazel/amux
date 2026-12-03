@@ -466,6 +466,7 @@ mod tests {
                 decision: crate::proto::AgentDecision::Always,
                 suggestion: Some(0),
                 message: None,
+                full_view: false,
             },
         };
         assert_eq!(access(&answer), Access::Command);
