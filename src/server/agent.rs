@@ -1226,7 +1226,7 @@ pub fn suggestion_label(s: &Value) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
-        "acceptForSession" => "allow for the rest of this session".into(),
+        "acceptForSession" => "allow this, and the same command or later changes to the same files, without asking until the Codex session ends".into(),
         "setMode" => format!(
             "switch to {} mode ({destination})",
             str_at(s, "mode").unwrap_or("?")
