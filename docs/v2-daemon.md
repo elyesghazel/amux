@@ -277,10 +277,16 @@ only that agent.
   - Auto resume: only when the provider said when the limit resets (Claude's `resetsAt`; Codex says
     nothing), the pane has a session id, `[agents] auto_resume` is on (default) and the reset is at most 31
     days away. `resume_at` = the reset (or now, if it passed) + `[agents] resume_margin_secs` (default 60,
-    at most 3600). The daemon checks every tick (100 ms) and sends the same session the prompt "The usage
+    clamped to 30-3600). The daemon checks every tick (100 ms) and sends the same session the prompt "The usage
     limit has reset. Continue where you left off." as a `user` event, after an info notice; a process that
     died meanwhile starts with `--resume=<id>` / `thread/resume` first. One attempt: a failure leaves it
     parked without a time, with an error notice and a ring.
+  - No resume loop: a provider that refuses again with a stale `resetsAt` would otherwise be resumed
+    every margin. After an automatic resume, a new limit within 5 minutes counts as hitting it again right
+    away; after 2 of those in one parking episode, or when the new reset is not later than the `resume_at`
+    perch just resumed for, no further time is set and a warning notice says perch stopped resuming by
+    itself (only "Resume now" goes on). A prompt from anyone else ends the episode. The count is kept in
+    memory only; a daemon restart starts a new episode.
   - Without a time (or with auto resume off) nothing runs by itself; `cmd{op:"agent_resume", pane}` (the
     "Resume now" button, `/resume` typed into the pane) sends the same prompt. It is a command (full scope,
     view devices refused) and refused from inside a pane, like `agent_handoff`.
@@ -370,7 +376,7 @@ only that agent.
   token a `perch` call from its tools is rejected instead of acting as the pane. Prompts and agent output are
   never written to the daemon log.
 - Not from inside a pane: `agent_answer`, `new_agent`, `trust_folder`, `agent_handoff`, `agent_resume`, `config_set`,
-  `agents_purge`, `schedule_save`, `schedule_delete` and `schedule_run`,
+  `agents_purge`, `schedule_save`, `schedule_enable`, `schedule_delete` and `schedule_run`,
   and `/allow`, `/deny`, `/always`, `/trust`, `/handoff`, `/resume` typed into an agent pane, are refused when the WebSocket peer on the local socket is a pane's process or a
   descendant of one (terminal or agent pane), the same `SO_PEERCRED` + `/proc` walk as for `perch pair`
   (section 5), decided once per connection and failing closed. A process in a pane could otherwise approve its
@@ -405,19 +411,29 @@ only that agent.
   is now (when the preset still exists and is an agent preset), not from the store, and its command is
   checked again like a new one; an agent that fails the check is not restored.
 - Schedules (#26): a schedule starts an agent pane on a cron expression: `{id, name, cron, preset, prompt,
-  cwd, enabled}`.
+  cwd, enabled, rev}`.
+  - Ids are never reused: the next one is kept in the store's `meta` table (store v4, filled from the
+    highest id still known when upgrading), so a client holding a deleted schedule's id can't act on a
+    newer one. `rev` is bumped on every change; `schedule_save` of an existing schedule must carry the
+    `rev` it was loaded at, and `schedule_run` / `schedule_delete` may carry one (the CLI doesn't); a stale
+    `rev` is refused with "changed since it was loaded".
   - Cron: five fields (minute hour day-of-month month day-of-week) in the daemon's local time
     (`localtime_r`, so `TZ` and `/etc/localtime` apply), with `*`, lists, ranges, `/step`, month and day
     names, `7` for Sunday and the macros `@hourly`, `@daily`/`@midnight`, `@weekly`, `@monthly`,
     `@yearly`/`@annually` (`@reboot` is refused). Both day fields restricted means either may match (Vixie
     cron). Perch's own parser, no crate: it needs local time anyway (libc, which the static musl build has)
-    and takes an injected clock and zone in tests. A minute that exists twice when clocks go back runs once;
-    a minute skipped when clocks go forward does not run that day. An expression with no next run within
-    five years is refused.
+    and takes an injected clock and zone in tests. An expression with no next run within five years is
+    refused, and so is a `/step` larger than its field's range.
+  - Daylight saving time: a minute skipped when clocks go forward (02:30 on the spring-forward night) does
+    not run that day; there is no catch-up. A minute that exists twice when clocks go back runs once: a
+    slot is dropped when the same wall-clock minute was seen exactly one hour earlier, which assumes the
+    usual 1 h shift (a zone with a 30-minute shift could run such a minute twice).
   - Validation on save and again at every start: name 1-80 characters without control characters, at most
     100 schedules, the preset must be an agent preset (its command checked like any new agent's), the prompt
     non-empty and at most 64 KiB, the folder an absolute path to an existing directory (no `$HOME`
-    fallback). The agent then starts through the same path as `new_agent`: trusted-folder and sandbox rules
+    fallback). The folder is stored resolved (`canonicalize`); at each start it is resolved again and the
+    run fails, with a reason saying so, when it now resolves elsewhere (a link in its path was swapped
+    since saving). The agent then starts through the same path as `new_agent`: trusted-folder and sandbox rules
     apply, and its permission requests wait in the inbox like any other; a scheduled run never answers one.
   - Timing: the daemon checks once a second (from the 100 ms tick). Each schedule keeps `checked`, the
     second up to which its slots are handled; it is set to now on create, when the cron changes and when it
@@ -425,10 +441,16 @@ only that agent.
     one run. Slots missed while it was down collapse: when the newest one is at most
     `[schedules] missed_grace_secs` old (default 3600, at most 86 400) it starts one run on start-up, else one
     `skipped` run "missed while perch was not running" is recorded. Never more than one run per schedule per
-    check, so a long downtime is never a burst.
+    check, so a long downtime is never a burst. Each schedule caches its next slot for its `checked`
+    (cleared when the cron or `enabled` changes), so the check doesn't search the calendar every second.
+    When `checked` is more than 120 s ahead of the clock (it jumped forward, then back), it is set to now
+    and a `skipped` run "clock moved back" is recorded, so the schedule doesn't wait for the old time.
   - Concurrency: a run is skipped (recorded as `skipped` with the reason) when the schedule's previous run is
-    still `running` or `needs_you`, or when `[schedules] max_concurrent` (default 2) runs of any schedule
-    are. `run-now` follows the same rules.
+    still `running`, `needs_you` or parked at a usage limit (`limit`), or when `[schedules] max_concurrent`
+    (default 2) runs of any schedule are in one of those states. A parked run holds its slot, so slots
+    while it waits for the reset are skipped instead of piling up panes that would all resume at once, and
+    resumes never exceed the cap. A parked run whose pane is closed becomes `failed`; one whose agent went
+    on by a prompt or a handoff becomes `running` again. `run-now` follows the same rules.
   - Runs: `{id, schedule, scheduled_ms, started_ms, ended_ms?, status, manual, reason?, agent?, pane?,
     summary?}`, status `running`, `needs_you` (a permission request is open), `limit` (the agent hit a
     usage limit; it parks as above and its run goes on when it resumes), `done`, `failed` (the turn failed,
@@ -441,13 +463,20 @@ only that agent.
     so a schedule keeps one finished pane open; its events stay in the store until purged.
   - Store: tables `schedules(id, body)` and `runs(id, schedule, body)` (JSON bodies) in the agent store
     (same 0600 file). Each schedule keeps its newest 50 runs; deleting a schedule deletes its runs; a purge
-    also drops run summaries. On start runs still `running` or `needs_you` become `failed`.
+    also drops run summaries and failure reasons taken from the agent's output. On start runs still
+    `running` or `needs_you` become `failed`.
   - Protocol: `schedule_subscribe` (read access, so view devices can list) is answered with
-    `schedules{schedules:[{...spec, next_run?, runs}]}` (next run in ms, the newest 20 runs first), sent
-    again on every change and coalesced in the client queue like `state`. Changes are requests (full scope,
-    refused for view devices and from inside a pane): `request{op:"schedule_list"}`,
-    `{op:"schedule_save", schedule}` (no `id` creates), `{op:"schedule_delete", id}`,
-    `{op:"schedule_run", id}` (replies with the run, which may be `skipped` or `failed`).
+    `schedules{schedules:[{...spec, next_run?, prompt_clipped?, runs}]}` (next run in ms, the newest 20 runs
+    first), sent again on every change and coalesced in the client queue like `state`. Prompts in it are cut
+    to 200 characters (`prompt_clipped`), so every watcher doesn't get every full prompt on each change.
+    Requests (full scope, refused for view devices): `request{op:"schedule_list"}` and
+    `{op:"schedule_get", id}` (full prompts; the web client fetches it to edit), and, also refused from
+    inside a pane, `{op:"schedule_save", schedule}` (no `id` creates), `{op:"schedule_enable", id,
+    enabled, rev}` (switches only `enabled`: the web toggle, so it never resends an old copy),
+    `{op:"schedule_delete", id, rev?}`, `{op:"schedule_run", id, rev?}` (replies with the run, which may be
+    `skipped` or `failed`).
+  - Unattended modes: the web form warns when the chosen preset's `permission_mode` isn't the default
+    (e.g. `acceptEdits` edits files without asking), since nobody watches a scheduled run.
   - CLI: `perch schedule ls [--json]`, `perch schedule add -n NAME (--cron EXPR | --daily HH:MM |
     --weekdays HH:MM | --hourly) -p PRESET --cwd DIR [--disabled] PROMPT...`, `perch schedule rm ID`,
     `perch schedule run-now ID`.
@@ -462,6 +491,11 @@ only that agent.
 - **Pane identity:** every pane gets a random 256-bit `PERCH_PANE_TOKEN` in its environment at spawn. The daemon keeps it per pane, in memory only, and drops it with the pane. The CLI and `perch mcp` read it from the env and send it as `token` next to `from`. A request claiming `from: Some(pane)` is accepted only when `token` matches that pane's token (constant-time compare); a wrong token, another pane's token, an unknown or exited pane, or a `from` without any token (an older perch binary) is rejected before `may_control` runs. `from: None` stays "the user" and needs no token.
 - **Notify:** a notify that names a `pane` sets that pane's ring, state and `reply`, which its parent reads (`read_agent`, `perch read --reply`). So it must carry that pane's token as `token`, checked like a `from` claim; another pane's token, no token, or an unknown pane is rejected with `notify for pane N refused: ...`. `perch notify` and the `--hook` path send `PERCH_PANE_TOKEN` from their env. A notify without `pane` still rings the focused pane, as before.
 - **Limits of that policy:** the guardrails (`may_control`, `max_agents`, `max_depth`) are policy for cooperative agents, not a sandbox. A process in a pane can read its own token and act as that pane. It can also always send `from: None` and act as the user, because the socket is owner-only and anything that reaches it already runs as the user. The token stops one pane impersonating another pane, not a pane acting as the user.
+- **The agent store is trusted like `config.toml`:** its `schedules` table starts agents (preset, folder,
+  prompt) without anyone in front of them. The store is a 0600 file in the 0700 state dir, so anything
+  that can write it already runs as the user and could equally edit `config.toml` or the presets; perch
+  checks a stored schedule again at every start (agent preset and its command, folder, trust rules) but
+  does not treat its contents as coming from someone less trusted than the user.
 - Remote clients may send `request` with `from: None`; a remote `from` claim needs the pane's token like a local one. MCP stays local stdio.
 
 ## 5. Remote security
