@@ -44,12 +44,31 @@ pub struct Config {
 pub struct ServerConfig {
     /// Stop the daemon after the last pane is closed.
     pub exit_when_empty: bool,
+    /// Loopback TCP listener for paired devices, e.g. "127.0.0.1:7878". Off when
+    /// unset. Only `perch serve` opens it, never the auto-started daemon, and only
+    /// on a loopback address: remote access goes through `tailscale serve`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listen: Option<String>,
+    /// The URL clients use to reach the listener, e.g. the `tailscale serve`
+    /// https URL. Its host and origin are allowed, and pairing QR codes use it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_url: Option<String>,
+    /// Extra `Host` values (host:port) the listener accepts, against DNS rebinding.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub allowed_hosts: Vec<String>,
+    /// Extra browser origins allowed to open a WebSocket, e.g. "tauri://localhost".
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub allowed_origins: Vec<String>,
 }
 
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             exit_when_empty: true,
+            listen: None,
+            public_url: None,
+            allowed_hosts: Vec::new(),
+            allowed_origins: Vec::new(),
         }
     }
 }

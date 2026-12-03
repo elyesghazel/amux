@@ -1,0 +1,478 @@
+//! Loopback TCP access for paired devices: the listener address, `Host`,
+//! `Origin` and token checks, scopes, and the pairing exchange.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+use anyhow::{Context, Result, bail, ensure};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::auth::{self, Access, Device, PairingStore, Reject, Scope};
+use crate::config::ServerConfig;
+use crate::proto::ClientMsg;
+
+/// Cookie a served web app authenticates with (HttpOnly, SameSite=Strict).
+pub const COOKIE: &str = "perch_token";
+const MAX_HEAD: u64 = 8 * 1024;
+const MAX_BODY: usize = 1024;
+const MAX_LABEL: usize = 64;
+
+/// Parse `[server] listen` and refuse anything but a loopback address.
+pub fn parse_listen(value: &str) -> Result<SocketAddr> {
+    let addr: SocketAddr = value.trim().parse().with_context(|| {
+        format!("[server] listen = \"{value}\": use an IP and port like \"127.0.0.1:7878\"")
+    })?;
+    ensure!(
+        addr.ip().is_loopback(),
+        "refusing to listen on {addr}: [server] listen must be a loopback address \
+         (127.0.0.1 or ::1). Use `tailscale serve` for remote access."
+    );
+    Ok(addr)
+}
+
+/// The device store: `$XDG_STATE_HOME/perch/devices.toml` (default ~/.local/state).
+pub fn devices_path() -> Result<PathBuf> {
+    Ok(crate::ipc::state_dir()?.join("devices.toml"))
+}
+
+/// Split `scheme://authority[/]` into the origin and the authority.
+fn parse_url(url: &str) -> Result<(String, String)> {
+    let url = url.trim().trim_end_matches('/');
+    let (scheme, authority) = url
+        .split_once("://")
+        .with_context(|| format!("public_url \"{url}\" needs a scheme, e.g. https://host"))?;
+    ensure!(
+        matches!(scheme, "http" | "https") && !authority.is_empty() && !authority.contains('/'),
+        "public_url \"{url}\" must be http(s)://host[:port] without a path"
+    );
+    Ok((format!("{scheme}://{authority}"), authority.to_owned()))
+}
+
+/// What the upgrade request proved about the client.
+#[derive(Debug)]
+pub enum Auth {
+    Device(Device),
+    /// A checked browser origin without header credentials: the first `hello`
+    /// must carry a valid token.
+    Hello,
+}
+
+/// The credentials and checked headers of one HTTP request. A repeated header
+/// is ambiguous and rejected.
+#[derive(Default)]
+pub struct Head<'a> {
+    pub host: Option<&'a str>,
+    pub origin: Option<&'a str>,
+    pub authorization: Option<&'a str>,
+    pub cookie: Option<&'a str>,
+}
+
+impl<'a> Head<'a> {
+    pub fn from_pairs(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<Self, Reject> {
+        let mut head = Head::default();
+        for (name, value) in pairs {
+            let (slot, reject) = match name.to_ascii_lowercase().as_str() {
+                "host" => (&mut head.host, Reject::BadHost),
+                "origin" => (&mut head.origin, Reject::BadOrigin),
+                "authorization" => (&mut head.authorization, Reject::MissingOrInvalidToken),
+                "cookie" => (&mut head.cookie, Reject::MissingOrInvalidToken),
+                _ => continue,
+            };
+            if slot.replace(value).is_some() {
+                return Err(reject);
+            }
+        }
+        Ok(head)
+    }
+}
+
+struct Devices {
+    store: PairingStore,
+    /// The label the issuer chose for the outstanding code.
+    label: Option<String>,
+}
+
+pub struct Remote {
+    addr: SocketAddr,
+    url: String,
+    hosts: Vec<String>,
+    own_origins: Vec<String>,
+    app_origins: Vec<String>,
+    devices: Mutex<Devices>,
+}
+
+impl Remote {
+    pub fn new(cfg: &ServerConfig, addr: SocketAddr, devices: &Path) -> Result<Self> {
+        let port = addr.port();
+        let mut hosts = vec![addr.to_string(), format!("localhost:{port}")];
+        let mut own_origins = vec![format!("http://{addr}"), format!("http://localhost:{port}")];
+        let url = match &cfg.public_url {
+            Some(url) => {
+                let (origin, authority) = parse_url(url)?;
+                hosts.push(authority);
+                own_origins.push(origin.clone());
+                origin
+            }
+            None => format!("http://{addr}"),
+        };
+        hosts.extend(cfg.allowed_hosts.iter().cloned());
+        let store = PairingStore::open(devices)
+            .with_context(|| format!("opening {}", devices.display()))?;
+        Ok(Self {
+            addr,
+            url,
+            hosts,
+            own_origins,
+            app_origins: cfg.allowed_origins.clone(),
+            devices: Mutex::new(Devices { store, label: None }),
+        })
+    }
+
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    fn devices(&self) -> MutexGuard<'_, Devices> {
+        self.devices
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn check_host_origin(&self, head: &Head) -> Result<(), Reject> {
+        auth::check_host(head.host, &self.hosts)?;
+        if head.origin.is_some() {
+            auth::check_origin(head.origin, &self.own_origins, &self.app_origins)?;
+        }
+        Ok(())
+    }
+
+    /// Check a WebSocket upgrade. Host and Origin first (403), then credentials
+    /// (401). The query string is never read. Native clients (no Origin) must
+    /// send `Authorization: Bearer`; a checked browser origin may instead send the
+    /// token in its first `hello`.
+    pub fn check_upgrade(&self, head: &Head) -> Result<Auth, Reject> {
+        self.check_host_origin(head)?;
+        let presented = head.authorization.is_some()
+            || head.cookie.is_some_and(|cookie| {
+                cookie
+                    .split(';')
+                    .filter_map(|pair| pair.trim().split_once('='))
+                    .any(|(name, _)| name == COOKIE)
+            });
+        match auth::request_token(head.authorization, head.cookie, COOKIE) {
+            Some(token) => self
+                .verify(token)
+                .map(Auth::Device)
+                .ok_or(Reject::MissingOrInvalidToken),
+            None if !presented && head.origin.is_some() => Ok(Auth::Hello),
+            None => Err(Reject::MissingOrInvalidToken),
+        }
+    }
+
+    pub fn verify(&self, token: &str) -> Option<Device> {
+        self.devices().store.verify(token)
+    }
+
+    /// Whether the device still exists. The actor checks this on attach, so a
+    /// revoke that races a handshake still drops the connection.
+    pub fn active(&self, id: &str) -> bool {
+        self.devices().store.list().any(|device| device.id == id)
+    }
+
+    pub fn issue(&self, scope: Scope, label: Option<String>) -> Result<Value> {
+        if let Some(label) = &label {
+            check_label(label)?;
+        }
+        let mut devices = self.devices();
+        let code = devices.store.issue(scope)?;
+        devices.label = label;
+        Ok(json!({
+            "ok": true,
+            "code": code,
+            "url": self.url,
+            "pair_url": format!("{}/#pair={code}", self.url),
+            "scope": scope,
+            "expires_in": 300,
+        }))
+    }
+
+    pub fn list(&self) -> Value {
+        let devices: Vec<Device> = self.devices().store.list().cloned().collect();
+        json!({"ok": true, "devices": devices})
+    }
+
+    /// Revoke by id or unique label. Returns the revoked device's id.
+    pub fn revoke(&self, key: &str) -> Result<Option<String>> {
+        let mut devices = self.devices();
+        let id = match devices.store.list().find(|device| device.id == key) {
+            Some(device) => device.id.clone(),
+            None => {
+                let mut matches = devices.store.list().filter(|device| device.label == key);
+                let Some(device) = matches.next() else {
+                    return Ok(None);
+                };
+                ensure!(
+                    matches.next().is_none(),
+                    "label is ambiguous; use a device ID"
+                );
+                device.id.clone()
+            }
+        };
+        devices.store.revoke(&id)?;
+        Ok(Some(id))
+    }
+
+    fn redeem(&self, code: &str, label: Option<&str>) -> Result<(String, Device), Redeem> {
+        let mut devices = self.devices();
+        let label = devices
+            .label
+            .clone()
+            .or_else(|| label.map(str::to_owned))
+            .unwrap_or_else(|| "device".into());
+        match devices.store.redeem(code.trim(), &label) {
+            Ok(token) => {
+                devices.label = None;
+                let device = devices.store.list().last().cloned().ok_or(Redeem::Failed)?;
+                Ok((token, device))
+            }
+            Err(error) if error.to_string().contains("rate limit") => Err(Redeem::RateLimited),
+            Err(error) if error.to_string().contains("invalid or expired") => Err(Redeem::BadCode),
+            Err(_) => Err(Redeem::Failed),
+        }
+    }
+
+    /// `POST /pair` with `{"code": "...", "label": "..."}`. Unauthenticated, but
+    /// Host and Origin are checked, codes are single use, and failures are rate
+    /// limited by the store.
+    pub fn pair_http(&self, stream: &TcpStream) -> Result<()> {
+        let mut reader = BufReader::new(stream.take(MAX_HEAD + MAX_BODY as u64));
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        let mut parts = line.split_whitespace();
+        let (method, target) = (parts.next(), parts.next());
+        let mut headers = Vec::new();
+        loop {
+            let mut header = String::new();
+            if reader.read_line(&mut header)? == 0 {
+                bail!("truncated request");
+            }
+            let header = header.trim_end_matches(['\r', '\n']);
+            if header.is_empty() {
+                break;
+            }
+            let Some((name, value)) = header.split_once(':') else {
+                return respond(stream, 400, &json!({"error": "bad header"}));
+            };
+            headers.push((name.trim().to_owned(), value.trim().to_owned()));
+        }
+        if method != Some("POST") || target != Some("/pair") {
+            return respond(stream, 404, &json!({"error": "not found"}));
+        }
+        let head = match Head::from_pairs(headers.iter().map(|(n, v)| (n.as_str(), v.as_str()))) {
+            Ok(head) => head,
+            Err(reject) => return reject_http(stream, reject),
+        };
+        if let Err(reject) = self.check_host_origin(&head) {
+            return reject_http(stream, reject);
+        }
+        let length = headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+            .and_then(|(_, value)| value.parse::<usize>().ok());
+        let Some(length) = length.filter(|length| *length <= MAX_BODY) else {
+            return respond(stream, 400, &json!({"error": "bad content length"}));
+        };
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body)?;
+
+        #[derive(Deserialize)]
+        struct PairBody {
+            code: String,
+            #[serde(default)]
+            label: Option<String>,
+        }
+        let Ok(request) = serde_json::from_slice::<PairBody>(&body) else {
+            return respond(
+                stream,
+                400,
+                &json!({"error": "expected {\"code\", \"label\"}"}),
+            );
+        };
+        if let Some(label) = &request.label
+            && check_label(label).is_err()
+        {
+            return respond(stream, 400, &json!({"error": "bad label"}));
+        }
+        match self.redeem(&request.code, request.label.as_deref()) {
+            Ok((token, device)) => respond_with(
+                stream,
+                200,
+                &[format!(
+                    "Set-Cookie: {COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/"
+                )],
+                &json!({"token": token, "device": device}),
+            ),
+            Err(Redeem::RateLimited) => respond(
+                stream,
+                429,
+                &json!({"error": "too many attempts, wait a minute"}),
+            ),
+            Err(Redeem::BadCode) => respond(
+                stream,
+                401,
+                &json!({"error": "invalid or expired pairing code"}),
+            ),
+            Err(Redeem::Failed) => respond(stream, 500, &json!({"error": "pairing failed"})),
+        }
+    }
+}
+
+enum Redeem {
+    RateLimited,
+    BadCode,
+    Failed,
+}
+
+fn check_label(label: &str) -> Result<()> {
+    ensure!(
+        !label.trim().is_empty()
+            && label.len() <= MAX_LABEL
+            && !label.chars().any(char::is_control),
+        "device label must be 1-{MAX_LABEL} printable characters"
+    );
+    Ok(())
+}
+
+pub fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        429 => "Too Many Requests",
+        _ => "Internal Server Error",
+    }
+}
+
+pub fn reject_message(reject: Reject) -> &'static str {
+    match reject {
+        Reject::MissingOrInvalidToken => "missing or invalid device token",
+        Reject::BadOrigin => "origin not allowed",
+        Reject::BadHost => "host not allowed",
+        Reject::InsufficientScope => "view-only device",
+    }
+}
+
+fn reject_http(stream: &TcpStream, reject: Reject) -> Result<()> {
+    respond(
+        stream,
+        reject.status(),
+        &json!({"error": reject_message(reject)}),
+    )
+}
+
+fn respond(stream: &TcpStream, status: u16, body: &Value) -> Result<()> {
+    respond_with(stream, status, &[], body)
+}
+
+fn respond_with(mut stream: &TcpStream, status: u16, extra: &[String], body: &Value) -> Result<()> {
+    let body = body.to_string();
+    let mut response = format!(
+        "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+         Cache-Control: no-store\r\nConnection: close\r\n",
+        reason(status),
+        body.len()
+    );
+    for header in extra {
+        response.push_str(header);
+        response.push_str("\r\n");
+    }
+    response.push_str("\r\n");
+    response.push_str(&body);
+    stream.write_all(response.as_bytes())?;
+    stream.flush()?;
+    Ok(())
+}
+
+/// What a client message needs from its token's scope.
+pub fn access(message: &ClientMsg) -> Access {
+    match message {
+        ClientMsg::Hello { .. } | ClientMsg::Subscribe { .. } | ClientMsg::Unsubscribe { .. } => {
+            Access::Read
+        }
+        ClientMsg::Input { .. } => Access::Input,
+        // Focus moves the server's focus and claims pane sizes; acks clear rings
+        // for everyone. Like resize, config, commands and requests they mutate state.
+        ClientMsg::ResizeReport(_)
+        | ClientMsg::Focus { .. }
+        | ClientMsg::AckRing { .. }
+        | ClientMsg::Cmd { .. }
+        | ClientMsg::Request { .. }
+        | ClientMsg::ConfigSet { .. } => Access::Command,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listen_accepts_only_loopback_addresses() {
+        assert_eq!(
+            parse_listen("127.0.0.1:7878").unwrap(),
+            "127.0.0.1:7878".parse().unwrap()
+        );
+        assert!(parse_listen("[::1]:7878").is_ok());
+        for bad in [
+            "0.0.0.0:7878",
+            "[::]:7878",
+            "192.168.1.20:7878",
+            "100.64.0.1:7878",
+            "localhost:7878",
+            "7878",
+        ] {
+            assert!(parse_listen(bad).is_err(), "{bad} must be refused");
+        }
+        let error = parse_listen("0.0.0.0:7878").unwrap_err().to_string();
+        assert!(error.contains("loopback"), "{error}");
+    }
+
+    #[test]
+    fn view_scope_allows_only_reads() {
+        let input = ClientMsg::Input {
+            pane: 1,
+            bytes: b"x".to_vec(),
+        };
+        let subscribe = ClientMsg::Subscribe { panes: vec![] };
+        let ack = ClientMsg::AckRing {
+            pane: 1,
+            dismiss: false,
+        };
+        assert!(Scope::View.check(access(&subscribe)).is_ok());
+        assert_eq!(
+            Scope::View.check(access(&input)),
+            Err(Reject::InsufficientScope)
+        );
+        assert_eq!(
+            Scope::View.check(access(&ack)),
+            Err(Reject::InsufficientScope)
+        );
+        assert!(Scope::Full.check(access(&input)).is_ok());
+    }
+
+    #[test]
+    fn repeated_credential_headers_are_rejected() {
+        assert!(matches!(
+            Head::from_pairs([("Host", "a"), ("host", "b")]),
+            Err(Reject::BadHost)
+        ));
+        assert!(matches!(
+            Head::from_pairs([("Origin", "a"), ("Origin", "b")]),
+            Err(Reject::BadOrigin)
+        ));
+    }
+}

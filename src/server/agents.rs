@@ -19,13 +19,21 @@ impl Server {
             Request::Read { from, token, .. }
             | Request::Send { from, token, .. }
             | Request::Close { from, token, .. } => (*from, token.as_ref()),
-            Request::KillServer | Request::Notify(_) | Request::List => (None, None),
+            Request::KillServer
+            | Request::Notify(_)
+            | Request::List
+            | Request::Pair { .. }
+            | Request::Devices
+            | Request::Revoke { .. } => (None, None),
         };
         if let Err(e) = self.verify_caller(from, token) {
             return err(e);
         }
         match req {
             Request::KillServer => err("use perch kill-server to stop the daemon"),
+            Request::Pair { .. } | Request::Devices | Request::Revoke { .. } => {
+                err("pairing and devices are managed over the local control socket")
+            }
             Request::Notify(m) => {
                 self.notify(m);
                 json!({ "ok": true })

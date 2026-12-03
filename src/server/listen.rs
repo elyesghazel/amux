@@ -1,40 +1,65 @@
-//! One local socket for WebSocket attachments and legacy line-JSON requests.
+//! The local socket (WebSocket attachments and legacy line-JSON requests) and
+//! the optional loopback TCP listener for paired devices.
 
 use std::io::{self, BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender, SyncSender};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use tungstenite::{Error, Message};
+use tungstenite::handshake::server::{ErrorResponse, Request as HttpRequest, Response};
+use tungstenite::protocol::CloseFrame;
+use tungstenite::protocol::frame::coding::CloseCode;
+use tungstenite::{Error, Message, WebSocket};
 
+use crate::auth::Scope;
 use crate::ipc;
 use crate::proto::{ClientMsg, NotifyMsg, PROTOCOL_VERSION, Request, ServerMsg};
-use crate::transport::{self, HANDSHAKE_TIMEOUT};
+use crate::transport::{self, HANDSHAKE_TIMEOUT, Stream};
 
 use super::client::{CLIENT_TIMEOUT, Client};
+use super::remote::{self, Auth, Head, Remote};
 use super::{ClientId, ServerEvent};
 
 const SOCKET_POLL: Duration = Duration::from_millis(2);
 const PING_INTERVAL: Duration = Duration::from_secs(10);
+/// Concurrent TCP connections, including handshakes and pairing requests.
+const MAX_TCP_CONNECTIONS: usize = 32;
+
+/// What every connection handler needs.
+#[derive(Clone)]
+pub struct Shared {
+    pub events: SyncSender<ServerEvent>,
+    pub ids: Arc<AtomicU64>,
+    pub remote: Option<Arc<Remote>>,
+}
+
+impl Shared {
+    fn next_id(&self) -> ClientId {
+        self.ids.fetch_add(1, Ordering::Relaxed)
+    }
+}
 
 pub struct Listener {
     path: Option<PathBuf>,
-    stop: Sender<()>,
+    stop: Option<Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Listener {
     pub fn stop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
         if let Some(path) = self.path.take() {
-            let _ = self.stop.send(());
             let _ = std::fs::remove_file(path);
         }
     }
@@ -49,8 +74,47 @@ impl Drop for Listener {
     }
 }
 
+/// Accept on a nonblocking listener until stopped. `accept` returns `None` for
+/// a peer that must be dropped.
+fn accept_loop<T: Send + 'static>(
+    mut accept: impl FnMut() -> io::Result<Option<T>> + Send + 'static,
+    handle: impl Fn(T) + Send + Sync + 'static,
+    max_workers: usize,
+    shutdown: Receiver<()>,
+) -> JoinHandle<()> {
+    let handle = Arc::new(handle);
+    thread::spawn(move || {
+        let mut workers: Vec<JoinHandle<()>> = Vec::new();
+        loop {
+            workers.retain(|worker| !worker.is_finished());
+            if shutdown.try_recv().is_ok() {
+                break;
+            }
+            match accept() {
+                Ok(Some(stream)) if workers.len() < max_workers => {
+                    let handle = Arc::clone(&handle);
+                    workers.push(thread::spawn(move || handle(stream)));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    if shutdown.recv_timeout(Duration::from_millis(20)).is_ok() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        // Deliver replies to outstanding legacy requests, including kill-server.
+        // The actor closes WebSockets and drops pending request senders on exit.
+        for worker in workers {
+            let _ = worker.join();
+        }
+    })
+}
+
 /// The daemon holds its lifetime lock through bind, service and unlink.
-pub fn listen(path: &Path, events: SyncSender<ServerEvent>) -> Result<Listener> {
+pub fn listen(path: &Path, shared: Shared) -> Result<Listener> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) => {
             ensure!(
@@ -76,59 +140,122 @@ pub fn listen(path: &Path, events: SyncSender<ServerEvent>) -> Result<Listener> 
         return Err(error.into());
     }
     let (stop, shutdown) = mpsc::channel();
-    let thread = thread::spawn(move || {
-        let mut workers: Vec<JoinHandle<()>> = Vec::new();
-        let mut next_client = 1;
-        loop {
-            workers.retain(|worker| !worker.is_finished());
-            if shutdown.try_recv().is_ok() {
-                break;
-            }
-            match listener.accept() {
-                Ok((stream, _)) if same_user(&stream) => {
-                    let events = events.clone();
-                    let id = next_client;
-                    next_client += 1;
-                    workers.push(thread::spawn(move || {
-                        let _ = serve_connection(stream, id, &events);
-                    }));
-                }
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    if shutdown.recv_timeout(Duration::from_millis(20)).is_ok() {
-                        break;
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-        drop(listener);
-        // Deliver replies to outstanding legacy requests, including kill-server.
-        // The actor closes WebSockets and drops pending request senders on exit.
-        for worker in workers {
-            let _ = worker.join();
-        }
-    });
+    let thread = accept_loop(
+        move || {
+            listener
+                .accept()
+                .map(|(stream, _)| same_user(&stream).then_some(stream))
+        },
+        move |stream| {
+            let id = shared.next_id();
+            let _ = serve_connection(stream, id, &shared);
+        },
+        usize::MAX,
+        shutdown,
+    );
     Ok(Listener {
         path: Some(path.to_path_buf()),
-        stop,
+        stop: Some(stop),
         thread: Some(thread),
     })
 }
 
-fn serve_connection(
-    stream: UnixStream,
-    id: ClientId,
-    events: &SyncSender<ServerEvent>,
-) -> Result<()> {
+/// Serve paired devices on an already bound loopback listener.
+pub fn listen_tcp(listener: TcpListener, shared: Shared, remote: Arc<Remote>) -> Result<Listener> {
+    listener.set_nonblocking(true)?;
+    let (stop, shutdown) = mpsc::channel();
+    let thread = accept_loop(
+        move || {
+            listener
+                .accept()
+                .map(|(stream, peer)| peer.ip().is_loopback().then_some(stream))
+        },
+        move |stream| {
+            let id = shared.next_id();
+            let _ = serve_tcp(stream, id, &shared, &remote);
+        },
+        MAX_TCP_CONNECTIONS,
+        shutdown,
+    );
+    Ok(Listener {
+        path: None,
+        stop: Some(stop),
+        thread: Some(thread),
+    })
+}
+
+fn serve_connection(stream: UnixStream, id: ClientId, shared: &Shared) -> Result<()> {
     stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
     match first_byte(&stream)? {
-        Some(b'{') => legacy(stream, events),
-        Some(b'G') => websocket(stream, id, events),
+        Some(b'{') => legacy(stream, shared),
+        Some(b'G') => {
+            let socket = tungstenite::accept(Stream::Unix(stream))
+                .map_err(|error| anyhow::anyhow!("WebSocket upgrade: {error}"))?;
+            websocket(socket, id, shared, Session::local())
+        }
         _ => Ok(()), // A startup probe can connect and close without sending data.
     }
+}
+
+fn serve_tcp(stream: TcpStream, id: ClientId, shared: &Shared, remote: &Remote) -> Result<()> {
+    stream.set_nonblocking(false)?;
+    stream.set_nodelay(true)?;
+    stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+    stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
+    let mut byte = [0u8; 1];
+    if stream.peek(&mut byte)? == 0 {
+        return Ok(());
+    }
+    if byte[0] == b'P' {
+        return remote.pair_http(&stream);
+    }
+    let mut auth = None;
+    let callback = |request: &HttpRequest, response: Response| {
+        // The query string is never consulted: tokens in URLs leak into logs.
+        let pairs = request
+            .headers()
+            .iter()
+            .filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?)));
+        match Head::from_pairs(pairs).and_then(|head| remote.check_upgrade(&head)) {
+            Ok(result) => {
+                auth = Some(result);
+                Ok(response)
+            }
+            Err(reject) => Err(error_response(
+                reject.status(),
+                remote::reject_message(reject),
+            )),
+        }
+    };
+    let socket = match tungstenite::accept_hdr(Stream::Tcp(stream), callback) {
+        Ok(socket) => socket,
+        Err(_) => return Ok(()),
+    };
+    let session = match auth {
+        Some(Auth::Device(device)) => Session {
+            scope: device.scope,
+            device: Some(device.id),
+            hello_auth: None,
+        },
+        Some(Auth::Hello) => Session {
+            scope: Scope::View,
+            device: None,
+            hello_auth: Some(remote),
+        },
+        None => return Ok(()),
+    };
+    websocket(socket, id, shared, session)
+}
+
+fn error_response(status: u16, message: &str) -> ErrorResponse {
+    let mut response = ErrorResponse::new(Some(format!("{message}\n")));
+    *response.status_mut() = status.try_into().expect("valid status");
+    let headers = response.headers_mut();
+    headers.insert("content-type", "text/plain".parse().unwrap());
+    headers.insert("content-length", (message.len() + 1).into());
+    headers.insert("connection", "close".parse().unwrap());
+    response
 }
 
 fn first_byte(stream: &UnixStream) -> io::Result<Option<u8>> {
@@ -175,7 +302,7 @@ fn same_user(stream: &UnixStream) -> bool {
     rc == 0 && uid == ipc::uid()
 }
 
-fn legacy(mut stream: UnixStream, events: &SyncSender<ServerEvent>) -> Result<()> {
+fn legacy(mut stream: UnixStream, shared: &Shared) -> Result<()> {
     let mut line = String::new();
     if BufReader::new(&stream).read_line(&mut line)? == 0 {
         return Ok(());
@@ -188,9 +315,12 @@ fn legacy(mut stream: UnixStream, events: &SyncSender<ServerEvent>) -> Result<()
         }
     });
     let reply = match parsed {
+        Ok(req @ (Request::Pair { .. } | Request::Devices | Request::Revoke { .. })) => {
+            devices_request(req, shared)
+        }
         Ok(req) => {
             let (send, reply) = mpsc::channel();
-            if events.send(ServerEvent::Request(req, send)).is_err() {
+            if shared.events.send(ServerEvent::Request(req, send)).is_err() {
                 return Ok(());
             }
             reply
@@ -203,16 +333,76 @@ fn legacy(mut stream: UnixStream, events: &SyncSender<ServerEvent>) -> Result<()
     Ok(())
 }
 
-fn websocket(stream: UnixStream, id: ClientId, events: &SyncSender<ServerEvent>) -> Result<()> {
-    let mut socket = tungstenite::accept(stream)
-        .map_err(|error| anyhow::anyhow!("WebSocket upgrade: {error}"))?;
+/// Pairing and device management, only on the same-user local socket.
+fn devices_request(req: Request, shared: &Shared) -> Value {
+    let Some(remote) = &shared.remote else {
+        return json!({
+            "ok": false,
+            "error": "this daemon has no TCP listener: set [server] listen = \"127.0.0.1:7878\" \
+                      and run `perch serve`",
+        });
+    };
+    let result = match req {
+        Request::Pair { label, scope } => remote.issue(scope, label),
+        Request::Devices => Ok(remote.list()),
+        Request::Revoke { device } => remote.revoke(&device).map(|revoked| match revoked {
+            Some(id) => {
+                let _ = shared.events.send(ServerEvent::Revoked(id.clone()));
+                json!({"ok": true, "device": id})
+            }
+            None => json!({"ok": false, "error": format!("no device '{device}'")}),
+        }),
+        _ => unreachable!("only device requests"),
+    };
+    result.unwrap_or_else(|error| json!({"ok": false, "error": format!("{error:#}")}))
+}
+
+/// The authority of one WebSocket connection.
+struct Session<'a> {
+    scope: Scope,
+    device: Option<String>,
+    /// Authenticate from the first `hello` (browser origins without credentials).
+    hello_auth: Option<&'a Remote>,
+}
+
+impl Session<'_> {
+    fn local() -> Self {
+        Self {
+            scope: Scope::Full,
+            device: None,
+            hello_auth: None,
+        }
+    }
+}
+
+fn websocket(
+    mut socket: WebSocket<Stream>,
+    id: ClientId,
+    shared: &Shared,
+    mut session: Session,
+) -> Result<()> {
     let hello = transport::decode_client(socket.read()?)?;
-    let ClientMsg::Hello { proto, .. } = hello else {
+    let ClientMsg::Hello { proto, token, .. } = hello else {
         socket.send(transport::text_frame(&ServerMsg::Error {
             message: "expected a hello before attaching".into(),
         })?)?;
         return Ok(());
     };
+    if let Some(remote) = session.hello_auth {
+        let Some(device) = token.as_deref().and_then(|token| remote.verify(token)) else {
+            socket.send(transport::text_frame(&ServerMsg::Error {
+                message: "401: missing or invalid device token".into(),
+            })?)?;
+            let _ = socket.close(Some(CloseFrame {
+                code: CloseCode::Library(4401),
+                reason: "missing or invalid device token".into(),
+            }));
+            let _ = socket.flush();
+            return Ok(());
+        };
+        session.scope = device.scope;
+        session.device = Some(device.id);
+    }
     if proto != PROTOCOL_VERSION {
         socket.send(transport::text_frame(&ServerMsg::Error {
             message: format!("daemon protocol {PROTOCOL_VERSION}, client protocol {proto}"),
@@ -225,7 +415,9 @@ fn websocket(stream: UnixStream, id: ClientId, events: &SyncSender<ServerEvent>)
     // Keep write credits outside the actor's PTY event queue. A flood can
     // otherwise delay feedback even for a writer that drains immediately.
     let ready = Arc::new(AtomicBool::new(true));
-    let client = Client::new(socket.get_ref().try_clone()?, queue, Arc::clone(&ready));
+    let client = Client::new(socket.get_ref().try_clone()?, queue, Arc::clone(&ready))
+        .with_device(session.device.clone());
+    let events = &shared.events;
     if events.send(ServerEvent::Attach(id, client)).is_err() {
         return Ok(());
     }
@@ -270,6 +462,10 @@ fn websocket(stream: UnixStream, id: ClientId, events: &SyncSender<ServerEvent>)
             match frame {
                 Ok(frame @ (Message::Text(_) | Message::Binary(_))) => {
                     let message = transport::decode_client(frame)?;
+                    if session.scope.check(remote::access(&message)).is_err() {
+                        reject_view(&mut socket, &message)?;
+                        continue;
+                    }
                     pending_reply = match &message {
                         ClientMsg::Cmd { id, .. } | ClientMsg::Request { id, .. } => Some(*id),
                         _ => None,
@@ -296,4 +492,22 @@ fn websocket(stream: UnixStream, id: ClientId, events: &SyncSender<ServerEvent>)
     })();
     let _ = events.send(ServerEvent::Detach(id));
     result
+}
+
+/// Tell a view-only client its message was dropped. Focus and ring acks are
+/// sent implicitly by every TUI, so they are dropped silently.
+fn reject_view(socket: &mut WebSocket<Stream>, message: &ClientMsg) -> Result<()> {
+    const DENIED: &str = "view-only device: input and control are not allowed";
+    let reply = match message {
+        ClientMsg::Focus { .. } | ClientMsg::AckRing { .. } => return Ok(()),
+        ClientMsg::Cmd { id, .. } | ClientMsg::Request { id, .. } => ServerMsg::Reply {
+            id: *id,
+            result: Err(DENIED.into()),
+        },
+        _ => ServerMsg::Error {
+            message: DENIED.into(),
+        },
+    };
+    socket.send(transport::text_frame(&reply)?)?;
+    Ok(())
 }

@@ -478,6 +478,19 @@ impl Server {
         }
     }
 
+    /// Close every connection of a revoked device.
+    pub fn drop_device(&mut self, device: &str) {
+        let ids: Vec<ClientId> = self
+            .clients
+            .iter()
+            .filter(|(_, client)| client.device() == Some(device))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.detach(id);
+        }
+    }
+
     pub fn has_client(&self, id: ClientId) -> bool {
         self.clients.contains_key(&id)
     }

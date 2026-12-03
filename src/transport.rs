@@ -1,6 +1,7 @@
-//! WebSocket framing shared by the Unix listener and the TUI.
+//! WebSocket framing shared by the listeners and the TUI.
 
-use std::io;
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -9,6 +10,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
+use tungstenite::client::IntoClientRequest;
+use tungstenite::http::HeaderValue;
 use tungstenite::{Error, Message, WebSocket};
 
 use crate::event::AppEvent;
@@ -96,15 +99,148 @@ pub fn decode_server(message: Message) -> Result<ServerMsg> {
     }
 }
 
-pub fn open_client(stream: UnixStream, env: &str) -> Result<(WebSocket<UnixStream>, String)> {
+/// A connected daemon socket: the local Unix socket or a loopback TCP connection.
+pub enum Stream {
+    Unix(UnixStream),
+    Tcp(TcpStream),
+}
+
+impl Stream {
+    pub fn try_clone(&self) -> io::Result<Self> {
+        Ok(match self {
+            Self::Unix(stream) => Self::Unix(stream.try_clone()?),
+            Self::Tcp(stream) => Self::Tcp(stream.try_clone()?),
+        })
+    }
+
+    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        match self {
+            Self::Unix(stream) => stream.set_read_timeout(timeout),
+            Self::Tcp(stream) => stream.set_read_timeout(timeout),
+        }
+    }
+
+    pub fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        match self {
+            Self::Unix(stream) => stream.set_write_timeout(timeout),
+            Self::Tcp(stream) => stream.set_write_timeout(timeout),
+        }
+    }
+
+    pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
+        match self {
+            Self::Unix(stream) => stream.set_nonblocking(nonblocking),
+            Self::Tcp(stream) => stream.set_nonblocking(nonblocking),
+        }
+    }
+
+    pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
+        match self {
+            Self::Unix(stream) => stream.shutdown(how),
+            Self::Tcp(stream) => stream.shutdown(how),
+        }
+    }
+}
+
+impl From<UnixStream> for Stream {
+    fn from(stream: UnixStream) -> Self {
+        Self::Unix(stream)
+    }
+}
+
+impl From<TcpStream> for Stream {
+    fn from(stream: TcpStream) -> Self {
+        Self::Tcp(stream)
+    }
+}
+
+impl Read for Stream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Unix(stream) => stream.read(buf),
+            Self::Tcp(stream) => stream.read(buf),
+        }
+    }
+}
+
+impl Write for Stream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Unix(stream) => stream.write(buf),
+            Self::Tcp(stream) => stream.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Unix(stream) => stream.flush(),
+            Self::Tcp(stream) => stream.flush(),
+        }
+    }
+}
+
+/// Where a client attaches: the environment's socket, or a paired daemon over TCP.
+#[derive(Clone)]
+pub enum Endpoint {
+    Local {
+        env: String,
+        path: PathBuf,
+    },
+    Remote {
+        /// `host:port` of the loopback listener.
+        authority: String,
+        /// Sent as `Authorization: Bearer`, never in the URL.
+        token: String,
+    },
+}
+
+impl Endpoint {
+    pub fn local(env: &str, path: PathBuf) -> Self {
+        Self::Local {
+            env: env.to_owned(),
+            path,
+        }
+    }
+
+    pub fn connect(&self) -> io::Result<Stream> {
+        match self {
+            Self::Local { path, .. } => UnixStream::connect(path).map(Stream::Unix),
+            Self::Remote { authority, .. } => {
+                let stream = TcpStream::connect(authority.as_str())?;
+                stream.set_nodelay(true)?;
+                Ok(Stream::Tcp(stream))
+            }
+        }
+    }
+
+    fn request(&self) -> Result<tungstenite::handshake::client::Request> {
+        match self {
+            Self::Local { .. } => Ok("ws://localhost/".into_client_request()?),
+            Self::Remote { authority, token } => {
+                let mut request = format!("ws://{authority}/").into_client_request()?;
+                let mut value = HeaderValue::from_str(&format!("Bearer {token}"))?;
+                value.set_sensitive(true);
+                request.headers_mut().insert("authorization", value);
+                Ok(request)
+            }
+        }
+    }
+}
+
+pub fn open_client(
+    stream: impl Into<Stream>,
+    endpoint: &Endpoint,
+) -> Result<(WebSocket<Stream>, String)> {
+    let stream = stream.into();
     stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
-    let (mut socket, _) = tungstenite::client("ws://localhost/", stream)
+    let (mut socket, _) = tungstenite::client(endpoint.request()?, stream)
         .map_err(|error| anyhow::anyhow!("WebSocket upgrade: {error}"))?;
     socket.send(encode_client(&ClientMsg::Hello {
         proto: PROTOCOL_VERSION,
         kind: "tui".into(),
         name: "perch".into(),
+        token: None,
     })?)?;
     match decode_server(socket.read().context("waiting for daemon welcome")?)? {
         ServerMsg::Welcome {
@@ -117,10 +253,12 @@ pub fn open_client(stream: UnixStream, env: &str) -> Result<(WebSocket<UnixStrea
                 proto == PROTOCOL_VERSION,
                 "daemon protocol {proto}, client protocol {PROTOCOL_VERSION}"
             );
-            ensure!(
-                env == actual,
-                "connected to environment '{actual}', expected '{env}'"
-            );
+            if let Endpoint::Local { env, .. } = endpoint {
+                ensure!(
+                    *env == actual,
+                    "connected to environment '{actual}', expected '{env}'"
+                );
+            }
             Ok((socket, instance))
         }
         ServerMsg::Error { message } => bail!("{message}"),
@@ -129,15 +267,13 @@ pub fn open_client(stream: UnixStream, env: &str) -> Result<(WebSocket<UnixStrea
 }
 
 pub fn attach(
-    stream: UnixStream,
-    env: &str,
-    path: PathBuf,
+    stream: Stream,
+    endpoint: Endpoint,
 ) -> Result<(impl Fn(ClientMsg) + use<>, Receiver<AppEvent>)> {
-    let (mut socket, mut instance) = open_client(stream, env)?;
+    let (mut socket, mut instance) = open_client(stream, &endpoint)?;
     let (send, mut outgoing) = mpsc::channel();
     let active = Arc::new(Mutex::new(Some(send)));
     let client = Arc::downgrade(&active);
-    let env = env.to_owned();
     let (incoming, messages) = mpsc::sync_channel(64);
     std::thread::spawn(move || {
         loop {
@@ -158,8 +294,8 @@ pub fn attach(
             // if it deliberately shut down (e.g. after the last pane closed).
             let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
             loop {
-                if let Ok(stream) = UnixStream::connect(&path)
-                    && let Ok((next, next_instance)) = open_client(stream, &env)
+                if let Ok(stream) = endpoint.connect()
+                    && let Ok((next, next_instance)) = open_client(stream, &endpoint)
                 {
                     let same_daemon = instance == next_instance;
                     instance = next_instance;
@@ -199,7 +335,7 @@ pub fn attach(
 // One thread owns both halves of the WebSocket, including its control frames.
 // Give reads a chance between write batches, even during heavy PTY output.
 fn pump(
-    mut socket: WebSocket<UnixStream>,
+    mut socket: WebSocket<Stream>,
     outgoing: Receiver<ClientMsg>,
     mut receive: impl FnMut(Message) -> Result<bool>,
 ) -> Result<()> {

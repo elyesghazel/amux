@@ -19,6 +19,8 @@ mod layout;
 #[cfg(unix)]
 mod mcp;
 #[cfg(unix)]
+mod pairing;
+#[cfg(unix)]
 mod proto;
 #[cfg(unix)]
 mod server;
@@ -77,7 +79,10 @@ perch - a terminal multiplexer for coding agents
 usage:
   perch [-L ENV] [PRESET]     attach, starting PRESET if the server is empty
   perch -- CMD [ARGS...]      attach, running CMD if the server is empty
-  perch serve [--env ENV]     run the daemon in the foreground
+  perch serve [--env ENV]     run the daemon in the foreground (opens
+                             [server] listen for paired devices if set)
+  perch --url ws://HOST:PORT [PRESET]
+                             attach to a paired daemon over loopback TCP
   perch kill-server [-L ENV]  stop the daemon and close its panes
   perch --show-keys ...       caption every hotkey you press (for demos)
 
@@ -101,6 +106,15 @@ agents:
   perch hooks claude          print Claude Code hook settings (paste into
                              ~/.claude/settings.json to ring from any claude)
   perch config [path|default] show the config path or print the defaults
+
+devices (needs [server] listen = \"127.0.0.1:7878\" and perch serve):
+  perch pair --label NAME [--scope full|view]
+                             print a single-use pairing code and QR (5 min)
+  perch pair --redeem CODE --url http://127.0.0.1:PORT [--label NAME]
+                             exchange a code for a device token
+  perch devices ls            paired devices
+  perch devices revoke ID|LABEL
+                             revoke a device and drop its connections
   perch --version
 
 inside: prefix (ctrl+b) then ? for keys, d to detach, a to launch an agent.
@@ -128,6 +142,12 @@ fn real_main() -> Result<()> {
         ipc::select_env(args.remove(1))?;
         args.remove(0);
     }
+    let mut url = None;
+    if args.first().is_some_and(|arg| arg == "--url") {
+        anyhow::ensure!(args.len() >= 2, "--url needs ws://HOST:PORT");
+        url = Some(args.remove(1));
+        args.remove(0);
+    }
     let dashdash = args.iter().position(|a| a == "--").unwrap_or(args.len());
     let show_keys = args[..dashdash].iter().any(|a| a == "--show-keys");
     if show_keys {
@@ -145,7 +165,10 @@ fn real_main() -> Result<()> {
             return Ok(());
         }
         Some("serve") => {
-            let env = match &args[1..] {
+            let mut rest = args[1..].to_vec();
+            let local = rest.iter().any(|arg| arg == "--local");
+            rest.retain(|arg| arg != "--local");
+            let env = match rest.as_slice() {
                 [] => ipc::selected_env()?,
                 [flag, env] if flag == "--env" => {
                     ipc::validate_env(env)?;
@@ -153,7 +176,7 @@ fn real_main() -> Result<()> {
                 }
                 _ => anyhow::bail!("usage: perch serve [--env ENV]"),
             };
-            return server::serve(env);
+            return server::serve(env, local);
         }
         Some("kill-server") => {
             let env = match &args[1..] {
@@ -168,6 +191,8 @@ fn real_main() -> Result<()> {
             return Ok(());
         }
         Some("notify") => return notify_cmd(&args[1..]),
+        Some("pair") => return pairing::pair(&args[1..]),
+        Some("devices") => return pairing::devices(&args[1..]),
         Some("mcp") => return mcp::serve(),
         Some(c @ ("spawn" | "ls" | "list" | "read" | "send" | "wait" | "close")) => {
             return cli::run(c, &args[1..]);
@@ -203,9 +228,25 @@ fn real_main() -> Result<()> {
         None => (cfg.default_preset.clone(), None),
     };
 
-    let env = ipc::selected_env()?;
-    let stream = ipc::connect_or_start(&env)?;
-    let (send, messages) = transport::attach(stream, &env, ipc::socket_path(&env))?;
+    let (stream, endpoint) = match url {
+        Some(url) => {
+            let authority = pairing::authority(&url)?;
+            let endpoint = transport::Endpoint::Remote {
+                token: pairing::load_token(&authority)?,
+                authority,
+            };
+            (endpoint.connect()?, endpoint)
+        }
+        None => {
+            let env = ipc::selected_env()?;
+            let stream = ipc::connect_or_start(&env)?;
+            (
+                stream.into(),
+                transport::Endpoint::local(&env, ipc::socket_path(&env)),
+            )
+        }
+    };
+    let (send, messages) = transport::attach(stream, endpoint)?;
     let mut app = App::new(cfg, send);
     if let Some(w) = cfg_warning {
         app.flash(w, true);

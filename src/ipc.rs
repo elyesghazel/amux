@@ -121,6 +121,14 @@ fn connect(path: &Path) -> Result<Option<UnixStream>> {
     }
 }
 
+/// `$XDG_STATE_HOME/perch`, or ~/.local/state/perch.
+pub fn state_dir() -> Result<PathBuf> {
+    Ok(dirs::state_dir()
+        .or_else(|| dirs::home_dir().map(|dir| dir.join(".local/state")))
+        .context("cannot find the perch state directory")?
+        .join("perch"))
+}
+
 pub fn connect_or_start(env: &str) -> Result<UnixStream> {
     let path = socket_path(env);
     if let Some(stream) = connect(&path)? {
@@ -132,10 +140,7 @@ pub fn connect_or_start(env: &str) -> Result<UnixStream> {
         return Ok(stream);
     }
 
-    let state_dir = dirs::state_dir()
-        .or_else(|| dirs::home_dir().map(|dir| dir.join(".local/state")))
-        .context("cannot find the perch state directory")?
-        .join("perch");
+    let state_dir = state_dir()?;
     fs::create_dir_all(&state_dir)?;
     let log_path = state_dir.join(format!("{env}.log"));
     let log = OpenOptions::new()
@@ -146,7 +151,8 @@ pub fn connect_or_start(env: &str) -> Result<UnixStream> {
         .with_context(|| format!("opening {}", log_path.display()))?;
 
     let mut child = Command::new(std::env::current_exe()?);
-    child.args(["serve", "--env", env]);
+    // An auto-started daemon never opens the TCP listener, even if configured.
+    child.args(["serve", "--env", env, "--local"]);
     for name in ["SOCKET", "PANE", "PANE_TOKEN", "PARENT"] {
         for var in crate::compat::env_names(name) {
             child.env_remove(var);

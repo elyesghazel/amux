@@ -4,10 +4,14 @@ mod agents;
 mod claude;
 mod client;
 mod listen;
+mod remote;
 mod session;
 mod state;
 
+use std::net::TcpListener;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -21,6 +25,7 @@ use crate::proto::{ClientMsg, Request, ServerMsg};
 
 pub use claude::claude_hooks_json;
 use client::Client;
+use remote::Remote;
 use state::Server;
 
 type ClientId = u64;
@@ -32,24 +37,60 @@ enum ServerEvent {
     Output(PaneId, Vec<u8>),
     Exited(PaneId),
     Request(Request, Sender<Value>),
+    /// A device was revoked: drop its connections.
+    Revoked(String),
 }
 
-pub fn serve(env: String) -> Result<()> {
+/// `local` is the auto-started daemon, which never opens TCP.
+pub fn serve(env: String, local: bool) -> Result<()> {
     let (cfg, warning) = Config::load()?;
     if let Some(warning) = warning {
         eprintln!("perch: {warning}");
     }
     let socket = ipc::socket_path(&env);
-    serve_at(cfg, env, socket)
+    let devices = match (&cfg.server.listen, local) {
+        (Some(_), false) => Some(remote::devices_path()?),
+        (Some(_), true) => {
+            eprintln!("perch: auto-started daemon, not opening [server] listen");
+            None
+        }
+        (None, _) => None,
+    };
+    serve_at(cfg, env, socket, devices)
 }
 
-fn serve_at(cfg: Config, env: String, socket: PathBuf) -> Result<()> {
+/// With `devices`, open `[server] listen` (if set) and keep paired devices there.
+fn serve_at(cfg: Config, env: String, socket: PathBuf, devices: Option<PathBuf>) -> Result<()> {
+    let tcp = match (&cfg.server.listen, devices) {
+        (Some(listen), Some(devices)) => Some((remote::parse_listen(listen)?, devices)),
+        _ => None,
+    };
     ipc::ensure_socket_dir(&socket)?;
     let lifetime_lock = ipc::lock(&socket.with_extension("serve.lock"), true)?;
+    let tcp = match tcp {
+        Some((addr, devices)) => {
+            let listener = TcpListener::bind(addr).with_context(|| format!("binding {addr}"))?;
+            let bound = listener.local_addr()?;
+            let remote = Arc::new(Remote::new(&cfg.server, bound, &devices)?);
+            eprintln!("perch: listening on {} for paired devices", remote.addr());
+            Some((listener, remote))
+        }
+        None => None,
+    };
     // Bound the PTY-to-actor handoff as well. If the parser falls behind, the
     // reader waits for the actor, whose socket handoffs are all nonblocking.
     let (events, rx) = mpsc::sync_channel(64);
-    let mut listener = listen::listen(&socket, events.clone())?;
+    let shared = listen::Shared {
+        events: events.clone(),
+        ids: Arc::new(AtomicU64::new(1)),
+        remote: tcp.as_ref().map(|(_, remote)| Arc::clone(remote)),
+    };
+    let remote = shared.remote.clone();
+    let mut listener = listen::listen(&socket, shared.clone())?;
+    let mut tcp_listener = match tcp {
+        Some((tcp, remote)) => Some(listen::listen_tcp(tcp, shared, remote)?),
+        None => None,
+    };
     let claude = match claude::write_claude_files(&socket, &cfg.agents) {
         Ok(claude) => claude,
         Err(error) => {
@@ -58,8 +99,11 @@ fn serve_at(cfg: Config, env: String, socket: PathBuf) -> Result<()> {
         }
     };
     let mut server = Server::new(cfg, events, socket, env, claude);
-    let final_reply = run(&mut server, rx);
+    let final_reply = run(&mut server, rx, remote.as_deref());
     listener.stop();
+    if let Some(tcp) = &mut tcp_listener {
+        tcp.stop();
+    }
     drop(server);
     drop(lifetime_lock);
     if let Some((reply, response)) = final_reply {
@@ -68,7 +112,11 @@ fn serve_at(cfg: Config, env: String, socket: PathBuf) -> Result<()> {
     Ok(())
 }
 
-fn run(server: &mut Server, events: Receiver<ServerEvent>) -> Option<(Sender<Value>, Value)> {
+fn run(
+    server: &mut Server,
+    events: Receiver<ServerEvent>,
+    remote: Option<&Remote>,
+) -> Option<(Sender<Value>, Value)> {
     const TICK: Duration = Duration::from_millis(100);
     const OUTPUT_INTERVAL: Duration = Duration::from_millis(8);
     let mut next_tick = Instant::now() + TICK;
@@ -88,7 +136,17 @@ fn run(server: &mut Server, events: Receiver<ServerEvent>) -> Option<(Sender<Val
             .min(next_output)
             .min(server.next_due().unwrap_or(next_tick));
         match events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(ServerEvent::Attach(id, client)) => server.attach(id, client),
+            Ok(ServerEvent::Attach(id, client)) => {
+                // Revoking removes the device before announcing it, so a
+                // handshake that raced the revoke is caught here.
+                let revoked = client
+                    .device()
+                    .is_some_and(|device| !remote.is_some_and(|remote| remote.active(device)));
+                if !revoked {
+                    server.attach(id, client);
+                }
+            }
+            Ok(ServerEvent::Revoked(device)) => server.drop_device(&device),
             Ok(ServerEvent::Detach(id)) => server.detach(id),
             Ok(ServerEvent::Client(id, message)) if server.has_client(id) => match message {
                 ClientMsg::Input { pane, bytes } => {

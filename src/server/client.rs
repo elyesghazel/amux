@@ -2,7 +2,6 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
@@ -12,7 +11,7 @@ use tungstenite::Message;
 
 use crate::layout::PaneId;
 use crate::proto::{Resume, ServerMsg};
-use crate::transport;
+use crate::transport::{self, Stream};
 
 const QUEUE_BYTES: usize = 2 * 1024 * 1024;
 const QUEUE_FRAMES: usize = 512;
@@ -65,7 +64,9 @@ struct Queued {
 }
 
 pub(super) struct Client {
-    socket: UnixStream,
+    socket: Stream,
+    /// The paired device this TCP connection authenticated as.
+    device: Option<String>,
     writer: SyncSender<Packet>,
     ready: Arc<AtomicBool>,
     sent_at: Option<Instant>,
@@ -75,9 +76,14 @@ pub(super) struct Client {
 }
 
 impl Client {
-    pub fn new(socket: UnixStream, writer: SyncSender<Packet>, ready: Arc<AtomicBool>) -> Self {
+    pub fn new(
+        socket: impl Into<Stream>,
+        writer: SyncSender<Packet>,
+        ready: Arc<AtomicBool>,
+    ) -> Self {
         Self {
-            socket,
+            socket: socket.into(),
+            device: None,
             writer,
             ready,
             sent_at: None,
@@ -85,6 +91,15 @@ impl Client {
             queued_bytes: 0,
             subscriptions: HashMap::new(),
         }
+    }
+
+    pub fn with_device(mut self, device: Option<String>) -> Self {
+        self.device = device;
+        self
+    }
+
+    pub fn device(&self) -> Option<&str> {
+        self.device.as_deref()
     }
 
     pub fn subscribe(&mut self, pane: PaneId, resume: Option<Resume>) {
@@ -272,6 +287,7 @@ impl Drop for Client {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixStream;
     use std::sync::mpsc;
 
     use super::*;

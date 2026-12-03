@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use subtle::ConstantTimeEq;
 
+use crate::auth::Scope;
 use crate::config::Config;
 use crate::layout::{Dir, Node, PaneId, Split};
 
@@ -107,6 +108,9 @@ pub enum ClientMsg {
         proto: u32,
         kind: String,
         name: String,
+        /// Device token, for TCP clients that cannot send headers (browsers).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
     },
     #[serde(skip)]
     Input {
@@ -396,6 +400,23 @@ pub enum Request {
         token: Option<PaneToken>,
         pane: u32,
     },
+    /// Issue a pairing code. Local socket only.
+    Pair {
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default = "full_scope")]
+        scope: Scope,
+    },
+    /// List paired devices. Local socket only.
+    Devices,
+    /// Revoke a device by id or label and drop its connections. Local socket only.
+    Revoke {
+        device: String,
+    },
+}
+
+fn full_scope() -> Scope {
+    Scope::Full
 }
 
 fn yes() -> bool {

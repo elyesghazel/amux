@@ -1,4 +1,4 @@
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
@@ -30,6 +30,23 @@ impl TestDaemon {
     }
 
     fn start_with(configure: impl FnOnce(&Path) -> Config) -> Self {
+        Self::start_inner(configure, false)
+    }
+
+    /// A daemon with the loopback TCP listener on an ephemeral port.
+    fn start_tcp() -> Self {
+        Self::start_inner(
+            |_| {
+                let mut cfg = Config::default();
+                cfg.server.exit_when_empty = false;
+                cfg.server.listen = Some("127.0.0.1:0".into());
+                cfg
+            },
+            true,
+        )
+    }
+
+    fn start_inner(configure: impl FnOnce(&Path) -> Config, tcp: bool) -> Self {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -40,7 +57,10 @@ impl TestDaemon {
         let cfg = configure(&dir);
         let daemon = Self {
             socket,
-            thread: Some(thread::spawn(move || serve_at(cfg, "test".into(), path))),
+            thread: Some(thread::spawn(move || {
+                let devices = tcp.then(|| path.with_file_name("devices.toml"));
+                serve_at(cfg, "test".into(), path, devices)
+            })),
         };
         let deadline = Instant::now() + TIMEOUT;
         while UnixStream::connect(&daemon.socket).is_err() {
@@ -59,9 +79,12 @@ impl TestDaemon {
         serde_json::from_str(&reply).unwrap()
     }
 
-    fn connect(&self) -> WebSocket<UnixStream> {
-        let (socket, _) =
-            transport::open_client(UnixStream::connect(&self.socket).unwrap(), "test").unwrap();
+    fn connect(&self) -> WebSocket<transport::Stream> {
+        let (socket, _) = transport::open_client(
+            UnixStream::connect(&self.socket).unwrap(),
+            &transport::Endpoint::local("test", self.socket.clone()),
+        )
+        .unwrap();
         socket.get_ref().set_read_timeout(Some(TIMEOUT)).unwrap();
         socket
     }
@@ -96,7 +119,7 @@ impl TestDaemon {
     }
 }
 
-fn subscribe(socket: &mut WebSocket<UnixStream>, pane: PaneId, resume: Option<Resume>) {
+fn subscribe(socket: &mut WebSocket<impl Read + Write>, pane: PaneId, resume: Option<Resume>) {
     let message = ClientMsg::Subscribe {
         panes: vec![Subscription { id: pane, resume }],
     };
@@ -105,7 +128,7 @@ fn subscribe(socket: &mut WebSocket<UnixStream>, pane: PaneId, resume: Option<Re
         .unwrap();
 }
 
-fn receive(socket: &mut WebSocket<UnixStream>) -> ServerMsg {
+fn receive(socket: &mut WebSocket<impl Read + Write>) -> ServerMsg {
     loop {
         let frame = socket.read().unwrap();
         if matches!(frame, Message::Binary(_) | Message::Text(_)) {
@@ -114,7 +137,7 @@ fn receive(socket: &mut WebSocket<UnixStream>) -> ServerMsg {
     }
 }
 
-fn receive_snapshot(socket: &mut WebSocket<UnixStream>, pane: PaneId) -> (Resume, Vec<u8>) {
+fn receive_snapshot(socket: &mut WebSocket<impl Read + Write>, pane: PaneId) -> (Resume, Vec<u8>) {
     loop {
         if let ServerMsg::SnapshotBegin {
             pane: actual,
@@ -222,7 +245,15 @@ fn websocket_hello_output_and_legacy_requests_share_socket() {
     let dir = daemon.socket.parent().unwrap();
     assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
     // The test fixture and direct serve entry point share the lifetime lock.
-    assert!(serve_at(Config::default(), "test".into(), daemon.socket.clone()).is_err());
+    assert!(
+        serve_at(
+            Config::default(),
+            "test".into(),
+            daemon.socket.clone(),
+            None
+        )
+        .is_err()
+    );
 
     let stream = UnixStream::connect(&daemon.socket).unwrap();
     stream.set_read_timeout(Some(TIMEOUT)).unwrap();
@@ -605,7 +636,11 @@ fn tui_reconnects_and_resumes_the_existing_parser() {
     daemon.screen_contains(pane, "start");
     let stream = UnixStream::connect(&daemon.socket).unwrap();
     let initial_socket = stream.try_clone().unwrap();
-    let (send, events) = transport::attach(stream, "test", daemon.socket.clone()).unwrap();
+    let (send, events) = transport::attach(
+        stream.into(),
+        transport::Endpoint::local("test", daemon.socket.clone()),
+    )
+    .unwrap();
     let mut app = App::new(Config::default(), send);
     app.layout(ratatui::layout::Rect::new(0, 0, 100, 40));
     let deadline = Instant::now() + TIMEOUT;
@@ -779,5 +814,482 @@ fn attach_snapshot_restores_scrollback_and_both_terminal_grids() {
                 .eq(expected.rows_formatted(0, cols)),
             "offset {offset}"
         );
+    }
+}
+
+mod tcp {
+    use std::net::TcpStream;
+
+    use tungstenite::client::IntoClientRequest;
+
+    use super::*;
+    use crate::transport::{Endpoint, Stream};
+
+    const KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
+
+    /// Issue a code over the local socket. Returns (code, host:port).
+    fn issue(daemon: &TestDaemon, label: &str, scope: &str) -> (String, String) {
+        let reply = daemon.legacy(&format!(
+            r#"{{"op":"pair","label":"{label}","scope":"{scope}"}}"#
+        ));
+        assert_eq!(reply["ok"], true, "{reply}");
+        let code = reply["code"].as_str().unwrap().to_owned();
+        let authority = reply["url"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("http://")
+            .unwrap()
+            .to_owned();
+        assert!(authority.starts_with("127.0.0.1:"), "{authority}");
+        assert!(
+            reply["pair_url"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("#pair={code}"))
+        );
+        (code, authority)
+    }
+
+    /// Raw HTTP exchange; returns the status and the response read so far.
+    fn http(authority: &str, request: &str) -> (u16, String) {
+        let mut stream = TcpStream::connect(authority).unwrap();
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut response = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            match stream.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => response.extend_from_slice(&buf[..n]),
+            }
+            // A 101 keeps the socket open: stop at the end of the head.
+            let text = String::from_utf8_lossy(&response);
+            if text.starts_with("HTTP/1.1 101") && text.contains("\r\n\r\n") {
+                break;
+            }
+        }
+        let response = String::from_utf8_lossy(&response).into_owned();
+        let status = response
+            .split_whitespace()
+            .nth(1)
+            .and_then(|status| status.parse().ok())
+            .unwrap_or(0);
+        (status, response)
+    }
+
+    fn redeem(authority: &str, host: &str, code: &str) -> (u16, Value) {
+        let body = format!(r#"{{"code":"{code}","label":"client"}}"#);
+        let (status, response) = http(
+            authority,
+            &format!(
+                "POST /pair HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+        );
+        let json = response
+            .split_once("\r\n\r\n")
+            .and_then(|(_, body)| serde_json::from_str(body).ok())
+            .unwrap_or(Value::Null);
+        (status, json)
+    }
+
+    fn pair(daemon: &TestDaemon, label: &str, scope: &str) -> (String, String) {
+        let (code, authority) = issue(daemon, label, scope);
+        let (status, reply) = redeem(&authority, &authority, &code);
+        assert_eq!(status, 200, "{reply}");
+        (reply["token"].as_str().unwrap().to_owned(), authority)
+    }
+
+    fn upgrade(authority: &str, target: &str, host: &str, extra: &str) -> u16 {
+        http(
+            authority,
+            &format!(
+                "GET {target} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\n\
+                 Connection: Upgrade\r\nSec-WebSocket-Key: {KEY}\r\n\
+                 Sec-WebSocket-Version: 13\r\n{extra}\r\n"
+            ),
+        )
+        .0
+    }
+
+    fn attach(authority: &str, token: &str) -> WebSocket<Stream> {
+        let endpoint = Endpoint::Remote {
+            authority: authority.to_owned(),
+            token: token.to_owned(),
+        };
+        let (socket, _) = transport::open_client(endpoint.connect().unwrap(), &endpoint).unwrap();
+        socket.get_ref().set_read_timeout(Some(TIMEOUT)).unwrap();
+        socket
+    }
+
+    #[test]
+    fn non_loopback_listen_address_is_refused_before_binding() {
+        for listen in ["0.0.0.0:0", "[::]:0", "192.168.1.20:7878"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = Config::default();
+            cfg.server.listen = Some(listen.into());
+            let socket = dir.path().join("test.sock");
+            let error = serve_at(
+                cfg,
+                "test".into(),
+                socket.clone(),
+                Some(dir.path().join("devices.toml")),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("loopback"), "{listen}: {error}");
+            assert!(!socket.exists());
+        }
+    }
+
+    #[test]
+    fn upgrade_rejects_missing_tokens_bad_origin_and_bad_host() {
+        let daemon = TestDaemon::start_tcp();
+        let (token, authority) = pair(&daemon, "laptop", "full");
+        let port = authority.rsplit(':').next().unwrap();
+        let bearer = format!("Authorization: Bearer {token}\r\n");
+
+        assert_eq!(upgrade(&authority, "/", &authority, ""), 401);
+        assert_eq!(
+            upgrade(
+                &authority,
+                "/",
+                &authority,
+                "Authorization: Bearer nope\r\n"
+            ),
+            401
+        );
+        // Well formed, but not a paired device.
+        let unknown = format!("Authorization: Bearer {}\r\n", "A".repeat(43));
+        assert_eq!(upgrade(&authority, "/", &authority, &unknown), 401);
+        // A browser origin without credentials still needs an allowed origin.
+        assert_eq!(
+            upgrade(&authority, "/", &authority, "Origin: https://evil.test\r\n"),
+            403
+        );
+        assert_eq!(
+            upgrade(
+                &authority,
+                "/",
+                &authority,
+                &format!("{bearer}Origin: https://evil.test\r\n")
+            ),
+            403
+        );
+        assert_eq!(upgrade(&authority, "/", "evil.test", &bearer), 403);
+        assert_eq!(
+            upgrade(&authority, "/", &format!("evil.test:{port}"), &bearer),
+            403,
+            "DNS rebinding Host"
+        );
+        assert_eq!(upgrade(&authority, "/", &authority, &bearer), 101);
+        assert_eq!(
+            upgrade(&authority, "/", &format!("localhost:{port}"), &bearer),
+            101
+        );
+        assert_eq!(
+            upgrade(
+                &authority,
+                "/",
+                &authority,
+                &format!("{bearer}Origin: http://{authority}\r\n")
+            ),
+            101
+        );
+        assert_eq!(
+            upgrade(
+                &authority,
+                "/",
+                &authority,
+                &format!("Cookie: perch_token={token}\r\nOrigin: http://{authority}\r\n")
+            ),
+            101
+        );
+    }
+
+    #[test]
+    fn query_string_token_is_ignored() {
+        let daemon = TestDaemon::start_tcp();
+        let (token, authority) = pair(&daemon, "laptop", "full");
+        for target in [
+            format!("/?token={token}"),
+            format!("/?access_token={token}"),
+            format!("/?perch_token={token}"),
+        ] {
+            assert_eq!(
+                upgrade(&authority, &target, &authority, ""),
+                401,
+                "{target}"
+            );
+        }
+    }
+
+    #[test]
+    fn pairing_code_is_single_use_host_checked_and_rate_limited() {
+        let daemon = TestDaemon::start_tcp();
+        let (code, authority) = issue(&daemon, "phone", "view");
+        assert_eq!(redeem(&authority, "evil.test", &code).0, 403);
+        let (status, reply) = redeem(&authority, &authority, &code);
+        assert_eq!(status, 200);
+        assert_eq!(reply["device"]["label"], "phone", "issuer label wins");
+        assert_eq!(reply["device"]["scope"], "view");
+        assert_eq!(redeem(&authority, &authority, &code).0, 401);
+
+        let devices = daemon.socket.with_file_name("devices.toml");
+        let stored = std::fs::read_to_string(&devices).unwrap();
+        assert!(!stored.contains(reply["token"].as_str().unwrap()));
+        assert_eq!(
+            devices.metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let listed = daemon.legacy(r#"{"op":"devices"}"#);
+        assert_eq!(listed["devices"][0]["label"], "phone");
+        assert!(!listed.to_string().contains("token"));
+
+        // The single-use failure above counts; four more lock pairing for a minute.
+        for _ in 0..4 {
+            assert_eq!(redeem(&authority, &authority, "WRONGCOD").0, 401);
+        }
+        let (code, _) = issue(&daemon, "late", "full");
+        assert_eq!(redeem(&authority, &authority, &code).0, 429);
+    }
+
+    #[test]
+    fn view_scope_receives_output_but_cannot_send_input_or_commands() {
+        let daemon = TestDaemon::start_tcp();
+        let pane = daemon.legacy(
+            r#"{"op":"spawn","command":"/bin/sh -c 'stty -echo; printf ready; read -r line; printf got:$line; exec sleep 30'"}"#,
+        )["pane"]["id"]
+            .as_u64()
+            .unwrap() as PaneId;
+        daemon.screen_contains(pane, "ready");
+
+        let (view_token, authority) = pair(&daemon, "viewer", "view");
+        let mut view = attach(&authority, &view_token);
+        subscribe(&mut view, pane, None);
+        let (_, screen) = receive_snapshot(&mut view, pane);
+        assert!(String::from_utf8_lossy(&screen).contains("ready"));
+
+        let send = |socket: &mut WebSocket<Stream>, message: ClientMsg| {
+            socket
+                .send(transport::encode_client(&message).unwrap())
+                .unwrap();
+        };
+        send(
+            &mut view,
+            ClientMsg::Input {
+                pane,
+                bytes: b"view\r".to_vec(),
+            },
+        );
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            assert!(Instant::now() < deadline, "no matching message");
+            if let ServerMsg::Error { message } = receive(&mut view) {
+                assert!(message.contains("view-only"), "{message}");
+                break;
+            }
+        }
+        send(
+            &mut view,
+            ClientMsg::Cmd {
+                id: 7,
+                command: Command::Close { pane },
+            },
+        );
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            assert!(Instant::now() < deadline, "no matching message");
+            if let ServerMsg::Reply { id, result } = receive(&mut view) {
+                assert_eq!(id, 7);
+                assert!(result.unwrap_err().contains("view-only"));
+                break;
+            }
+        }
+        send(
+            &mut view,
+            ClientMsg::Request {
+                id: 8,
+                req: Request::Spawn(Default::default()),
+            },
+        );
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            assert!(Instant::now() < deadline, "no matching message");
+            if let ServerMsg::Reply { id, result } = receive(&mut view) {
+                assert_eq!(id, 8);
+                assert!(result.is_err());
+                break;
+            }
+        }
+        send(
+            &mut view,
+            ClientMsg::ResizeReport(ResizeReport {
+                ws: pane,
+                area: Area {
+                    width: 20,
+                    height: 5,
+                },
+                panes: vec![PaneSize {
+                    id: pane,
+                    rows: 5,
+                    cols: 20,
+                }],
+            }),
+        );
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            assert!(Instant::now() < deadline, "no matching message");
+            if let ServerMsg::Error { message } = receive(&mut view) {
+                assert!(message.contains("view-only"), "{message}");
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(300));
+        let listed = daemon.legacy(r#"{"op":"list"}"#);
+        assert_eq!(listed["panes"].as_array().unwrap().len(), 1);
+        let screen = daemon.legacy(&format!(r#"{{"op":"read","pane":{pane}}}"#));
+        assert!(!screen["screen"].as_str().unwrap().contains("got:"));
+
+        // A full device can type, and the view client sees the output.
+        let (full_token, _) = pair(&daemon, "laptop", "full");
+        let mut full = attach(&authority, &full_token);
+        send(
+            &mut full,
+            ClientMsg::Input {
+                pane,
+                bytes: b"full\r".to_vec(),
+            },
+        );
+        daemon.screen_contains(pane, "got:full");
+        let deadline = Instant::now() + TIMEOUT;
+        let mut seen = Vec::new();
+        while !String::from_utf8_lossy(&seen).contains("got:full") {
+            assert!(Instant::now() < deadline, "view client saw no output");
+            if let ServerMsg::Output { bytes, .. } = receive(&mut view) {
+                seen.extend(bytes);
+            }
+        }
+    }
+
+    #[test]
+    fn browser_origin_may_authenticate_in_hello_only_with_a_valid_token() {
+        let daemon = TestDaemon::start_tcp();
+        let (token, authority) = pair(&daemon, "browser", "full");
+        let connect = |hello_token: Option<&str>| {
+            let mut request = format!("ws://{authority}/").into_client_request().unwrap();
+            request
+                .headers_mut()
+                .insert("origin", format!("http://{authority}").parse().unwrap());
+            let stream = TcpStream::connect(&authority).unwrap();
+            stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+            let (mut socket, _) = tungstenite::client(request, stream).unwrap();
+            socket
+                .send(
+                    transport::encode_client(&ClientMsg::Hello {
+                        proto: PROTOCOL_VERSION,
+                        kind: "web".into(),
+                        name: "test".into(),
+                        token: hello_token.map(str::to_owned),
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            socket
+        };
+        let mut ok = connect(Some(&token));
+        assert!(matches!(receive(&mut ok), ServerMsg::Welcome { .. }));
+
+        let mut denied = connect(None);
+        assert!(matches!(
+            receive(&mut denied),
+            ServerMsg::Error { message } if message.starts_with("401")
+        ));
+        let close = loop {
+            match denied.read() {
+                Ok(Message::Close(frame)) => break frame,
+                Ok(_) => {}
+                Err(error) => panic!("expected a close frame: {error}"),
+            }
+        };
+        assert_eq!(u16::from(close.unwrap().code), 4401);
+    }
+
+    #[test]
+    fn revoking_a_device_drops_its_live_connection() {
+        let daemon = TestDaemon::start_tcp();
+        let (token, authority) = pair(&daemon, "laptop", "full");
+        let (phone_token, _) = pair(&daemon, "phone", "full");
+        let mut socket = attach(&authority, &token);
+        let mut phone = attach(&authority, &phone_token);
+        assert!(matches!(receive(&mut socket), ServerMsg::State { .. }));
+        assert!(matches!(receive(&mut phone), ServerMsg::State { .. }));
+
+        let reply = daemon.legacy(r#"{"op":"revoke","device":"laptop"}"#);
+        assert_eq!(reply["ok"], true, "{reply}");
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            assert!(Instant::now() < deadline, "revoked connection stayed open");
+            match socket.read() {
+                Ok(Message::Close(_)) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+        let bearer = format!("Authorization: Bearer {token}\r\n");
+        assert_eq!(upgrade(&authority, "/", &authority, &bearer), 401);
+        let listed = daemon.legacy(r#"{"op":"devices"}"#);
+        assert_eq!(listed["devices"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["devices"][0]["label"], "phone");
+
+        // The other device stays attached.
+        phone
+            .send(
+                transport::encode_client(&ClientMsg::Request {
+                    id: 3,
+                    req: Request::List,
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            assert!(Instant::now() < deadline, "no matching message");
+            if let ServerMsg::Reply { id: 3, result } = receive(&mut phone) {
+                assert!(result.is_ok());
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn device_requests_need_the_tcp_listener_and_the_local_socket() {
+        let daemon = TestDaemon::start(Config::default());
+        let reply = daemon.legacy(r#"{"op":"pair","label":"x"}"#);
+        assert_eq!(reply["ok"], false);
+        assert!(reply["error"].as_str().unwrap().contains("listen"));
+
+        let daemon = TestDaemon::start_tcp();
+        let (token, authority) = pair(&daemon, "laptop", "full");
+        let mut socket = attach(&authority, &token);
+        socket
+            .send(
+                transport::encode_client(&ClientMsg::Request {
+                    id: 1,
+                    req: Request::Pair {
+                        label: None,
+                        scope: crate::auth::Scope::Full,
+                    },
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            assert!(Instant::now() < deadline, "no matching message");
+            if let ServerMsg::Reply { id: 1, result } = receive(&mut socket) {
+                assert_eq!(result.unwrap()["ok"], false);
+                break;
+            }
+        }
     }
 }
