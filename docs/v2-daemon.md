@@ -310,8 +310,8 @@ only that agent.
   Codex file change, see above), so a one-line summary can hide part of it (see `agent_answer`). The web
   inbox and overview offer a quick Allow only for requests without it. `description` is written by the agent, not by
   perch or Claude Code, and clients label it so. `id` is stable for the agent; event cursors belong to it.
-- `welcome.features` lists optional features (`["agents"]`); older daemons leave it out, so a client only
-  offers agent panes when it is there.
+- `welcome.features` lists optional features (`["agents","schedules"]`); older daemons leave it out, so a
+  client only offers agent panes (and subscribes to schedules) when it is there.
 - Client to daemon:
   - `cmd{op:"new_agent", provider?, preset?, cwd?, cwd_from?, model?, prompt?, area}` (`provider`: `claude`, the default, or `codex`): an agent pane in a new
     workspace.
@@ -369,7 +369,8 @@ only that agent.
   `PERCH_PANE_TOKEN`: nothing in it needs them (no hooks, no perch MCP server), and with `PERCH_PANE` but no
   token a `perch` call from its tools is rejected instead of acting as the pane. Prompts and agent output are
   never written to the daemon log.
-- Not from inside a pane: `agent_answer`, `new_agent`, `trust_folder`, `agent_handoff`, `agent_resume` and `config_set`,
+- Not from inside a pane: `agent_answer`, `new_agent`, `trust_folder`, `agent_handoff`, `agent_resume`, `config_set`,
+  `agents_purge`, `schedule_save`, `schedule_delete` and `schedule_run`,
   and `/allow`, `/deny`, `/always`, `/trust`, `/handoff`, `/resume` typed into an agent pane, are refused when the WebSocket peer on the local socket is a pane's process or a
   descendant of one (terminal or agent pane), the same `SO_PEERCRED` + `/proc` walk as for `perch pair`
   (section 5), decided once per connection and failing closed. A process in a pane could otherwise approve its
@@ -403,6 +404,54 @@ only that agent.
   agent closed, so it doesn't come back. A restored agent takes its command and env from its preset as it
   is now (when the preset still exists and is an agent preset), not from the store, and its command is
   checked again like a new one; an agent that fails the check is not restored.
+- Schedules (#26): a schedule starts an agent pane on a cron expression: `{id, name, cron, preset, prompt,
+  cwd, enabled}`.
+  - Cron: five fields (minute hour day-of-month month day-of-week) in the daemon's local time
+    (`localtime_r`, so `TZ` and `/etc/localtime` apply), with `*`, lists, ranges, `/step`, month and day
+    names, `7` for Sunday and the macros `@hourly`, `@daily`/`@midnight`, `@weekly`, `@monthly`,
+    `@yearly`/`@annually` (`@reboot` is refused). Both day fields restricted means either may match (Vixie
+    cron). Perch's own parser, no crate: it needs local time anyway (libc, which the static musl build has)
+    and takes an injected clock and zone in tests. A minute that exists twice when clocks go back runs once;
+    a minute skipped when clocks go forward does not run that day. An expression with no next run within
+    five years is refused.
+  - Validation on save and again at every start: name 1-80 characters without control characters, at most
+    100 schedules, the preset must be an agent preset (its command checked like any new agent's), the prompt
+    non-empty and at most 64 KiB, the folder an absolute path to an existing directory (no `$HOME`
+    fallback). The agent then starts through the same path as `new_agent`: trusted-folder and sandbox rules
+    apply, and its permission requests wait in the inbox like any other; a scheduled run never answers one.
+  - Timing: the daemon checks once a second (from the 100 ms tick). Each schedule keeps `checked`, the
+    second up to which its slots are handled; it is set to now on create, when the cron changes and when it
+    is switched on, so none of those starts a run for a past slot. While the daemon runs, a due slot starts
+    one run. Slots missed while it was down collapse: when the newest one is at most
+    `[schedules] missed_grace_secs` old (default 3600, at most 86 400) it starts one run on start-up, else one
+    `skipped` run "missed while perch was not running" is recorded. Never more than one run per schedule per
+    check, so a long downtime is never a burst.
+  - Concurrency: a run is skipped (recorded as `skipped` with the reason) when the schedule's previous run is
+    still `running` or `needs_you`, or when `[schedules] max_concurrent` (default 2) runs of any schedule
+    are. `run-now` follows the same rules.
+  - Runs: `{id, schedule, scheduled_ms, started_ms, ended_ms?, status, manual, reason?, agent?, pane?,
+    summary?}`, status `running`, `needs_you` (a permission request is open), `limit` (the agent hit a
+    usage limit; it parks as above and its run goes on when it resumes), `done`, `failed` (the turn failed,
+    the start failed with `reason`, the pane was closed or the agent stopped, or the daemon restarted during
+    the run) or `skipped`. `summary` is the last assistant text of the turn (at most 600 characters). `pane`
+    is looked up from the agent id each time, so it stays right after a restart and is left out once the
+    pane is closed.
+  - Panes: each run opens a pane in a new workspace named after the schedule, without focusing it. When the
+    next run starts, the previous run's pane closes if that run is `done` or `failed` and the agent is idle,
+    so a schedule keeps one finished pane open; its events stay in the store until purged.
+  - Store: tables `schedules(id, body)` and `runs(id, schedule, body)` (JSON bodies) in the agent store
+    (same 0600 file). Each schedule keeps its newest 50 runs; deleting a schedule deletes its runs; a purge
+    also drops run summaries. On start runs still `running` or `needs_you` become `failed`.
+  - Protocol: `schedule_subscribe` (read access, so view devices can list) is answered with
+    `schedules{schedules:[{...spec, next_run?, runs}]}` (next run in ms, the newest 20 runs first), sent
+    again on every change and coalesced in the client queue like `state`. Changes are requests (full scope,
+    refused for view devices and from inside a pane): `request{op:"schedule_list"}`,
+    `{op:"schedule_save", schedule}` (no `id` creates), `{op:"schedule_delete", id}`,
+    `{op:"schedule_run", id}` (replies with the run, which may be `skipped` or `failed`).
+  - CLI: `perch schedule ls [--json]`, `perch schedule add -n NAME (--cron EXPR | --daily HH:MM |
+    --weekdays HH:MM | --hourly) -p PRESET --cwd DIR [--disabled] PROMPT...`, `perch schedule rm ID`,
+    `perch schedule run-now ID`.
+  - A daemon with an enabled schedule does not exit when its last pane closes.
 
 ## 4. CLI, hooks, MCP
 

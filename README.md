@@ -77,6 +77,18 @@ perch close 4
 
 Other MCP clients can use the tools too: point them at `perch mcp` as a stdio server.
 
+**Schedules** start an agent preset with a prompt in a folder on a cron expression (local time), and keep a run history with each run's status and last message. Create them in the web client's Schedules view or from a shell outside perch:
+
+```sh
+perch schedule add -n "nightly tests" --daily 02:00 -p claude-agent --cwd ~/src/app "run the tests and summarise failures"
+perch schedule add -n triage --cron "*/30 9-17 * * 1-5" -p codex-agent --cwd ~/src/app "triage new issues"
+perch schedule ls                # next run and last result
+perch schedule run-now 1
+perch schedule rm 1
+```
+
+Scheduled agents follow the same rules as any other: their approvals wait in the inbox and nothing approves by itself. `[schedules] max_concurrent = 2` runs at once (a run whose previous run is still going is skipped and recorded), and a run missed while perch was down starts once on start-up if it is at most `missed_grace_secs = 3600` old.
+
 ## Rings
 
 A ring goes up when:
