@@ -4,23 +4,21 @@
 
 use serde_json::{Value, json};
 
-use crate::app::{App, Workspace, inner};
+use super::pane::AgentState;
+use super::state::{Server, ServerEffect};
 use crate::ipc::{Request, SpawnReq};
-use crate::layout::{Node, PaneId, Split};
-use crate::pane::AgentState;
-
-/// Agent rows shown under one workspace in the sidebar.
-pub const MAX_AGENT_ROWS: usize = 8;
+use crate::layout::{PaneId, Split, inner};
 
 fn err(msg: impl Into<String>) -> Value {
     json!({ "ok": false, "error": msg.into() })
 }
 
-impl App {
-    pub fn request(&mut self, req: Request) -> Value {
-        match req {
+impl Server {
+    pub fn request(&mut self, req: Request, active: usize) -> (Value, Option<ServerEffect>) {
+        let mut effect = None;
+        let reply = match req {
             Request::Notify(m) => {
-                self.notify(m);
+                effect = self.notify(m, active).map(ServerEffect::Ring);
                 json!({ "ok": true })
             }
             Request::List => {
@@ -31,13 +29,20 @@ impl App {
                     .collect();
                 json!({ "ok": true, "panes": panes })
             }
-            Request::Spawn(s) => match self.spawn_agent(s) {
-                Ok(id) => json!({ "ok": true, "pane": self.pane_json(id) }),
-                Err(e) => err(e),
-            },
+            Request::Spawn(s) => {
+                let focus = s.focus;
+                match self.spawn_agent(s, active) {
+                    Ok(id) => {
+                        let activate = if focus { self.focus_pane(id) } else { None };
+                        effect = Some(ServerEffect::AgentSpawned { pane: id, activate });
+                        json!({ "ok": true, "pane": self.pane_json(id) })
+                    }
+                    Err(e) => err(e),
+                }
+            }
             Request::Read { from, pane, lines } => {
                 if let Err(e) = self.may_control(from, pane) {
-                    return err(e);
+                    return (err(e), None);
                 }
                 let p = &self.panes[&pane];
                 json!({
@@ -54,11 +59,11 @@ impl App {
                 enter,
             } => {
                 if let Err(e) = self.may_control(from, pane) {
-                    return err(e);
+                    return (err(e), None);
                 }
                 let p = self.panes.get_mut(&pane).unwrap();
                 if p.exited.is_some() {
-                    return err(format!("pane {pane} has exited"));
+                    return (err(format!("pane {pane} has exited")), None);
                 }
                 if p.parser.screen().bracketed_paste() && text.contains('\n') {
                     p.write(b"\x1b[200~");
@@ -80,15 +85,16 @@ impl App {
             }
             Request::Close { from, pane } => {
                 if let Err(e) = self.may_control(from, pane) {
-                    return err(e);
+                    return (err(e), None);
                 }
                 if from == Some(pane) {
-                    return err("an agent can't close its own pane");
+                    return (err("an agent can't close its own pane"), None);
                 }
-                self.close_pane(pane);
+                effect = self.close_pane(pane);
                 json!({ "ok": true })
             }
-        }
+        };
+        (reply, effect)
     }
 
     /// Every pane, in workspace order.
@@ -98,11 +104,7 @@ impl App {
             .collect()
     }
 
-    fn ws_of(&self, id: PaneId) -> Option<usize> {
-        self.workspaces.iter().position(|w| w.root.contains(id))
-    }
-
-    pub fn pane_json(&self, id: PaneId) -> Value {
+    fn pane_json(&self, id: PaneId) -> Value {
         let Some(p) = self.panes.get(&id) else {
             return json!({ "id": id, "state": "gone" });
         };
@@ -162,7 +164,7 @@ impl App {
         ))
     }
 
-    pub fn spawn_agent(&mut self, req: SpawnReq) -> Result<PaneId, String> {
+    fn spawn_agent(&mut self, req: SpawnReq, active: usize) -> Result<PaneId, String> {
         let a = self.cfg.agents.clone();
         if !a.enabled {
             return Err("agent tools are off (agents.enabled)".into());
@@ -203,7 +205,7 @@ impl App {
             .or_else(|| from.and_then(|f| self.panes.get(&f)?.cwd.clone()))
             .or_else(|| std::env::current_dir().ok());
 
-        let base_ws = from.and_then(|f| self.ws_of(f)).unwrap_or(self.active);
+        let base_ws = from.and_then(|f| self.ws_of(f)).unwrap_or(active);
         let own_tab = req.placement.as_deref() == Some("workspace") || self.workspaces.is_empty();
         let target = if own_tab {
             None
@@ -211,7 +213,8 @@ impl App {
             self.pick_slot(base_ws)
         };
 
-        let r = inner(self.main_area);
+        let nominal = self.nominal(target.map_or(base_ws, |(wi, _, _)| wi));
+        let r = inner(nominal);
         let id = self.spawn_with(
             &preset,
             cwd,
@@ -238,22 +241,9 @@ impl App {
                 } else {
                     Some(self.overflow_name(base_ws))
                 };
-                self.workspaces.push(Workspace {
-                    name,
-                    root: Node::Leaf(id),
-                    focus: id,
-                    zoom: None,
-                });
+                self.add_workspace(id, name, nominal);
             }
         }
-        if req.focus {
-            self.focus_pane(id);
-        }
-        let who = from.map(|f| format!(" by pane {f}")).unwrap_or_default();
-        self.flash(
-            format!("agent '{}' spawned{who}", self.panes[&id].title()),
-            false,
-        );
         Ok(id)
     }
 
@@ -277,7 +267,8 @@ impl App {
                 continue;
             }
             let mut rects = vec![];
-            self.workspaces[wi].root.rects(self.main_area, &mut rects);
+            let ws = &self.workspaces[wi];
+            ws.root.rects(ws.nominal, &mut rects);
             // Cells are about twice as tall as wide, so compare width to 2x height.
             let (leaf, r) = rects
                 .into_iter()
@@ -309,10 +300,5 @@ impl App {
             .collect();
         v.sort_unstable();
         v
-    }
-
-    /// Sidebar rows for workspace i: its block plus one row per agent (capped).
-    pub fn ws_block_height(&self, i: usize) -> u16 {
-        self.sidebar_block_height() + self.ws_agents(i).len().min(MAX_AGENT_ROWS) as u16
     }
 }

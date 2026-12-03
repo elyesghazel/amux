@@ -1,4 +1,3 @@
-mod agents;
 mod app;
 mod cli;
 mod config;
@@ -7,7 +6,7 @@ mod ipc;
 mod keys;
 mod layout;
 mod mcp;
-mod pane;
+mod server;
 mod settings;
 mod ui;
 
@@ -32,6 +31,7 @@ use ratatui::layout::Rect;
 use crate::app::App;
 use crate::config::Config;
 use crate::event::AppEvent;
+use crate::server::Server;
 
 const HELP: &str = "\
 amux - a terminal multiplexer for coding agents
@@ -147,12 +147,12 @@ fn real_main() -> Result<()> {
     ipc::listen(&socket, tx.clone())?;
     let claude = ipc::write_claude_files(&cfg.agents).ok();
 
-    let mut app = App::new(cfg, tx.clone(), socket.clone(), claude);
+    let mut app = App::new(Server::new(cfg, tx.clone(), socket.clone(), claude));
     if let Some(w) = cfg_warning {
         app.flash(w, true);
     }
 
-    let enhanced = setup_terminal(&app.cfg)?;
+    let enhanced = setup_terminal(&app.server.cfg)?;
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         restore_terminal(enhanced);
@@ -161,12 +161,12 @@ fn real_main() -> Result<()> {
 
     let result = run(&mut app, tx, rx, &start_preset);
 
-    for p in app.panes.values_mut() {
+    for p in app.server.panes.values_mut() {
         p.kill();
     }
     restore_terminal(enhanced);
     let _ = std::fs::remove_file(&socket);
-    if let Some(f) = &app.claude {
+    if let Some(f) = &app.server.claude {
         ipc::remove_claude_files(f);
     }
     result

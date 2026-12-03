@@ -263,10 +263,27 @@ mod tests {
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(init["result"]["serverInfo"]["name"], "amux");
         let list = handle(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).unwrap();
-        let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["spawn_agent", "list_agents", "wait_for_agents", "read_agent", "send_to_agent", "close_agent"]);
+        let names: Vec<&str> = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "spawn_agent",
+                "list_agents",
+                "wait_for_agents",
+                "read_agent",
+                "send_to_agent",
+                "close_agent"
+            ]
+        );
         // Notifications get no reply.
-        assert!(handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
+        assert!(
+            handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none()
+        );
     }
 
     #[test]
