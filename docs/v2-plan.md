@@ -1,13 +1,13 @@
-# amux v2 plan
+# perch v2 plan
 
-Goal: amux becomes what T3 Code, Orca and herdr are together, in one tool, and not only for code:
+Goal: perch becomes what T3 Code, Orca and herdr are together, in one tool, and not only for code:
 it is where all your agents live, whether they write code, notes, reports or run on a schedule. Agents run on a server
-(`amux serve`), keep running when every client is gone, and you drive them from a terminal on
+(`perch serve`), keep running when every client is gone, and you drive them from a terminal on
 Arch, a desktop app on Windows/Arch, or a phone browser.
 
 ## Decisions
 
-- **amux v2, same repo.** The pty, rings, presets and MCP agent tools stay; the single process gets
+- **perch v2, same repo.** The pty, rings, presets and MCP agent tools stay; the single process gets
   cut into a daemon and clients.
 - **Remote first.** The main setup is the daemon on the VPS, reached over Tailscale. Local use is
   the same daemon on 127.0.0.1 / a unix socket, started automatically.
@@ -29,11 +29,11 @@ Arch, a desktop app on Windows/Arch, or a phone browser.
 
 ## Lessons from running T3 Code on the VPS
 
-What T3 Code got wrong in practice, and what amux does instead:
+What T3 Code got wrong in practice, and what perch does instead:
 
-| T3 Code problem | amux answer |
+| T3 Code problem | perch answer |
 |---|---|
-| Pairing sessions die after 30 days, the phone just shows "timed out" | Long-lived device tokens that the client refreshes on use, revocable per device (`amux devices`) |
+| Pairing sessions die after 30 days, the phone just shows "timed out" | Long-lived device tokens that the client refreshes on use, revocable per device (`perch devices`) |
 | Apps stop connecting when server and app versions drift | Protocol version in the handshake; the daemon serves the web UI itself, so browser clients always match; Tauri app shows "update needed" instead of failing |
 | "Local environment" runs threads on the laptop where nothing is logged in | Environments are explicit and named; the default is the one you picked, never a silent local fallback |
 | Thread clutter, no auto-archive | Workspaces idle for N days collapse into an archive group; pinned ones stay |
@@ -46,7 +46,7 @@ Full design with file-level cuts, protocol and risks: [v2-daemon.md](v2-daemon.m
 ```
  VPS                                              clients
  ┌──────────────────────────────────────┐
- │ amux serve  (one actor, tokio)       │ unix socket ── TUI on the VPS, CLI, hooks, MCP
+ │ perch serve  (one actor, tokio)       │ unix socket ── TUI on the VPS, CLI, hooks, MCP
  │  sessions: pty + vt100 per pane      │
  │  workspaces, layout tree, rings      │ 127.0.0.1:7878 ── tailscale serve (TLS) ──┬─ TUI on PC / Windows
  │  agents (spawn/wait/read/send/close) │                                           ├─ Tauri app
@@ -67,7 +67,7 @@ Full design with file-level cuts, protocol and risks: [v2-daemon.md](v2-daemon.m
 - **Slow clients** get dropped frames and then a fresh snapshot. The pty reader never waits on a client.
 - **Security:** unix socket with a uid check locally. TCP is off unless configured, binds 127.0.0.1,
   and goes out through `tailscale serve` for TLS. Pairing with one-time codes gives revocable device
-  tokens. Origin and Host are checked. Per-pane `AMUX_PANE_TOKEN` so an agent can't pretend to be
+  tokens. Origin and Host are checked. Per-pane `PERCH_PANE_TOKEN` so an agent can't pretend to be
   another pane.
 - **Old hooks keep working:** the socket sniffs the first byte, `{` = legacy line JSON, `G` = WebSocket.
 - **No Windows daemon in v2.0.** Windows is a client (TUI over the network, or the Tauri app).
@@ -77,15 +77,15 @@ Full design with file-level cuts, protocol and risks: [v2-daemon.md](v2-daemon.m
 
 ```
 crates/
-  amux-core/    pty, vt100 screen, layout tree, agent state + rings, config, worktrees
-  amux-proto/   wire messages (serde), protocol version, shared with the TUI client
-  amux/         the binary: serve, tui client, cli (spawn/ls/wait/...), mcp, notify
+  perch-core/    pty, vt100 screen, layout tree, agent state + rings, config, worktrees
+  perch-proto/   wire messages (serde), protocol version, shared with the TUI client
+  perch/         the binary: serve, tui client, cli (spawn/ls/wait/...), mcp, notify
 web/            React + Vite + xterm.js frontend, built into the binary (include_dir / rust-embed)
 desktop/        Tauri 2 shell that loads web/ and adds environments, tray, native notifications
 ```
 
 The release workflow keeps shipping static musl binaries; the web bundle is embedded, so
-`amux serve` on the VPS is still one file. The Tauri app builds on Windows (MSI) and Arch (AUR /
+`perch serve` on the VPS is still one file. The Tauri app builds on Windows (MSI) and Arch (AUR /
 AppImage) in CI.
 
 ## Phases
@@ -98,30 +98,30 @@ The TUI turns into a client of a local daemon. Nothing visible changes except th
 Built as migration steps 1-6 in [v2-daemon.md](v2-daemon.md#6-migration-steps), each of which
 leaves a working TUI.
 
-- [ ] `amux` with no daemon running starts one and attaches
+- [ ] `perch` with no daemon running starts one and attaches
 - [ ] Flood a pane (`cat /dev/urandom | base64`) with a second client SIGSTOPped for 60 s: daemon RSS stays < 200 MB, it resyncs after SIGCONT
-- [ ] Close the terminal, run `amux` again: every pane is still there, scrollback intact, claude still working
-- [ ] `amux spawn/ls/wait/read/send/close`, `amux notify` and the MCP tools work against the daemon
+- [ ] Close the terminal, run `perch` again: every pane is still there, scrollback intact, claude still working
+- [ ] `perch spawn/ls/wait/read/send/close`, `perch notify` and the MCP tools work against the daemon
 - [ ] Two TUI clients on the same daemon both see live output
 - [ ] Existing tests pass, new tests cover attach snapshot + reconnect
 
-### Phase 2 - remote (`amux serve`) - the first milestone that matters
+### Phase 2 - remote (`perch serve`) - the first milestone that matters
 
 Agents run on the VPS, every device is a remote control.
 
 - `[server] listen = "127.0.0.1:7878"` behind `tailscale serve` (real TLS, which the iPhone needs
   for notifications and the clipboard); TCP stays off unless configured, never 0.0.0.0
 - systemd user unit + linger on the VPS, so the daemon outlives ssh sessions
-- `amux pair --label pc` prints a one-time code + QR (5 min, single use); the client trades it for a
-  device token stored hashed, `amux devices ls|revoke`
-- `amux connect vps` / `amux -e vps` in the TUI client; environments live in
-  `~/.config/amux/environments.toml`
+- `perch pair --label pc` prints a one-time code + QR (5 min, single use); the client trades it for a
+  device token stored hashed, `perch devices ls|revoke`
+- `perch connect vps` / `perch -e vps` in the TUI client; environments live in
+  `~/.config/perch/environments.toml`
 - Reconnect after a network drop resumes the stream from the last sequence number, no full redraw
 - Rings reach you while no client is attached: `notify.command` hook on the daemon (ntfy, Pushover,
   whatever the user configures; nothing personal baked in)
 
 Checks:
-- [ ] From the PC: `amux -e vps`, start claude, close the lid / kill ssh, reattach from the work laptop: the agent kept going
+- [ ] From the PC: `perch -e vps`, start claude, close the lid / kill ssh, reattach from the work laptop: the agent kept going
 - [ ] A request without a valid token, or with `Origin: https://evil.test`, gets rejected (401/403)
 - [ ] `ss -ltnp` on the VPS shows no listener on a public address
 - [ ] Pull the network for 30 s mid-output: the client recovers without losing output
@@ -129,7 +129,7 @@ Checks:
 
 ### Phase 3 - web UI (phone + browser)
 
-`amux serve` also serves the web frontend at `/`.
+`perch serve` also serves the web frontend at `/`.
 
 - Sidebar: project > workspace > sub-agent tree, state dot per agent (working, needs you, done, idle)
 - Panes with xterm.js (WebGL), splits that match the daemon's layout tree, drag to resize
@@ -149,7 +149,7 @@ Tauri 2 around the web UI. What it adds over a browser tab:
 
 - Several environments side by side (VPS, PC, local), switcher in the sidebar
 - Native notifications and a tray icon with the needs-you count
-- Shortcuts a browser eats (`ctrl+w`, `ctrl+t`, `ctrl+tab`) go to amux
+- Shortcuts a browser eats (`ctrl+w`, `ctrl+t`, `ctrl+tab`) go to perch
 - Auto-update, and a clear message when the daemon's protocol is newer
 - Optional local daemon on Linux; on Windows the app is a client only at first (ConPTY daemon later)
 
@@ -213,7 +213,7 @@ Decisions for agent panes:
   archive = hidden but searchable and restorable; auto-settle/archive after N idle days, pinned
   threads never archived.
 - **Memory (optional, off by default):** setup creates a memory folder (one file per fact + an
-  index injected into agents). Mode Ask: after a turn with a preference, decision or fact, amux
+  index injected into agents). Mode Ask: after a turn with a preference, decision or fact, perch
   suggests "Save to memory?" inline; mode Automatic saves and offers Undo. Memory view to search,
   edit and delete, with the thread each memory came from.
 - **Agent profiles:** a permanent agent = a small file (name, avatar, model, instructions, tools,
@@ -230,8 +230,8 @@ Decisions for agent panes:
 - **Live view and interactive output**: preview tabs that update while an agent builds,
   and agents rendering small interactive widgets inline in the chat.
 - **Auto-compact** shown in the context meter, with a marker in the thread when it happens.
-- **amux as a remote MCP server** (from user feedback): Claude web / ChatGPT can hand tasks to
-  amux and ask for status, without opening the app.
+- **perch as a remote MCP server** (from user feedback): Claude web / ChatGPT can hand tasks to
+  perch and ask for status, without opening the app.
 
 Checks:
 - [ ] A scheduled agent runs at its time, its run shows up with output and status
@@ -276,8 +276,8 @@ Only once phases 1-3 are solid, so everything shown is real.
   "every agent app does X, except this one", a voiced objection, the demo, a joke beat, the honest
   current state, and a CTA (star it / comment what it must do). Monochrome with the amber accent,
   word-by-word kinetic type, flash cuts on the beat.
-- **Name check:** other GitHub projects already use the name amux for agent tools. Decide whether
-  to keep it before launching.
+- **Name check:** done. The old name was taken by other agent tools, so the project is now perch
+  (#54).
 
 Checks:
 - [ ] Landing page live, install command on it works on a fresh machine

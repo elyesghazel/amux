@@ -1,4 +1,4 @@
-# amux v2: daemon design
+# perch v2: daemon design
 
 Detail for the Architecture section of [v2-plan.md](v2-plan.md).
 
@@ -20,7 +20,7 @@ The daemon keeps a `vt100::Parser` per pane: `agents.rs` Read (`screen_text`), S
 - `server/session.rs` `Session`: from `pane.rs` `Pane`. Keeps pty, `writer`, `master`, `child`, `size`, `parser`, agent + ring fields, `spawn/write/resize/process/reap/kill/refresh_info/screen_text/set_ring/title`, `Callbacks`, `git_branch`, `AgentState`/`RingKind`. **Drops `scroll`** (view state). The reader thread sends `ServerEvent::Output`.
 - `server/state.rs` `Server { cfg, sessions, workspaces, next_pane, claude, socket, clients }`: from `app.rs` take `spawn_with`, `close_pane`, `output`, `exited`, `notify`, `fire`, the heuristic half of `tick` (`refresh_info` + idle), `ws_name/ws_panes/ws_state/ws_message`, `rings`. `fire()` emits `ServerMsg::Ring` instead of writing `self.out`. `notify.command` stays here.
 - `server/agents.rs`: all of `agents.rs`. `pick_slot`/`spawn_agent` use `self.main_area`/`inner()` today; replace with a per-workspace `nominal: Rect` (the size owner's last report, or `[server] default_size = 160x48` when no client is attached).
-- `server/listen.rs`: `ipc::listen`, sniffing the first byte: `G` = WebSocket upgrade, `{` = the legacy line-JSON protocol, so old Claude hooks and `amux notify` keep working.
+- `server/listen.rs`: `ipc::listen`, sniffing the first byte: `G` = WebSocket upgrade, `{` = the legacy line-JSON protocol, so old Claude hooks and `perch notify` keep working.
 - `server/claude.rs`: `ipc::claude_hooks_json`, `write_claude_files`, `allowed_tools`, `claude_mcp_json`. Files named per environment, not per pid.
 
 **Shared:** `proto.rs` (new; `Request`, `NotifyMsg`, `SpawnReq` move out of `ipc.rs`), `layout.rs` (`Node` gets Serialize/Deserialize for the `state` message).
@@ -40,20 +40,20 @@ The daemon keeps a `vt100::Parser` per pane: `agents.rs` Read (`screen_text`), S
 
 ## 2. Process model
 
-- **Socket:** `$XDG_RUNTIME_DIR/amux/<env>.sock`, falling back to `/tmp/amux-<uid>/`, in a 0700 directory. Replaces the per-pid `ipc::socket_path()`. Panes still get `AMUX_SOCKET`, `AMUX_PANE`, `AMUX_PARENT`.
-- **Environments:** `amux -L work` / `AMUX_ENV=work`, like `tmux -L`. Each has its own socket, Claude files and optional TCP port.
+- **Socket:** `$XDG_RUNTIME_DIR/perch/<env>.sock`, falling back to `/tmp/perch-<uid>/`, in a 0700 directory. Replaces the per-pid `ipc::socket_path()`. Panes still get `PERCH_SOCKET`, `PERCH_PANE`, `PERCH_PARENT`.
+- **Environments:** `perch -L work` / `PERCH_ENV=work`, like `tmux -L`. Each has its own socket, Claude files and optional TCP port.
 - **Auto-start:**
-  1. `amux` connects to the socket.
+  1. `perch` connects to the socket.
   2. On ENOENT/ECONNREFUSED it takes `flock(<env>.lock)` and checks again.
-  3. If there is still no daemon, it spawns `amux serve --env <env>` with `setsid`, logging to `~/.local/state/amux/<env>.log`.
+  3. If there is still no daemon, it spawns `perch serve --env <env>` with `setsid`, logging to `~/.local/state/perch/<env>.log`.
   4. It polls the socket for up to 2s, then attaches.
 
   The start preset becomes a `new_workspace` command, sent only if the daemon has no workspaces.
-- **Lifetime:** quit becomes **detach** (also `ctrl+b d`). Panes die only through `amux kill-server`, or when every pane closes and `server.exit_when_empty = true` (the default for auto-started local daemons). On the VPS: a systemd user unit plus `loginctl enable-linger`, or logind kills a daemon that was auto-started from ssh.
-- `cli.rs`/`ipc::request` fall back to the default environment socket when `AMUX_SOCKET` is unset, so `amux ls` works from any shell.
+- **Lifetime:** quit becomes **detach** (also `ctrl+b d`). Panes die only through `perch kill-server`, or when every pane closes and `server.exit_when_empty = true` (the default for auto-started local daemons). On the VPS: a systemd user unit plus `loginctl enable-linger`, or logind kills a daemon that was auto-started from ssh.
+- `cli.rs`/`ipc::request` fall back to the default environment socket when `PERCH_SOCKET` is unset, so `perch ls` works from any shell.
 - **Windows daemon: not in v2.0.** All of the following goes behind `#[cfg(unix)]` for now:
   - ConPTY repaints on resize, so snapshot and replay are weaker.
-  - The socket needs named pipes (`\\.\pipe\amux-<user>-<env>` with a current-user DACL).
+  - The socket needs named pipes (`\\.\pipe\perch-<user>-<env>` with a current-user DACL).
   - `refresh_info` reads `/proc` and needs a Toolhelp32 replacement.
   - `claude_hooks_json` uses sh quoting, and `socket_path` calls `libc::getuid`.
 
@@ -105,11 +105,11 @@ WebSocket everywhere: tokio-tungstenite over a `UnixStream` locally, axum on TCP
 
 ## 4. CLI, hooks, MCP
 
-- `cli.rs` and `mcp.rs` only call `ipc::request`, so they stay unchanged: `AMUX_SOCKET` now points at the daemon.
+- `cli.rs` and `mcp.rs` only call `ipc::request`, so they stay unchanged: `PERCH_SOCKET` now points at the daemon.
 - The legacy line-JSON path keeps hooks from older installs working.
 - The 10s `recv_timeout` in `listen` moves into the actor.
 - Optional: a daemon-side `Request::Wait` that subscribes to state changes, replacing the 500ms poll in `cli::wait`.
-- **Pane identity:** `may_control` trusts the `from` field today. Add `AMUX_PANE_TOKEN` (random per pane, passed in the env) and require it for any `from` claim. `from: None` stays "the user" on the local socket. The guardrails are policy for cooperative agents, not a sandbox; the docs say so.
+- **Pane identity:** `may_control` trusts the `from` field today. Add `PERCH_PANE_TOKEN` (random per pane, passed in the env) and require it for any `from` claim. `from: None` stays "the user" on the local socket. The guardrails are policy for cooperative agents, not a sandbox; the docs say so.
 - Remote clients may send `request` with `from: None`. MCP stays local stdio.
 
 ## 5. Remote security
@@ -119,8 +119,8 @@ The daemon is a remote shell. One auth or Origin bug means remote code execution
 - **Unix socket:** 0700 directory plus an `SO_PEERCRED` uid check, no token needed.
 - **TCP is off by default.** It is enabled with `[server] listen = "127.0.0.1:7878"`. The recommended remote path is `tailscale serve --bg --https=<port> 7878`: real TLS (iOS needs a secure context for notifications and the clipboard), and it stays inside the tailnet. No TLS in the daemon for v2.0; rustls is optional later.
 - **Pairing:**
-  - `amux pair` prints a one-time code and a QR code for `https://host/#pair=CODE` (5 minutes, single use, rate-limited).
-  - The client exchanges it for a 256-bit device token, stored hashed in `~/.local/state/amux/devices.toml`, managed with `amux devices ls|revoke`.
+  - `perch pair` prints a one-time code and a QR code for `https://host/#pair=CODE` (5 minutes, single use, rate-limited).
+  - The client exchanges it for a 256-bit device token, stored hashed in `~/.local/state/perch/devices.toml`, managed with `perch devices ls|revoke`.
   - The token goes in `hello`, or in an HttpOnly, SameSite=Strict cookie for the served web app. Never in a URL query.
   - Scopes: `full` and `view`.
 - **Origin and Host checks:** always check `Origin` against the daemon's own origin plus the Tauri origins (WebSocket upgrades are not covered by CORS), and check `Host` against an allowlist (against DNS rebinding).
@@ -137,8 +137,8 @@ The TUI keeps working after each step.
    Check: `Session` has no `scroll` field and `Server` has no `active` field.
 3. **Channel boundary.** `Server` runs on its own thread and talks to the App only through `proto::{ClientMsg, ServerMsg}`. The App keeps its own parser per pane, fed raw bytes.
    Check: the App holds no `&Server`, and a scripted-session test finds the daemon's `contents()` equal to the client's.
-4. **`amux serve`, stable socket, auto-start, detach.**
-   Check: start `top` in a pane, `kill -9` the TUI, run `amux` again: `top` is still live and the screen is restored. `amux ls` works from a plain shell.
+4. **`perch serve`, stable socket, auto-start, detach.**
+   Check: start `top` in a pane, `kill -9` the TUI, run `perch` again: `top` is still live and the screen is restored. `perch ls` works from a plain shell.
 5. **Offsets, epochs, replay ring, backpressure.**
    Check: run `cat /dev/urandom | base64` with a second client SIGSTOPped for 60s. Daemon RSS stays under 200 MB, the first client stays responsive, and the second resyncs after SIGCONT.
 6. **Multiple clients: size owner and `ack_ring`.**
@@ -156,6 +156,6 @@ The TUI keeps working after each step.
 2. **Resize thrash** across clients of different sizes. The debounce and ownership rules need tuning in real use.
 3. **Remote shell.** Keep the auth code tiny and tested, keep TCP off by default, let Tailscale handle TLS.
 4. **iOS kills the WebSocket in the background**, so phone notifications cannot ride on it. `notify.command` (ntfy etc.) or Web Push for an installed PWA is the real channel.
-5. **Daemon upgrades kill every pty** (no fd handoff). The `proto` version goes in `hello` and clients warn on a mismatch; `amux serve --replace` comes later.
+5. **Daemon upgrades kill every pty** (no fd handoff). The `proto` version goes in `hello` and clients warn on a mismatch; `perch serve --replace` comes later.
 6. **One actor parses every pane**, so a flooding pane delays the rest. If profiling shows it, move `process()` onto the reader threads with a `Mutex<Parser>` per session.
 7. **Refactoring `app.rs` (1555 lines)** is the risk in steps 1-3. Keep `ui.rs` compiling against a `PaneView` with the same accessors (`parser.screen()`, `title()`, `ring`, `state`).

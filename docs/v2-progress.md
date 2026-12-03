@@ -1,4 +1,4 @@
-# amux v2 progress
+# perch v2 progress
 
 Step log for [v2-plan.md](v2-plan.md) / [v2-daemon.md](v2-daemon.md). Newest state at the top of each row.
 
@@ -6,12 +6,12 @@ Step log for [v2-plan.md](v2-plan.md) / [v2-daemon.md](v2-daemon.md). Newest sta
 |---|---|---|---|
 | Docs committed | done | `a11604d docs(amux): add v2 plan` | - |
 | Phase 2b spike: stream-json permissions | done | `--permission-prompt-tool stdio` gives `can_use_tool` control requests, answered with `control_response`; transcript in `docs/spikes/` | use it in phase 2b |
-| Migration step 1: extract `Server` in-process (#1) | done | `ef30d98`; build/clippy/fmt clean, `cargo test` 6 passed, grep check empty, live tmux run: typing, split, `amux spawn` sub-agent + `amux ls` over IPC | - |
+| Migration step 1: extract `Server` in-process (#1) | done | `ef30d98`; build/clippy/fmt clean, `cargo test` 6 passed, grep check empty, live tmux run: typing, split, `perch spawn` sub-agent + `perch ls` over IPC | - |
 | GitHub tracking | done | milestones per phase, issues #1-#49, pinned roadmap #50 | close issues with evidence |
 | Migration step 2: view state to client (#2) | done | `4e69918`; `Pane` renamed `Session`, no `scroll` on it, no `active`/`zoom` on `Server`; build/clippy/fmt clean, `cargo test` 8 passed; live run: split, zoom, scroll mode in one pane while the other stays live | - |
 | Migration step 3: channel boundary (#3) | done | `95a3864`; server thread + `proto::{ClientMsg, ServerMsg}`, client `PaneView` parsers; build/clippy/fmt clean, `cargo test` 9 passed incl. server-vs-client `contents()` test across a resize; live run: split, IPC spawn/ls/read, zoom, scroll, notify ring. Agent `read` now returns the live screen regardless of TUI scroll | - |
-| Migration step 4: `amux serve`, auto-start, detach (#4) | done | `e17b3c9`; unix socket per env (0700, SO_PEERCRED), first byte `{` = legacy line JSON, `G` = WebSocket (blocking tungstenite), binary pty frames, attach snapshot with up to 2000 scrollback rows; `cargo test` 12 passed, clippy/fmt clean. Live: `amux` auto-started `amux serve --env t`; `top` survived `kill -9` of the TUI and was restored and still updating after reattach; scrollback intact; `amux ls` from a plain shell; `ctrl+b d` detaches; `kill-server` stops the daemon and removes the socket. Not verified here: a real Claude session across reattach | - |
+| Migration step 4: `perch serve`, auto-start, detach (#4) | done | `e17b3c9`; unix socket per env (0700, SO_PEERCRED), first byte `{` = legacy line JSON, `G` = WebSocket (blocking tungstenite), binary pty frames, attach snapshot with up to 2000 scrollback rows; `cargo test` 12 passed, clippy/fmt clean. Live: `perch` auto-started `perch serve --env t`; `top` survived `kill -9` of the TUI and was restored and still updating after reattach; scrollback intact; `perch ls` from a plain shell; `ctrl+b d` detaches; `kill-server` stops the daemon and removes the socket. Not verified here: a real Claude session across reattach | - |
 | Migration step 5: replay + backpressure (#5) | done | `fa42517`; offsets, epochs, 1 MiB replay ring, bounded client queues, auto-reconnect; flood check with two TUIs, second SIGSTOPped 60 s: daemon RSS flat at ~32 MB, first client kept working, second resynced and updated after SIGCONT. Unresponsive-client cutoff measured ~32 s vs 30 s target | step 6 (#6) |
 | systemd user unit (#8) | done | `aca8533`; `systemd-analyze --user verify` clean; agent spawned from a scope that then ended kept running in the service daemon (Linger=yes) | - |
-| notify.command with no client (#11) | done | `4db2d2c`; ring with no TUI attached ran the command with AMUX_TITLE/MESSAGE/PANE/RING_KIND in env; `$(touch ...)` in a message stayed literal | - |
+| notify.command with no client (#11) | done | `4db2d2c`; ring with no TUI attached ran the command with PERCH_TITLE/MESSAGE/PANE/RING_KIND in env; `$(touch ...)` in a message stayed literal | - |
 | Auth library for #7 | done (not wired) | `abc5105`; pairing codes, hashed 256-bit device tokens, Origin/Host/scope checks, 28 unit tests | wire into TCP listener, security review |
