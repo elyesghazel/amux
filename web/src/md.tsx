@@ -21,7 +21,7 @@ function spans(nodes: Inline[]): ReactNode[] {
         return <del key={i}>{spans(n.c)}</del>;
       case "link":
         return (
-          <a key={i} href={n.href} target="_blank" rel="noopener noreferrer">
+          <a key={i} href={n.href} title={n.href} target="_blank" rel="noopener noreferrer">
             {spans(n.c)}
           </a>
         );
