@@ -1,23 +1,24 @@
 //! The local socket (WebSocket attachments and legacy line-JSON requests) and
 //! the optional loopback TCP listener for paired devices.
 
+use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use tungstenite::handshake::server::{ErrorResponse, Request as HttpRequest, Response};
-use tungstenite::protocol::CloseFrame;
 use tungstenite::protocol::frame::coding::CloseCode;
+use tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tungstenite::{Error, Message, WebSocket};
 
 use crate::auth::Scope;
@@ -31,8 +32,21 @@ use super::{ClientId, ServerEvent};
 
 const SOCKET_POLL: Duration = Duration::from_millis(2);
 const PING_INTERVAL: Duration = Duration::from_secs(10);
-/// Concurrent TCP connections, including handshakes and pairing requests.
-const MAX_TCP_CONNECTIONS: usize = 32;
+/// Concurrent authenticated TCP sessions.
+const MAX_TCP_SESSIONS: usize = 32;
+/// Concurrent TCP connections that have not authenticated yet: handshakes,
+/// pairing requests and browser upgrades waiting for their `hello`. A new
+/// connection closes the oldest one when this is full, so slow clients cannot
+/// lock paired devices out.
+pub(super) const MAX_PRE_AUTH: usize = 8;
+/// Total time a TCP connection has to authenticate or finish pairing.
+pub(super) const PRE_AUTH_DEADLINE: Duration = if cfg!(test) {
+    Duration::from_secs(3)
+} else {
+    Duration::from_secs(10)
+};
+/// Frame and message limit until a connection has authenticated.
+const PRE_AUTH_MAX_MESSAGE: usize = 64 * 1024;
 
 /// What every connection handler needs.
 #[derive(Clone)]
@@ -160,21 +174,134 @@ pub fn listen(path: &Path, shared: Shared) -> Result<Listener> {
     })
 }
 
+/// Budgets for TCP connections: unauthenticated connections and sessions are
+/// counted separately.
+struct Gate {
+    pending: Mutex<VecDeque<Pending>>,
+    sessions: AtomicUsize,
+    next: AtomicU64,
+}
+
+/// An unauthenticated connection and the instant it is closed.
+struct Pending {
+    id: u64,
+    deadline: Instant,
+    stream: TcpStream,
+}
+
+impl Gate {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            pending: Mutex::new(VecDeque::new()),
+            sessions: AtomicUsize::new(0),
+            next: AtomicU64::new(0),
+        })
+    }
+
+    fn pending(&self) -> MutexGuard<'_, VecDeque<Pending>> {
+        self.pending
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// Register a new connection, closing the oldest unauthenticated one when
+    /// the budget is full.
+    fn admit(self: &Arc<Self>, stream: &TcpStream) -> io::Result<Ticket> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let entry = Pending {
+            id,
+            deadline: Instant::now() + PRE_AUTH_DEADLINE,
+            stream: stream.try_clone()?,
+        };
+        let mut pending = self.pending();
+        if pending.len() >= MAX_PRE_AUTH
+            && let Some(oldest) = pending.pop_front()
+        {
+            let _ = oldest.stream.shutdown(Shutdown::Both);
+        }
+        pending.push_back(entry);
+        Ok(Ticket {
+            gate: Arc::clone(self),
+            id,
+        })
+    }
+
+    /// Close unauthenticated connections past their deadline. Shutdown wakes a
+    /// worker blocked in any read or write.
+    fn expire(&self, now: Instant) {
+        self.pending().retain(|entry| {
+            let live = now < entry.deadline;
+            if !live {
+                let _ = entry.stream.shutdown(Shutdown::Both);
+            }
+            live
+        });
+    }
+}
+
+/// The unauthenticated slot of one connection, released on drop.
+struct Ticket {
+    gate: Arc<Gate>,
+    id: u64,
+}
+
+impl Ticket {
+    /// Trade the unauthenticated slot for a session slot. `None` when the
+    /// connection was already closed (deadline or eviction) or sessions are full.
+    fn promote(self) -> Option<SessionSlot> {
+        let found = {
+            let mut pending = self.gate.pending();
+            let index = pending.iter().position(|entry| entry.id == self.id);
+            index.and_then(|index| pending.remove(index)).is_some()
+        };
+        let reserved = found
+            && self
+                .gate
+                .sessions
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                    (count < MAX_TCP_SESSIONS).then_some(count + 1)
+                })
+                .is_ok();
+        reserved.then(|| SessionSlot(Arc::clone(&self.gate)))
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        self.gate.pending().retain(|entry| entry.id != self.id);
+    }
+}
+
+/// One of the authenticated TCP sessions, released on drop.
+struct SessionSlot(Arc<Gate>);
+
+impl Drop for SessionSlot {
+    fn drop(&mut self) {
+        self.0.sessions.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Serve paired devices on an already bound loopback listener.
 pub fn listen_tcp(listener: TcpListener, shared: Shared, remote: Arc<Remote>) -> Result<Listener> {
     listener.set_nonblocking(true)?;
     let (stop, shutdown) = mpsc::channel();
+    let gate = Gate::new();
     let thread = accept_loop(
         move || {
-            listener
-                .accept()
-                .map(|(stream, peer)| peer.ip().is_loopback().then_some(stream))
+            // The loop polls at least every 20 ms, which bounds deadline overshoot.
+            gate.expire(Instant::now());
+            let (stream, peer) = listener.accept()?;
+            if !peer.ip().is_loopback() {
+                return Ok(None);
+            }
+            Ok(gate.admit(&stream).ok().map(|ticket| (stream, ticket)))
         },
-        move |stream| {
+        move |(stream, ticket)| {
             let id = shared.next_id();
-            let _ = serve_tcp(stream, id, &shared, &remote);
+            let _ = serve_tcp(stream, ticket, id, &shared, &remote);
         },
-        MAX_TCP_CONNECTIONS,
+        // The gate bounds workers: evicted and expired ones exit at once.
+        usize::MAX,
         shutdown,
     );
     Ok(Listener {
@@ -198,7 +325,13 @@ fn serve_connection(stream: UnixStream, id: ClientId, shared: &Shared) -> Result
     }
 }
 
-fn serve_tcp(stream: TcpStream, id: ClientId, shared: &Shared, remote: &Remote) -> Result<()> {
+fn serve_tcp(
+    stream: TcpStream,
+    ticket: Ticket,
+    id: ClientId,
+    shared: &Shared,
+    remote: &Remote,
+) -> Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
@@ -211,6 +344,8 @@ fn serve_tcp(stream: TcpStream, id: ClientId, shared: &Shared, remote: &Remote) 
         return remote.pair_http(&stream);
     }
     let mut auth = None;
+    let mut ticket = Some(ticket);
+    let mut slot = None;
     let callback = |request: &HttpRequest, response: Response| {
         // The query string is never consulted: tokens in URLs leak into logs.
         let pairs = request
@@ -218,6 +353,14 @@ fn serve_tcp(stream: TcpStream, id: ClientId, shared: &Shared, remote: &Remote) 
             .iter()
             .filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?)));
         match Head::from_pairs(pairs).and_then(|head| remote.check_upgrade(&head)) {
+            Ok(result @ Auth::Device(_)) => match ticket.take().and_then(Ticket::promote) {
+                Some(session) => {
+                    slot = Some(session);
+                    auth = Some(result);
+                    Ok(response)
+                }
+                None => Err(error_response(503, "too many connections")),
+            },
             Ok(result) => {
                 auth = Some(result);
                 Ok(response)
@@ -228,24 +371,44 @@ fn serve_tcp(stream: TcpStream, id: ClientId, shared: &Shared, remote: &Remote) 
             )),
         }
     };
-    let socket = match tungstenite::accept_hdr(Stream::Tcp(stream), callback) {
-        Ok(socket) => socket,
-        Err(_) => return Ok(()),
-    };
-    let session = match auth {
-        Some(Auth::Device(device)) => Session {
-            scope: device.scope,
-            device: Some(device.id),
-            hello_auth: None,
-        },
-        Some(Auth::Hello) => Session {
+    // Small limits until authenticated: the `hello` of a browser origin is read
+    // before its token is checked.
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(PRE_AUTH_MAX_MESSAGE))
+        .max_frame_size(Some(PRE_AUTH_MAX_MESSAGE));
+    let mut socket =
+        match tungstenite::accept_hdr_with_config(Stream::Tcp(stream), callback, Some(config)) {
+            Ok(socket) => socket,
+            Err(_) => return Ok(()),
+        };
+    let session = match (auth, slot, ticket) {
+        (Some(Auth::Device(device)), Some(slot), _) => {
+            lift_limits(&mut socket);
+            Session {
+                scope: device.scope,
+                device: Some(device.id),
+                hello_auth: None,
+                slot: Some(slot),
+            }
+        }
+        (Some(Auth::Hello), _, Some(ticket)) => Session {
             scope: Scope::View,
             device: None,
-            hello_auth: Some(remote),
+            hello_auth: Some(HelloAuth { remote, ticket }),
+            slot: None,
         },
-        None => return Ok(()),
+        _ => return Ok(()),
     };
     websocket(socket, id, shared, session)
+}
+
+/// The library's default limits, once the peer has authenticated.
+fn lift_limits(socket: &mut WebSocket<Stream>) {
+    let defaults = WebSocketConfig::default();
+    socket.set_config(|config| {
+        config.max_message_size = defaults.max_message_size;
+        config.max_frame_size = defaults.max_frame_size;
+    });
 }
 
 fn error_response(status: u16, message: &str) -> ErrorResponse {
@@ -362,7 +525,15 @@ struct Session<'a> {
     scope: Scope,
     device: Option<String>,
     /// Authenticate from the first `hello` (browser origins without credentials).
-    hello_auth: Option<&'a Remote>,
+    hello_auth: Option<HelloAuth<'a>>,
+    /// The TCP session budget this connection holds while it lives.
+    slot: Option<SessionSlot>,
+}
+
+/// A browser connection that authenticates with its first `hello`.
+struct HelloAuth<'a> {
+    remote: &'a Remote,
+    ticket: Ticket,
 }
 
 impl Session<'_> {
@@ -371,6 +542,7 @@ impl Session<'_> {
             scope: Scope::Full,
             device: None,
             hello_auth: None,
+            slot: None,
         }
     }
 }
@@ -388,7 +560,7 @@ fn websocket(
         })?)?;
         return Ok(());
     };
-    if let Some(remote) = session.hello_auth {
+    if let Some(HelloAuth { remote, ticket }) = session.hello_auth.take() {
         let Some(device) = token.as_deref().and_then(|token| remote.verify(token)) else {
             socket.send(transport::text_frame(&ServerMsg::Error {
                 message: "401: missing or invalid device token".into(),
@@ -400,8 +572,16 @@ fn websocket(
             let _ = socket.flush();
             return Ok(());
         };
+        let Some(slot) = ticket.promote() else {
+            socket.send(transport::text_frame(&ServerMsg::Error {
+                message: "503: too many connections".into(),
+            })?)?;
+            return Ok(());
+        };
+        lift_limits(&mut socket);
         session.scope = device.scope;
         session.device = Some(device.id);
+        session.slot = Some(slot);
     }
     if proto != PROTOCOL_VERSION {
         socket.send(transport::text_frame(&ServerMsg::Error {

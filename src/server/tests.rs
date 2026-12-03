@@ -1535,4 +1535,156 @@ mod tcp {
             }
         }
     }
+    /// A browser-style upgrade (allowed Origin, no credentials) before `hello`.
+    fn browser(authority: &str) -> WebSocket<TcpStream> {
+        let mut request = format!("ws://{authority}/").into_client_request().unwrap();
+        request
+            .headers_mut()
+            .insert("origin", format!("http://{authority}").parse().unwrap());
+        let stream = TcpStream::connect(authority).unwrap();
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        tungstenite::client(request, stream).unwrap().0
+    }
+
+    /// Send a device request that needs a reply and return its JSON result.
+    fn request(socket: &mut WebSocket<impl Read + Write>, id: u64, req: Request) -> Value {
+        socket
+            .send(transport::encode_client(&ClientMsg::Request { id, req }).unwrap())
+            .unwrap();
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            assert!(Instant::now() < deadline, "no reply {id}");
+            if let ServerMsg::Reply { id: got, result } = receive(socket)
+                && got == id
+            {
+                return result.unwrap();
+            }
+        }
+    }
+
+    /// Whether the daemon has closed this connection, without blocking.
+    fn peer_closed(mut stream: &TcpStream) -> bool {
+        stream.set_nonblocking(true).unwrap();
+        let closed = match stream.read(&mut [0u8; 256]) {
+            Ok(0) => true,
+            Ok(_) => false,
+            Err(error) => error.kind() != std::io::ErrorKind::WouldBlock,
+        };
+        stream.set_nonblocking(false).unwrap();
+        closed
+    }
+
+    #[test]
+    fn oversized_pre_auth_frame_is_rejected_without_buffering_it() {
+        let daemon = TestDaemon::start_tcp();
+        let (token, authority) = pair(&daemon, "browser", "full");
+
+        // A masked binary frame header that announces 16 MiB, then nothing more.
+        let mut socket = browser(&authority);
+        let mut header = vec![0x82, 0x80 | 127];
+        header.extend_from_slice(&(16u64 << 20).to_be_bytes());
+        header.extend_from_slice(&[1, 2, 3, 4]);
+        socket.get_mut().write_all(&header).unwrap();
+        let start = Instant::now();
+        while !peer_closed(socket.get_mut()) {
+            // Well under the 2 s per-read timeout: the header alone is refused.
+            assert!(
+                start.elapsed() < Duration::from_secs(1),
+                "daemon waited for the payload"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        // A verified hello restores the library limits for large messages.
+        let mut socket = browser(&authority);
+        socket
+            .send(
+                transport::encode_client(&ClientMsg::Hello {
+                    proto: PROTOCOL_VERSION,
+                    kind: "web".into(),
+                    name: "test".into(),
+                    token: Some(token.clone()),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        assert!(matches!(receive(&mut socket), ServerMsg::Welcome { .. }));
+        let big = Request::Pair {
+            label: Some("x".repeat(100 * 1024)),
+            scope: crate::auth::Scope::Full,
+        };
+        assert_eq!(request(&mut socket, 1, big)["ok"], false);
+
+        let mut native = attach(&authority, &token);
+        let big = Request::Pair {
+            label: Some("x".repeat(100 * 1024)),
+            scope: crate::auth::Scope::Full,
+        };
+        assert_eq!(request(&mut native, 1, big)["ok"], false);
+    }
+
+    #[test]
+    fn slow_pre_auth_connections_are_closed_at_the_deadline() {
+        use super::listen::PRE_AUTH_DEADLINE;
+
+        let daemon = TestDaemon::start_tcp();
+        let (_, authority) = issue(&daemon, "phone", "full");
+        let drips = ["GET / HTTP/1.1\r\n", "POST /pair HTTP/1.1\r\n", "G"].map(|prefix| {
+            let authority = authority.clone();
+            thread::spawn(move || {
+                let mut stream = TcpStream::connect(&authority).unwrap();
+                let start = Instant::now();
+                stream.write_all(prefix.as_bytes()).unwrap();
+                // One byte every 500 ms keeps each read under its 2 s timeout.
+                loop {
+                    thread::sleep(Duration::from_millis(500));
+                    if peer_closed(&stream) || stream.write_all(b"X").is_err() {
+                        return start.elapsed();
+                    }
+                    assert!(
+                        start.elapsed() < PRE_AUTH_DEADLINE * 2,
+                        "{prefix:?} still open"
+                    );
+                }
+            })
+        });
+        for drip in drips {
+            let elapsed = drip.join().unwrap();
+            assert!(
+                elapsed >= PRE_AUTH_DEADLINE - Duration::from_millis(500)
+                    && elapsed <= PRE_AUTH_DEADLINE + Duration::from_secs(1),
+                "closed after {elapsed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unauthenticated_connections_cannot_lock_out_a_paired_device() {
+        use super::listen::MAX_PRE_AUTH;
+
+        let daemon = TestDaemon::start_tcp();
+        let (token, authority) = pair(&daemon, "laptop", "full");
+        let mut live = attach(&authority, &token);
+        let slow: Vec<TcpStream> = (0..20)
+            .map(|_| {
+                let mut stream = TcpStream::connect(&authority).unwrap();
+                stream.write_all(b"GET / HTTP/1.1\r\n").unwrap();
+                stream
+            })
+            .collect();
+        thread::sleep(Duration::from_millis(200));
+
+        let start = Instant::now();
+        let mut fresh = attach(&authority, &token);
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(request(&mut fresh, 1, Request::Devices)["ok"], false);
+        assert_eq!(request(&mut live, 1, Request::Devices)["ok"], false);
+
+        // The oldest unauthenticated connections were closed to stay in budget.
+        let open = slow.iter().filter(|stream| !peer_closed(stream)).count();
+        assert!(
+            open < MAX_PRE_AUTH,
+            "{open} unauthenticated connections open"
+        );
+    }
 }
