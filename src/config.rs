@@ -2,7 +2,7 @@
 //! empty or partial file is fine. The settings overlay writes it back.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use ratatui::style::Color;
@@ -416,4 +416,17 @@ impl Palette {
             status_bg: parse_color(&t.status_bg),
         }
     }
+}
+
+pub fn shorten_path(p: &Path) -> String {
+    let s = p.display().to_string();
+    if let Ok(home) = std::env::var("HOME") {
+        if s == home {
+            return "~".into();
+        }
+        if let Some(rest) = s.strip_prefix(&format!("{home}/")) {
+            return format!("~/{rest}");
+        }
+    }
+    s
 }

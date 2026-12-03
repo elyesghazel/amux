@@ -11,84 +11,10 @@ use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::event::AppEvent;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NotifyMsg {
-    pub pane: Option<u32>,
-    /// "attention" | "done" | "working" | "clear"
-    pub kind: String,
-    #[serde(default)]
-    pub title: Option<String>,
-    #[serde(default)]
-    pub message: Option<String>,
-    /// Sent by an agent hook (switches the pane off heuristics).
-    #[serde(default)]
-    pub hook: bool,
-    /// The agent's final message of the turn, if the hook could read it.
-    #[serde(default)]
-    pub reply: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SpawnReq {
-    /// Pane asking (AMUX_PANE of the caller). Becomes the parent.
-    #[serde(default)]
-    pub from: Option<u32>,
-    #[serde(default)]
-    pub name: Option<String>,
-    /// Prompt handed to the agent as its first message.
-    #[serde(default)]
-    pub task: Option<String>,
-    #[serde(default)]
-    pub preset: Option<String>,
-    /// Shell command to run instead of an agent preset.
-    #[serde(default)]
-    pub command: Option<String>,
-    #[serde(default)]
-    pub cwd: Option<String>,
-    /// "split" (next to the caller, tiled) or "workspace" (its own tab).
-    #[serde(default)]
-    pub placement: Option<String>,
-    /// Move keyboard focus to the new pane.
-    #[serde(default)]
-    pub focus: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
-pub enum Request {
-    Notify(NotifyMsg),
-    Spawn(SpawnReq),
-    List,
-    Read {
-        #[serde(default)]
-        from: Option<u32>,
-        pane: u32,
-        #[serde(default)]
-        lines: Option<usize>,
-    },
-    Send {
-        #[serde(default)]
-        from: Option<u32>,
-        pane: u32,
-        text: String,
-        #[serde(default = "yes")]
-        enter: bool,
-    },
-    Close {
-        #[serde(default)]
-        from: Option<u32>,
-        pane: u32,
-    },
-}
-
-fn yes() -> bool {
-    true
-}
+pub use crate::proto::{NotifyMsg, Request, SpawnReq};
+use crate::server::ServerEvent;
 
 pub fn socket_path() -> PathBuf {
     let base = std::env::var("XDG_RUNTIME_DIR")
@@ -100,7 +26,23 @@ pub fn socket_path() -> PathBuf {
         .join(format!("{}.sock", std::process::id()))
 }
 
-pub fn listen(path: &Path, tx: Sender<AppEvent>) -> Result<()> {
+pub struct Listener {
+    path: PathBuf,
+    stop: Sender<()>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+pub fn listen(path: &Path, tx: Sender<ServerEvent>) -> Result<Listener> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
         use std::os::unix::fs::PermissionsExt;
@@ -109,8 +51,24 @@ pub fn listen(path: &Path, tx: Sender<AppEvent>) -> Result<()> {
     let _ = std::fs::remove_file(path);
     let listener =
         UnixListener::bind(path).with_context(|| format!("binding {}", path.display()))?;
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
+    if let Err(error) = listener.set_nonblocking(true) {
+        let _ = std::fs::remove_file(path);
+        return Err(error.into());
+    }
+    let (stop, shutdown) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        while shutdown.try_recv().is_err() {
+            let stream = match listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    if shutdown.recv_timeout(Duration::from_millis(20)).is_ok() {
+                        break;
+                    }
+                    continue;
+                }
+                Err(_) => break,
+            };
             let tx = tx.clone();
             std::thread::spawn(move || {
                 let mut reader = BufReader::new(&stream);
@@ -129,7 +87,7 @@ pub fn listen(path: &Path, tx: Sender<AppEvent>) -> Result<()> {
                 let reply = match parsed {
                     Ok(req) => {
                         let (rtx, rrx) = mpsc::channel();
-                        if tx.send(AppEvent::Request(req, rtx)).is_err() {
+                        if tx.send(ServerEvent::Request(req, rtx)).is_err() {
                             return;
                         }
                         rrx.recv_timeout(Duration::from_secs(10))
@@ -146,7 +104,11 @@ pub fn listen(path: &Path, tx: Sender<AppEvent>) -> Result<()> {
             });
         }
     });
-    Ok(())
+    Ok(Listener {
+        path: path.to_path_buf(),
+        stop,
+        thread: Some(thread),
+    })
 }
 
 /// Send a request to the amux this process runs in. Errors carry amux's message.
@@ -327,10 +289,12 @@ pub struct ClaudeFiles {
     pub mcp: Option<PathBuf>,
 }
 
-pub fn write_claude_files(agents: &crate::config::AgentsConfig) -> Result<ClaudeFiles> {
-    let sock = socket_path();
-    let dir = sock.parent().unwrap().to_path_buf();
-    std::fs::create_dir_all(&dir)?;
+pub fn write_claude_files(
+    socket: &Path,
+    agents: &crate::config::AgentsConfig,
+) -> Result<ClaudeFiles> {
+    let dir = socket.parent().context("missing socket directory")?;
+    std::fs::create_dir_all(dir)?;
     let pid = std::process::id();
     let mut settings = claude_hooks_json();
     if agents.enabled {

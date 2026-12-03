@@ -6,15 +6,19 @@ use std::time::{Duration, Instant};
 use ratatui::layout::Rect;
 
 use crate::config::Config;
-use crate::event::AppEvent;
-use crate::ipc::{ClaudeFiles, NotifyMsg};
-use crate::layout::{Node, PaneId};
+use crate::ipc::{self, ClaudeFiles};
+use crate::layout::{Node, PaneId, inner, workspace_name};
+use crate::proto::{
+    AgentState, Command, NotifyMsg, ResizeReport, RingKind, ServerMsg, WorkspaceId, WorkspaceMeta,
+};
 
-use super::session::{AgentState, RingKind, Session, SpawnSpec, shorten_path};
+use super::ServerEvent;
+use super::session::{Session, SpawnSpec};
 
 const DEFAULT_NOMINAL: Rect = Rect::new(0, 0, 160, 48);
 
-pub struct Workspace {
+pub(super) struct Workspace {
+    id: WorkspaceId,
     pub name: Option<String>,
     pub root: Node,
     /// Last focused pane, used for workspace metadata and request defaults.
@@ -23,50 +27,25 @@ pub struct Workspace {
     pub nominal: Rect,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum WsState {
-    Idle,
-    Working,
-    Done,
-    Attention,
-    Error,
-}
-
-pub struct RingEvent {
-    pub pane: PaneId,
-    pub title: String,
-    pub message: String,
-}
-
-/// Changes from server operations that require a client-side update.
-pub enum ServerEffect {
-    Ring(RingEvent),
-    Closed {
-        pane: PaneId,
-        removed_workspace: Option<usize>,
-    },
-    AgentSpawned {
-        pane: PaneId,
-        workspace: usize,
-        activate: bool,
-    },
-}
-
-pub struct Server {
-    pub cfg: Config,
-    pub panes: HashMap<PaneId, Session>,
-    pub workspaces: Vec<Workspace>,
-    pub claude: Option<ClaudeFiles>,
+pub(super) struct Server {
+    pub(super) cfg: Config,
+    pub(super) panes: HashMap<PaneId, Session>,
+    pub(super) workspaces: Vec<Workspace>,
+    focused: Option<PaneId>,
+    claude: Option<ClaudeFiles>,
     next_pane: PaneId,
-    tx: Sender<AppEvent>,
+    events: Sender<ServerEvent>,
+    messages: Sender<ServerMsg>,
     socket: PathBuf,
     last_info: Instant,
+    rev: u64,
 }
 
 impl Server {
     pub fn new(
         cfg: Config,
-        tx: Sender<AppEvent>,
+        events: Sender<ServerEvent>,
+        messages: Sender<ServerMsg>,
         socket: PathBuf,
         claude: Option<ClaudeFiles>,
     ) -> Self {
@@ -76,9 +55,12 @@ impl Server {
             workspaces: Vec::new(),
             claude,
             next_pane: 1,
-            tx,
+            events,
+            messages,
+            focused: None,
             socket,
             last_info: Instant::now() - Duration::from_secs(10),
+            rev: 0,
         }
     }
 
@@ -90,6 +72,7 @@ impl Server {
 
     pub fn add_workspace(&mut self, id: PaneId, name: Option<String>, nominal: Rect) -> usize {
         self.workspaces.push(Workspace {
+            id,
             name,
             root: Node::Leaf(id),
             focus: id,
@@ -98,10 +81,154 @@ impl Server {
         self.workspaces.len() - 1
     }
 
-    pub fn focus_pane(&mut self, id: PaneId) -> Option<usize> {
-        let wi = self.ws_of(id)?;
-        self.workspaces[wi].focus = id;
-        Some(wi)
+    pub fn focus(&mut self, pane: PaneId) {
+        let Some(wi) = self.ws_of(pane) else { return };
+        self.focused = Some(pane);
+        if self.workspaces[wi].focus != pane {
+            self.workspaces[wi].focus = pane;
+            self.publish_state();
+        }
+    }
+
+    pub(super) fn active_workspace(&self) -> usize {
+        self.focused.and_then(|id| self.ws_of(id)).unwrap_or(0)
+    }
+
+    pub fn ack_ring(&mut self, pane: PaneId) {
+        if self
+            .panes
+            .get_mut(&pane)
+            .and_then(|p| p.ring.take())
+            .is_some()
+        {
+            self.publish_state();
+        }
+    }
+
+    pub fn input(&mut self, pane: PaneId, bytes: &[u8]) {
+        let Some(p) = self.panes.get_mut(&pane) else {
+            return;
+        };
+        let cleared = p.ring.take().is_some();
+        if p.exited.is_none() && bytes.contains(&b'\r') {
+            p.idle_armed = true;
+        }
+        p.write(bytes);
+        if cleared {
+            self.publish_state();
+        }
+    }
+
+    pub fn resize(&mut self, report: ResizeReport) {
+        let Some(ws) = self.workspaces.iter_mut().find(|ws| ws.id == report.ws) else {
+            return;
+        };
+        ws.nominal = report.area.into();
+        let mut changed = false;
+        for size in report.panes {
+            if ws.root.contains(size.id)
+                && let Some(p) = self.panes.get_mut(&size.id)
+            {
+                let before = p.size;
+                p.resize(size.rows, size.cols);
+                changed |= p.size != before;
+            }
+        }
+        // The size reaches the client between the same two Output messages
+        // that bracketed the resize on the server.
+        if changed {
+            self.publish_state();
+        }
+    }
+
+    pub fn command(&mut self, command: Command) -> Result<(), String> {
+        match command {
+            Command::NewWorkspace {
+                preset,
+                cwd_from,
+                area,
+            } => {
+                let area = Rect::from(area);
+                let r = inner(area);
+                let cwd = self.focused_cwd(cwd_from);
+                let pane = self.spawn(&preset, cwd, r.height.max(10), r.width.max(20))?;
+                let wi = self.add_workspace(pane, None, area);
+                self.spawned(pane, wi, true, false);
+            }
+            Command::Split {
+                pane,
+                preset,
+                split,
+                rows,
+                cols,
+            } => {
+                let wi = self.ws_of(pane).ok_or_else(|| format!("no pane {pane}"))?;
+                let cwd = self.focused_cwd(Some(pane));
+                let id = self.spawn(&preset, cwd, rows, cols)?;
+                self.workspaces[wi].root.split(pane, id, split);
+                self.spawned(id, wi, true, false);
+            }
+            Command::Close { pane } => self.close_pane(pane),
+            Command::Rename { ws, name } => {
+                if let Some(workspace) = self.workspaces.iter_mut().find(|w| w.id == ws) {
+                    workspace.name = name;
+                    self.publish_state();
+                }
+            }
+            Command::ResizeSplit { pane, dir } => {
+                if let Some(wi) = self.ws_of(pane) {
+                    self.workspaces[wi].root.resize(pane, dir, 0.05);
+                    self.publish_state();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn spawned(&mut self, pane: PaneId, wi: usize, activate: bool, agent: bool) {
+        if activate {
+            self.focused = Some(pane);
+            self.workspaces[wi].focus = pane;
+        }
+        self.publish_state();
+        self.send(ServerMsg::Spawned {
+            pane,
+            activate,
+            agent,
+        });
+    }
+
+    pub fn send(&self, message: ServerMsg) {
+        let _ = self.messages.send(message);
+    }
+
+    pub(super) fn publish_state(&mut self) {
+        self.rev += 1;
+        self.send(ServerMsg::State {
+            rev: self.rev,
+            workspaces: self
+                .workspaces
+                .iter()
+                .map(|ws| WorkspaceMeta {
+                    id: ws.id,
+                    name: ws.name.clone(),
+                    root: ws.root.clone(),
+                    focus: ws.focus,
+                })
+                .collect(),
+            panes: self.panes.values().map(Session::meta).collect(),
+        });
+    }
+
+    pub fn update_config(&mut self, cfg: Config) {
+        self.cfg.agents = cfg.agents;
+        self.cfg.rings = cfg.rings;
+        self.cfg.presets = cfg.presets;
+        self.cfg.default_preset = cfg.default_preset;
+        self.cfg.scrollback = cfg.scrollback;
+        self.cfg.close_on_clean_exit = cfg.close_on_clean_exit;
+        self.cfg.notify.command = cfg.notify.command;
+        self.cfg.inherit_cwd = cfg.inherit_cwd;
     }
 
     pub fn focused_cwd(&self, focused: Option<PaneId>) -> Option<PathBuf> {
@@ -202,7 +329,7 @@ impl Server {
             rows,
             cols,
             self.cfg.scrollback,
-            self.tx.clone(),
+            self.events.clone(),
         )
         .map_err(|e| format!("{preset_name}: {e:#}"))?;
         p.parent = parent;
@@ -211,40 +338,27 @@ impl Server {
         Ok(id)
     }
 
-    pub fn close_pane(&mut self, id: PaneId) -> Option<ServerEffect> {
+    pub fn close_pane(&mut self, id: PaneId) {
+        let Some(wi) = self.ws_of(id) else { return };
         if let Some(mut p) = self.panes.remove(&id) {
             p.kill();
         }
-        let wi = self.ws_of(id)?;
         let ws = self.workspaces.remove(wi);
-        let Workspace {
-            name,
-            root,
-            focus,
-            nominal,
-        } = ws;
-        let removed_workspace = match root.remove(id) {
-            Some(root) => {
+        if let Some(root) = ws.root.remove(id) {
+            let focus = if ws.focus == id {
                 let mut ids = vec![];
                 root.panes(&mut ids);
-                let focus = if focus == id { ids[0] } else { focus };
-                self.workspaces.insert(
-                    wi,
-                    Workspace {
-                        name,
-                        root,
-                        focus,
-                        nominal,
-                    },
-                );
-                None
-            }
-            None => Some(wi),
-        };
-        Some(ServerEffect::Closed {
-            pane: id,
-            removed_workspace,
-        })
+                ids[0]
+            } else {
+                ws.focus
+            };
+            self.workspaces.insert(wi, Workspace { root, focus, ..ws });
+        }
+        if self.focused == Some(id) {
+            let next = wi.min(self.workspaces.len().saturating_sub(1));
+            self.focused = self.workspaces.get(next).map(|w| w.focus);
+        }
+        self.publish_state();
     }
 
     pub(super) fn ws_of(&self, id: PaneId) -> Option<usize> {
@@ -253,20 +367,14 @@ impl Server {
 
     pub fn ws_name(&self, i: usize) -> String {
         let ws = &self.workspaces[i];
-        if let Some(n) = &ws.name {
-            return n.clone();
-        }
-        let Some(p) = self.panes.get(&ws.focus) else {
-            return format!("workspace {}", i + 1);
-        };
-        match &p.cwd {
-            Some(c) if shorten_path(c) == "~" => "~".into(),
-            Some(c) => c
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| shorten_path(c)),
-            None => p.title(),
-        }
+        let pane = self.panes.get(&ws.focus);
+        let title = pane.map(Session::title);
+        workspace_name(
+            i,
+            ws.name.as_deref(),
+            pane.zip(title.as_deref())
+                .map(|(p, t)| (p.cwd.as_deref(), t)),
+        )
     }
 
     pub fn ws_panes(&self, i: usize) -> Vec<PaneId> {
@@ -275,67 +383,13 @@ impl Server {
         v
     }
 
-    pub fn ws_state(&self, i: usize) -> WsState {
-        let mut st = WsState::Idle;
-        for id in self.ws_panes(i) {
-            let Some(p) = self.panes.get(&id) else {
-                continue;
-            };
-            let s = match (&p.ring, p.exited) {
-                (Some(r), _) if r.kind == RingKind::Attention => WsState::Attention,
-                (Some(_), _) => WsState::Done,
-                (None, Some(c)) if c != 0 => WsState::Error,
-                _ if p.working => WsState::Working,
-                _ => WsState::Idle,
-            };
-            let rank = |s: WsState| match s {
-                WsState::Idle => 0,
-                WsState::Working => 1,
-                WsState::Error => 2,
-                WsState::Done => 3,
-                WsState::Attention => 4,
-            };
-            if rank(s) > rank(st) {
-                st = s;
-            }
-        }
-        st
-    }
-
-    /// Latest ring message in a workspace.
-    pub fn ws_message(&self, i: usize) -> Option<(String, bool)> {
-        self.ws_panes(i)
-            .iter()
-            .filter_map(|id| self.panes.get(id))
-            .filter_map(|p| p.ring.as_ref().map(|r| (r.at, r.message.clone(), true)))
-            .max_by_key(|(at, _, _)| *at)
-            .map(|(_, m, live)| (m, live))
-            .or_else(|| {
-                self.panes
-                    .get(&self.workspaces[i].focus)
-                    .and_then(|p| p.last_message.clone().map(|m| (m, false)))
-            })
-    }
-
-    /// Every ringing pane, newest first.
-    pub fn rings(&self) -> Vec<(usize, PaneId)> {
-        // Agents that need you come before finished ones, newest first in each group.
-        let mut v: Vec<(bool, Instant, usize, PaneId)> = vec![];
-        for (wi, _) in self.workspaces.iter().enumerate() {
-            for id in self.ws_panes(wi) {
-                if let Some(r) = self.panes.get(&id).and_then(|p| p.ring.as_ref()) {
-                    v.push((r.kind == RingKind::Attention, r.at, wi, id));
-                }
-            }
-        }
-        v.sort_by_key(|a| std::cmp::Reverse((a.0, a.1)));
-        v.into_iter().map(|(_, _, w, p)| (w, p)).collect()
-    }
-
-    pub fn output(&mut self, id: PaneId, bytes: &[u8]) -> Option<RingEvent> {
-        let rings = self.cfg.rings.clone();
-        let p = self.panes.get_mut(&id)?;
-        let (bell, notes) = p.process(bytes);
+    pub fn output(&mut self, id: PaneId, bytes: Vec<u8>) {
+        let rings = &self.cfg.rings;
+        let Some(p) = self.panes.get_mut(&id) else {
+            return;
+        };
+        let (bell, notes, mut changed) = p.process(&bytes);
+        let was_working = p.working;
         if !p.hooked && p.idle_armed && rings.agents.contains(&p.fg) {
             p.working = true;
         }
@@ -354,41 +408,56 @@ impl Server {
             ring = Some("bell".into());
         }
         // Hooked agents report through hooks; ignore their duplicate OSCs.
-        if let Some(msg) = ring
-            && !p.hooked
-        {
-            p.set_ring(RingKind::Attention, msg);
-            return self.fire(id);
+        changed |= was_working != p.working;
+        let ring = ring.filter(|_| !p.hooked);
+        if let Some(message) = ring.as_ref() {
+            p.set_ring(RingKind::Attention, message.clone());
+            changed = true;
         }
-        None
+        self.send(ServerMsg::Output { pane: id, bytes });
+        if changed {
+            self.publish_state();
+        }
+        if ring.is_some() {
+            self.fire(id);
+        }
     }
 
-    pub fn exited(&mut self, id: PaneId) -> Option<ServerEffect> {
-        let p = self.panes.get_mut(&id)?;
+    pub fn exited(&mut self, id: PaneId) {
+        let Some(p) = self.panes.get_mut(&id) else {
+            return;
+        };
         let code = p.reap();
         if code == 0 && self.cfg.close_on_clean_exit {
-            self.close_pane(id)
+            self.close_pane(id);
         } else {
             p.set_ring(RingKind::Attention, format!("exited with {code}"));
             p.state = AgentState::Exited;
-            self.fire(id).map(ServerEffect::Ring)
+            self.publish_state();
+            self.fire(id);
         }
+        self.send(ServerMsg::Exited { pane: id, code });
     }
 
-    pub(super) fn notify(&mut self, msg: NotifyMsg, active: usize) -> Option<RingEvent> {
-        let id = msg
-            .pane
-            .filter(|p| self.panes.contains_key(p))
-            .or_else(|| self.workspaces.get(active).map(|w| w.focus))?;
-        let p = self.panes.get_mut(&id)?;
+    pub(super) fn notify(&mut self, msg: NotifyMsg) {
+        let Some(id) = msg.pane.filter(|p| self.panes.contains_key(p)).or_else(|| {
+            self.workspaces
+                .get(self.active_workspace())
+                .map(|ws| ws.focus)
+        }) else {
+            return;
+        };
+        let Some(p) = self.panes.get_mut(&id) else {
+            return;
+        };
         if msg.hook {
             p.hooked = true;
         }
         if msg.reply.is_some() {
-            p.reply = msg.reply.clone();
+            p.reply = msg.reply;
         }
-        let text = msg.message.clone().unwrap_or_default();
-        match msg.kind.as_str() {
+        let text = msg.message.unwrap_or_default();
+        let ring = match msg.kind.as_str() {
             "attention" => {
                 p.set_ring(
                     RingKind::Attention,
@@ -398,7 +467,7 @@ impl Server {
                         text
                     },
                 );
-                return self.fire(id);
+                true
             }
             "done" => {
                 let text = if text.is_empty() {
@@ -414,31 +483,39 @@ impl Server {
                     p.state = AgentState::Done;
                     p.working = false;
                     p.idle_armed = false;
+                    false
                 } else {
                     p.set_ring(RingKind::Done, text);
-                    return self.fire(id);
+                    true
                 }
             }
             "working" => {
                 p.working = true;
                 p.ring = None;
                 p.state = AgentState::Working;
+                false
             }
             _ => {
                 p.working = false;
                 p.ring = None;
+                false
             }
+        };
+        self.publish_state();
+        if ring {
+            self.fire(id);
         }
-        None
     }
 
     /// Report a ring and run the configured notification command.
-    fn fire(&self, id: PaneId) -> Option<RingEvent> {
-        let wi = self.ws_of(id)?;
-        let p = self.panes.get(&id)?;
+    fn fire(&self, id: PaneId) {
+        let Some(wi) = self.ws_of(id) else { return };
+        let Some(ring) = self.panes.get(&id).and_then(|p| p.ring.as_ref()) else {
+            return;
+        };
         let workspace = self.ws_name(wi);
         let title = format!("amux · {workspace}");
-        let message = p.ring.as_ref()?.message.clone();
+        let message = ring.message.clone();
         let cmd = self.cfg.notify.command.trim();
         if !cmd.is_empty() {
             let _ = std::process::Command::new("sh")
@@ -453,15 +530,16 @@ impl Server {
                 .stderr(std::process::Stdio::null())
                 .spawn();
         }
-        Some(RingEvent {
+        self.send(ServerMsg::Ring {
             pane: id,
+            kind: ring.kind,
             title,
             message,
-        })
+        });
     }
 
     /// Refresh process info and detect agents that have gone idle.
-    pub fn tick(&mut self) -> (bool, Vec<RingEvent>) {
+    pub fn tick(&mut self) {
         let mut changed = false;
         if self.last_info.elapsed() >= Duration::from_secs(1) {
             self.last_info = Instant::now();
@@ -484,13 +562,28 @@ impl Server {
                 changed = true;
             }
         }
-        let mut rings = vec![];
-        for id in went_idle {
-            if let Some(p) = self.panes.get_mut(&id) {
-                p.set_ring(RingKind::Done, "waiting for you".into());
-            }
-            rings.extend(self.fire(id));
+        for id in &went_idle {
+            self.panes
+                .get_mut(id)
+                .unwrap()
+                .set_ring(RingKind::Done, "waiting for you".into());
         }
-        (changed, rings)
+        if changed {
+            self.publish_state();
+        }
+        for id in went_idle {
+            self.fire(id);
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        for p in self.panes.values_mut() {
+            p.kill();
+        }
+        if let Some(files) = &self.claude {
+            ipc::remove_claude_files(files);
+        }
     }
 }

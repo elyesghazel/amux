@@ -3,54 +3,15 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use anyhow::{Context, Result};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
-use crate::event::AppEvent;
+use crate::proto::{AgentState, PaneMeta, Ring, RingKind};
+
+use super::ServerEvent;
 use crate::layout::PaneId;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RingKind {
-    /// The agent is blocked on you (permission, question, bell).
-    Attention,
-    /// The agent finished its turn.
-    Done,
-}
-
-/// What an agent is doing, as other agents see it. Unlike a ring this is not
-/// cleared when you look at the pane.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AgentState {
-    /// Started, no hook or ring yet.
-    Starting,
-    Working,
-    /// Finished its turn.
-    Done,
-    /// Blocked on a person: permission prompt, question.
-    NeedsInput,
-    Exited,
-}
-
-impl AgentState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            AgentState::Starting => "running",
-            AgentState::Working => "working",
-            AgentState::Done => "done",
-            AgentState::NeedsInput => "needs_input",
-            AgentState::Exited => "exited",
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct Ring {
-    pub kind: RingKind,
-    pub message: String,
-    pub at: Instant,
-}
 
 /// Collects what the vt100 parser reports while processing output.
 #[derive(Default)]
@@ -119,7 +80,8 @@ impl vt100::Callbacks for Callbacks {
 }
 
 pub struct Session {
-    pub id: PaneId,
+    id: PaneId,
+    scrollback: usize,
     pub parser: vt100::Parser<Callbacks>,
     writer: Box<dyn Write + Send>,
     master: Box<dyn MasterPty + Send>,
@@ -164,7 +126,7 @@ impl Session {
         rows: u16,
         cols: u16,
         scrollback: usize,
-        tx: Sender<AppEvent>,
+        tx: Sender<ServerEvent>,
     ) -> Result<Self> {
         let (rows, cols) = (rows.max(2), cols.max(2));
         let pty = native_pty_system();
@@ -214,13 +176,13 @@ impl Session {
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        if tx.send(AppEvent::Output(id, buf[..n].to_vec())).is_err() {
+                        if tx.send(ServerEvent::Output(id, buf[..n].to_vec())).is_err() {
                             return;
                         }
                     }
                 }
             }
-            let _ = tx.send(AppEvent::Exited(id));
+            let _ = tx.send(ServerEvent::Exited(id));
         });
 
         let parser = vt100::Parser::new_with_callbacks(
@@ -232,6 +194,7 @@ impl Session {
 
         Ok(Self {
             id,
+            scrollback,
             parser,
             writer,
             master: pair.master,
@@ -280,20 +243,23 @@ impl Session {
         });
     }
 
-    /// Feed output into the screen. Returns notifications it raised.
-    pub fn process(&mut self, bytes: &[u8]) -> (bool, Vec<(String, String)>) {
+    /// Feed output into the screen. Returns notifications and whether the title or directory changed.
+    pub fn process(&mut self, bytes: &[u8]) -> (bool, Vec<(String, String)>, bool) {
         self.parser.process(bytes);
         self.last_output = Some(Instant::now());
         let cb = self.parser.callbacks_mut();
         let bell = std::mem::take(&mut cb.bell);
         let notes = std::mem::take(&mut cb.notes);
+        let mut changed = false;
         if let Some(t) = cb.title.take() {
+            changed |= self.osc_title.as_ref() != Some(&t);
             self.osc_title = Some(t);
         }
         if let Some(c) = cb.cwd.take() {
+            changed |= self.cwd.as_ref() != Some(&c);
             self.cwd = Some(c);
         }
-        (bell, notes)
+        (bell, notes, changed)
     }
 
     pub fn reap(&mut self) -> u32 {
@@ -345,10 +311,6 @@ impl Session {
         lines[end.saturating_sub(n)..end].join("\n")
     }
 
-    pub fn app_cursor(&self) -> bool {
-        self.parser.screen().application_cursor()
-    }
-
     pub fn set_ring(&mut self, kind: RingKind, message: String) {
         self.last_message = Some(message.clone()).filter(|m| !m.is_empty());
         self.state = match kind {
@@ -358,10 +320,29 @@ impl Session {
         self.ring = Some(Ring {
             kind,
             message,
-            at: Instant::now(),
+            at: SystemTime::now(),
         });
         self.working = false;
         self.idle_armed = false;
+    }
+
+    pub fn meta(&self) -> PaneMeta {
+        PaneMeta {
+            id: self.id,
+            title: self.title(),
+            name: self.label.clone(),
+            cwd: self.cwd.clone(),
+            branch: self.branch.clone(),
+            fg: self.fg.clone(),
+            ring: self.ring.clone(),
+            working: self.working,
+            exited: self.exited,
+            last_message: self.last_message.clone(),
+            parent: self.parent,
+            state: self.state,
+            size: self.size,
+            scrollback: self.scrollback,
+        }
     }
 
     pub fn title(&self) -> String {
@@ -407,17 +388,4 @@ fn git_branch(start: &Path) -> Option<String> {
         dir = d.parent();
     }
     None
-}
-
-pub fn shorten_path(p: &Path) -> String {
-    let s = p.display().to_string();
-    if let Ok(home) = std::env::var("HOME") {
-        if s == home {
-            return "~".into();
-        }
-        if let Some(rest) = s.strip_prefix(&format!("{home}/")) {
-            return format!("~/{rest}");
-        }
-    }
-    s
 }

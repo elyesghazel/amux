@@ -1,8 +1,37 @@
 //! Binary split tree for the panes of one workspace.
 
+use std::path::Path;
+
 use ratatui::layout::Rect;
+use serde::{Deserialize, Serialize};
 
 pub type PaneId = u32;
+
+/// Default workspace labels follow the most recently focused pane.
+pub fn workspace_name(
+    index: usize,
+    name: Option<&str>,
+    pane: Option<(Option<&Path>, &str)>,
+) -> String {
+    if let Some(name) = name {
+        return name.to_string();
+    }
+    let Some((cwd, title)) = pane else {
+        return format!("workspace {}", index + 1);
+    };
+    match cwd {
+        Some(cwd) => {
+            let path = crate::config::shorten_path(cwd);
+            if path == "~" {
+                path
+            } else {
+                cwd.file_name()
+                    .map_or(path, |name| name.to_string_lossy().into_owned())
+            }
+        }
+        None => title.to_string(),
+    }
+}
 
 pub fn inner(r: Rect) -> Rect {
     Rect {
@@ -13,7 +42,7 @@ pub fn inner(r: Rect) -> Rect {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Split {
     /// Side by side (a | b)
     Horizontal,
@@ -21,7 +50,7 @@ pub enum Split {
     Vertical,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Dir {
     Left,
     Right,
@@ -29,7 +58,7 @@ pub enum Dir {
     Down,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Node {
     Leaf(PaneId),
     Split {

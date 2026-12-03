@@ -1,0 +1,286 @@
+//! Messages shared by the terminal client and the session server.
+
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use ratatui::layout::Rect;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::config::Config;
+use crate::layout::{Dir, Node, PaneId, Split};
+
+pub type WorkspaceId = u32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Area {
+    pub width: u16,
+    pub height: u16,
+}
+
+impl From<Rect> for Area {
+    fn from(rect: Rect) -> Self {
+        Self {
+            width: rect.width,
+            height: rect.height,
+        }
+    }
+}
+
+impl From<Area> for Rect {
+    fn from(area: Area) -> Self {
+        Rect::new(0, 0, area.width, area.height)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaneSize {
+    pub id: PaneId,
+    pub rows: u16,
+    pub cols: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResizeReport {
+    pub ws: WorkspaceId,
+    pub area: Area,
+    pub panes: Vec<PaneSize>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Command {
+    NewWorkspace {
+        preset: String,
+        cwd_from: Option<PaneId>,
+        area: Area,
+    },
+    Split {
+        pane: PaneId,
+        preset: String,
+        split: Split,
+        rows: u16,
+        cols: u16,
+    },
+    Close {
+        pane: PaneId,
+    },
+    Rename {
+        ws: WorkspaceId,
+        name: Option<String>,
+    },
+    ResizeSplit {
+        pane: PaneId,
+        dir: Dir,
+    },
+}
+
+// Input and Output carry raw bytes in-process. Socket framing will encode
+// those variants as binary frames.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum ClientMsg {
+    #[serde(skip)]
+    Input {
+        pane: PaneId,
+        bytes: Vec<u8>,
+    },
+    ResizeReport(ResizeReport),
+    Focus {
+        pane: PaneId,
+        window_focused: bool,
+    },
+    AckRing {
+        pane: PaneId,
+    },
+    Cmd {
+        id: u64,
+        command: Command,
+    },
+    Request {
+        id: u64,
+        req: Request,
+    },
+    ConfigSet {
+        cfg: Box<Config>,
+    },
+    Shutdown,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum ServerMsg {
+    State {
+        rev: u64,
+        workspaces: Vec<WorkspaceMeta>,
+        panes: Vec<PaneMeta>,
+    },
+    #[serde(skip)]
+    Output {
+        pane: PaneId,
+        bytes: Vec<u8>,
+    },
+    Ring {
+        pane: PaneId,
+        kind: RingKind,
+        title: String,
+        message: String,
+    },
+    Reply {
+        id: u64,
+        result: Result<Value, String>,
+    },
+    Spawned {
+        pane: PaneId,
+        activate: bool,
+        agent: bool,
+    },
+    Exited {
+        pane: PaneId,
+        code: u32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceMeta {
+    pub id: WorkspaceId,
+    pub name: Option<String>,
+    pub root: Node,
+    /// The server's last focus for this workspace.
+    pub focus: PaneId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaneMeta {
+    pub id: PaneId,
+    pub title: String,
+    pub name: Option<String>,
+    pub cwd: Option<PathBuf>,
+    pub branch: Option<String>,
+    pub fg: String,
+    pub ring: Option<Ring>,
+    pub working: bool,
+    pub exited: Option<u32>,
+    pub last_message: Option<String>,
+    pub parent: Option<PaneId>,
+    pub state: AgentState,
+    pub size: (u16, u16),
+    pub scrollback: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RingKind {
+    /// The agent is blocked on you (permission, question, bell).
+    Attention,
+    /// The agent finished its turn.
+    Done,
+}
+
+/// What an agent is doing, as other agents see it. Unlike a ring this is not
+/// cleared when you look at the pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    /// Started, no hook or ring yet.
+    Starting,
+    Working,
+    /// Finished its turn.
+    Done,
+    /// Blocked on a person: permission prompt, question.
+    NeedsInput,
+    Exited,
+}
+
+impl AgentState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentState::Starting => "running",
+            AgentState::Working => "working",
+            AgentState::Done => "done",
+            AgentState::NeedsInput => "needs_input",
+            AgentState::Exited => "exited",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ring {
+    pub kind: RingKind,
+    pub message: String,
+    pub at: SystemTime,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotifyMsg {
+    pub pane: Option<u32>,
+    /// "attention" | "done" | "working" | "clear"
+    pub kind: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    /// Sent by an agent hook (switches the pane off heuristics).
+    #[serde(default)]
+    pub hook: bool,
+    /// The agent's final message of the turn, if the hook could read it.
+    #[serde(default)]
+    pub reply: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SpawnReq {
+    /// Pane asking (AMUX_PANE of the caller). Becomes the parent.
+    #[serde(default)]
+    pub from: Option<u32>,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Prompt handed to the agent as its first message.
+    #[serde(default)]
+    pub task: Option<String>,
+    #[serde(default)]
+    pub preset: Option<String>,
+    /// Shell command to run instead of an agent preset.
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// "split" (next to the caller, tiled) or "workspace" (its own tab).
+    #[serde(default)]
+    pub placement: Option<String>,
+    /// Move keyboard focus to the new pane.
+    #[serde(default)]
+    pub focus: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Request {
+    Notify(NotifyMsg),
+    Spawn(SpawnReq),
+    List,
+    Read {
+        #[serde(default)]
+        from: Option<u32>,
+        pane: u32,
+        #[serde(default)]
+        lines: Option<usize>,
+    },
+    Send {
+        #[serde(default)]
+        from: Option<u32>,
+        pane: u32,
+        text: String,
+        #[serde(default = "yes")]
+        enter: bool,
+    },
+    Close {
+        #[serde(default)]
+        from: Option<u32>,
+        pane: u32,
+    },
+}
+
+fn yes() -> bool {
+    true
+}

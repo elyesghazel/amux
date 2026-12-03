@@ -6,9 +6,11 @@ mod ipc;
 mod keys;
 mod layout;
 mod mcp;
+mod proto;
 mod server;
 mod settings;
 mod ui;
+mod view;
 
 use std::io::Write;
 use std::sync::mpsc;
@@ -31,7 +33,8 @@ use ratatui::layout::Rect;
 use crate::app::App;
 use crate::config::Config;
 use crate::event::AppEvent;
-use crate::server::Server;
+use crate::proto::ServerMsg;
+use crate::server::ServerThread;
 
 const HELP: &str = "\
 amux - a terminal multiplexer for coding agents
@@ -142,33 +145,22 @@ fn real_main() -> Result<()> {
         cfg.default_preset.clone()
     };
 
-    let socket = ipc::socket_path();
-    let (tx, rx) = mpsc::channel::<AppEvent>();
-    ipc::listen(&socket, tx.clone())?;
-    let claude = ipc::write_claude_files(&cfg.agents).ok();
-
-    let mut app = App::new(Server::new(cfg, tx.clone(), socket.clone(), claude));
+    let (server, messages) = ServerThread::start(cfg.clone(), ipc::socket_path())?;
+    let mut app = App::new(cfg, server.client_sender());
     if let Some(w) = cfg_warning {
         app.flash(w, true);
     }
 
-    let enhanced = setup_terminal(&app.server.cfg)?;
+    let enhanced = setup_terminal(&app.cfg)?;
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         restore_terminal(enhanced);
         prev_hook(info);
     }));
 
-    let result = run(&mut app, tx, rx, &start_preset);
-
-    for p in app.server.panes.values_mut() {
-        p.kill();
-    }
+    let result = run(&mut app, messages, &start_preset);
     restore_terminal(enhanced);
-    let _ = std::fs::remove_file(&socket);
-    if let Some(f) = &app.server.claude {
-        ipc::remove_claude_files(f);
-    }
+    drop(server);
     result
 }
 
@@ -211,15 +203,37 @@ fn restore_terminal(enhanced: bool) {
     let _ = disable_raw_mode();
 }
 
-fn run(
-    app: &mut App,
-    tx: mpsc::Sender<AppEvent>,
-    rx: mpsc::Receiver<AppEvent>,
-    start_preset: &str,
-) -> Result<()> {
+fn run(app: &mut App, messages: mpsc::Receiver<ServerMsg>, start_preset: &str) -> Result<()> {
     let mut terminal = Terminal::new(CrosstermBackend::new(std::io::stdout()))?;
     terminal.clear()?;
 
+    let size = terminal.size()?;
+    app.layout(Rect::new(0, 0, size.width, size.height));
+    let startup_id = app.new_workspace(start_preset);
+    loop {
+        let message = messages.recv()?;
+        if let ServerMsg::Reply { id, result } = &message
+            && *id == startup_id
+        {
+            if let Err(error) = result {
+                anyhow::bail!("could not start '{start_preset}': {error}");
+            }
+            app.handle_message(message);
+            break;
+        }
+        app.handle_message(message);
+    }
+
+    let (tx, rx) = mpsc::channel();
+    let messages_tx = tx.clone();
+    std::thread::spawn(move || {
+        for message in messages {
+            if messages_tx.send(AppEvent::Server(message)).is_err() {
+                return;
+            }
+        }
+        let _ = messages_tx.send(AppEvent::ServerDisconnected);
+    });
     std::thread::spawn(move || {
         while let Ok(ev) = crossterm::event::read() {
             if tx.send(AppEvent::Input(ev)).is_err() {
@@ -227,13 +241,6 @@ fn run(
             }
         }
     });
-
-    let size = terminal.size()?;
-    app.layout(Rect::new(0, 0, size.width, size.height));
-    if !app.new_workspace(start_preset) {
-        let msg = app.flash.as_ref().map(|f| f.0.clone()).unwrap_or_default();
-        anyhow::bail!("could not start '{start_preset}': {msg}");
-    }
 
     let mut dirty = true;
     let mut last_draw = Instant::now() - Duration::from_secs(1);

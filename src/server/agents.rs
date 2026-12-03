@@ -4,21 +4,19 @@
 
 use serde_json::{Value, json};
 
-use super::session::AgentState;
-use super::state::{Server, ServerEffect};
-use crate::ipc::{Request, SpawnReq};
+use super::state::Server;
 use crate::layout::{PaneId, Split, inner};
+use crate::proto::{AgentState, Request, SpawnReq};
 
 fn err(msg: impl Into<String>) -> Value {
     json!({ "ok": false, "error": msg.into() })
 }
 
 impl Server {
-    pub fn request(&mut self, req: Request, active: usize) -> (Value, Option<ServerEffect>) {
-        let mut effect = None;
-        let reply = match req {
+    pub fn request(&mut self, req: Request) -> Value {
+        match req {
             Request::Notify(m) => {
-                effect = self.notify(m, active).map(ServerEffect::Ring);
+                self.notify(m);
                 json!({ "ok": true })
             }
             Request::List => {
@@ -31,16 +29,9 @@ impl Server {
             }
             Request::Spawn(s) => {
                 let focus = s.focus;
-                match self.spawn_agent(s, active) {
+                match self.spawn_agent(s, self.active_workspace()) {
                     Ok((id, workspace)) => {
-                        if focus {
-                            self.workspaces[workspace].focus = id;
-                        }
-                        effect = Some(ServerEffect::AgentSpawned {
-                            pane: id,
-                            workspace,
-                            activate: focus,
-                        });
+                        self.spawned(id, workspace, focus, true);
                         json!({ "ok": true, "pane": self.pane_json(id) })
                     }
                     Err(e) => err(e),
@@ -48,7 +39,7 @@ impl Server {
             }
             Request::Read { from, pane, lines } => {
                 if let Err(e) = self.may_control(from, pane) {
-                    return (err(e), None);
+                    return err(e);
                 }
                 let p = &self.panes[&pane];
                 json!({
@@ -65,21 +56,19 @@ impl Server {
                 enter,
             } => {
                 if let Err(e) = self.may_control(from, pane) {
-                    return (err(e), None);
+                    return err(e);
                 }
                 let p = self.panes.get_mut(&pane).unwrap();
                 if p.exited.is_some() {
-                    return (err(format!("pane {pane} has exited")), None);
+                    return err(format!("pane {pane} has exited"));
                 }
-                if p.parser.screen().bracketed_paste() && text.contains('\n') {
-                    p.write(b"\x1b[200~");
-                    p.write(text.as_bytes());
-                    p.write(b"\x1b[201~");
+                let mut bytes = if p.parser.screen().bracketed_paste() && text.contains('\n') {
+                    format!("\x1b[200~{text}\x1b[201~").into_bytes()
                 } else {
-                    p.write(text.replace('\n', "\r").as_bytes());
-                }
+                    text.replace('\n', "\r").into_bytes()
+                };
                 if enter {
-                    p.write(b"\r");
+                    bytes.push(b'\r');
                     // Counts as busy right away, so a wait right after this
                     // doesn't see the previous turn's "done".
                     p.state = AgentState::Working;
@@ -87,20 +76,23 @@ impl Server {
                     p.ring = None;
                     p.idle_armed = true;
                 }
+                p.write(&bytes);
+                if enter {
+                    self.publish_state();
+                }
                 json!({ "ok": true })
             }
             Request::Close { from, pane } => {
                 if let Err(e) = self.may_control(from, pane) {
-                    return (err(e), None);
+                    return err(e);
                 }
                 if from == Some(pane) {
-                    return (err("an agent can't close its own pane"), None);
+                    return err("an agent can't close its own pane");
                 }
-                effect = self.close_pane(pane);
+                self.close_pane(pane);
                 json!({ "ok": true })
             }
-        };
-        (reply, effect)
+        }
     }
 
     /// Every pane, in workspace order.
@@ -285,24 +277,5 @@ impl Server {
             return Some((wi, leaf, split));
         }
         None
-    }
-
-    /// How many live agents a pane spawned (direct children), for its title.
-    pub fn child_count(&self, id: PaneId) -> usize {
-        self.panes
-            .values()
-            .filter(|p| p.parent == Some(id) && p.exited.is_none())
-            .count()
-    }
-
-    /// Spawned agents in a workspace, listed under it in the sidebar.
-    pub fn ws_agents(&self, i: usize) -> Vec<PaneId> {
-        let mut v: Vec<PaneId> = self
-            .ws_panes(i)
-            .into_iter()
-            .filter(|id| self.panes.get(id).is_some_and(|p| p.parent.is_some()))
-            .collect();
-        v.sort_unstable();
-        v
     }
 }

@@ -7,12 +7,14 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 
+use crate::app::WsState;
 use crate::app::{App, Confirm, MAX_AGENT_ROWS, Overlay};
+use crate::config::shorten_path;
 use crate::keys::describe;
 use crate::layout::inner;
-use crate::server::WsState;
-use crate::server::session::{RingKind, Session, shorten_path};
+use crate::proto::RingKind;
 use crate::settings;
+use crate::view::PaneView;
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -42,7 +44,7 @@ fn lerp(a: Color, b: Color, t: f32) -> Color {
 
 /// The attention ring color, pulsing if enabled.
 fn ring_color(app: &App) -> Color {
-    if !app.server.cfg.rings.pulse {
+    if !app.cfg.rings.pulse {
         return app.pal.attention;
     }
     let t = ((secs(app) * std::f32::consts::TAU / 1.4).sin() + 1.0) / 2.0;
@@ -50,7 +52,7 @@ fn ring_color(app: &App) -> Color {
 }
 
 fn border_type(app: &App) -> BorderType {
-    match app.server.cfg.theme.border_style.as_str() {
+    match app.cfg.theme.border_style.as_str() {
         "plain" => BorderType::Plain,
         "thick" => BorderType::Thick,
         "double" => BorderType::Double,
@@ -83,12 +85,12 @@ pub fn draw(f: &mut Frame, app: &App) {
     if let Some(sb) = app.sidebar_area {
         draw_sidebar(f, app, sb);
     }
-    if app.server.workspaces.is_empty() {
+    if app.workspaces.is_empty() {
         let p = Paragraph::new("no workspaces").alignment(Alignment::Center);
         f.render_widget(p, app.main_area);
     }
     for (id, rect) in &app.pane_rects {
-        if let Some(p) = app.server.panes.get(id) {
+        if let Some(p) = app.views.get(id) {
             draw_pane(f, app, p, *rect);
         }
     }
@@ -199,7 +201,7 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
     let pal = &app.pal;
     let bg = Style::default().bg(pal.sidebar_bg);
     f.render_widget(Block::default().style(bg), area);
-    let left = app.server.cfg.sidebar.position != "right";
+    let left = app.cfg.sidebar.position != "right";
     let sep_x = if left {
         area.x + area.width - 1
     } else {
@@ -219,17 +221,16 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
     };
     let w = content.width as usize;
 
-    let rings = app.server.rings().len();
+    let rings = app.rings().len();
     let mut header = vec![Span::styled(
         " amux",
         Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
     )];
     if rings > 0 {
         let need = app
-            .server
             .rings()
             .first()
-            .and_then(|(_, p)| app.server.panes.get(p)?.ring.as_ref())
+            .and_then(|(_, p)| app.views.get(p)?.meta.ring.as_ref())
             .is_some_and(|r| r.kind == RingKind::Attention);
         let c = if need { ring_color(app) } else { pal.done };
         header.push(Span::styled(
@@ -247,13 +248,13 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
 
     let mut y = content.y + 2;
     let bottom = content.y + content.height;
-    for i in 0..app.server.workspaces.len() {
+    for i in 0..app.workspaces.len() {
         let per = app.ws_block_height(i);
         if y + 1 > bottom {
             break;
         }
         let active = i == app.active;
-        let state = app.server.ws_state(i);
+        let state = app.ws_state(i);
         let (dot, dot_style) = match state {
             WsState::Attention => ("●", Style::default().fg(ring_color(app))),
             WsState::Done => ("●", Style::default().fg(pal.done)),
@@ -266,7 +267,7 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
         } else {
             Span::raw(" ")
         };
-        let n_panes = app.server.ws_panes(i).len();
+        let n_panes = app.ws_panes(i).len();
         let name_style = if active {
             Style::default().add_modifier(Modifier::BOLD)
         } else {
@@ -284,25 +285,25 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
             Span::styled(num, Style::default().fg(pal.muted)),
             Span::styled(dot, dot_style),
             Span::raw(" "),
-            Span::styled(trunc(&app.server.ws_name(i), name_w), name_style),
+            Span::styled(trunc(&app.ws_name(i), name_w), name_style),
             Span::styled(count, Style::default().fg(pal.muted)),
         ])];
-        let focus = app.server.panes.get(&app.server.workspaces[i].focus);
+        let focus = app.views.get(&app.workspaces[i].focus);
         let indent = "      ";
         let sub_w = w.saturating_sub(indent.len() + 1);
-        if app.server.cfg.sidebar.show_cwd || app.server.cfg.sidebar.show_branch {
+        if app.cfg.sidebar.show_cwd || app.cfg.sidebar.show_branch {
             let mut parts = vec![];
             if let Some(p) = focus {
-                if !p.fg.is_empty() {
-                    parts.push(p.fg.clone());
+                if !p.meta.fg.is_empty() {
+                    parts.push(p.meta.fg.clone());
                 }
-                if app.server.cfg.sidebar.show_branch
-                    && let Some(b) = &p.branch
+                if app.cfg.sidebar.show_branch
+                    && let Some(b) = &p.meta.branch
                 {
                     parts.push(format!(" {b}"));
                 }
-                if app.server.cfg.sidebar.show_cwd
-                    && let Some(c) = &p.cwd
+                if app.cfg.sidebar.show_cwd
+                    && let Some(c) = &p.meta.cwd
                 {
                     parts.push(shorten_path(c));
                 }
@@ -319,8 +320,8 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
                 ),
             ]));
         }
-        if app.server.cfg.sidebar.show_message {
-            let (text, style) = match app.server.ws_message(i) {
+        if app.cfg.sidebar.show_message {
+            let (text, style) = match app.ws_message(i) {
                 Some((m, true)) => (
                     m,
                     Style::default()
@@ -337,7 +338,7 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
                         .fg(pal.muted)
                         .add_modifier(Modifier::ITALIC),
                 ),
-                None => (String::new(), Style::default()),
+                None => ("", Style::default()),
             };
             lines.push(Line::from(vec![
                 if active {
@@ -345,13 +346,13 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
                 } else {
                     Span::raw(" ")
                 },
-                Span::styled(format!("{}{}", &indent[1..], trunc(&text, sub_w)), style),
+                Span::styled(format!("{}{}", &indent[1..], trunc(text, sub_w)), style),
             ]));
         }
-        let agents = app.server.ws_agents(i);
+        let agents = app.ws_agents(i);
         let shown = agents.len().min(MAX_AGENT_ROWS);
         for (n, id) in agents.iter().take(shown).enumerate() {
-            let Some(p) = app.server.panes.get(id) else {
+            let Some(p) = app.views.get(id) else {
                 continue;
             };
             let last = n + 1 == shown;
@@ -361,9 +362,9 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
             let name = if last && more > 0 {
                 format!("{} +{more}", p.title())
             } else {
-                p.title()
+                p.title().to_string()
             };
-            let name_st = if app.server.workspaces[i].focus == *id && active {
+            let name_st = if app.workspaces[i].focus == *id && active {
                 Style::default().add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(Color::Reset)
@@ -393,7 +394,7 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
     }
 
     if content.height > 4 {
-        let hint = format!(" {} a  new agent", describe(&app.server.cfg.prefix));
+        let hint = format!(" {} a  new agent", describe(&app.cfg.prefix));
         f.render_widget(
             Paragraph::new(Span::styled(
                 trunc(&hint, w),
@@ -410,32 +411,34 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
 }
 
 /// State icon for an agent row: spinner, ring dot, cross.
-fn agent_icon(app: &App, p: &Session) -> (&'static str, Style) {
-    use crate::server::session::AgentState::*;
+fn agent_icon(app: &App, p: &PaneView) -> (&'static str, Style) {
+    use crate::proto::AgentState::*;
     let pal = &app.pal;
-    match (&p.ring, p.state) {
+    match (&p.meta.ring, p.meta.state) {
         (Some(r), _) if r.kind == RingKind::Attention => {
             ("●", Style::default().fg(ring_color(app)))
         }
         (_, NeedsInput) => ("●", Style::default().fg(pal.attention)),
-        (_, Exited) if p.exited.is_some_and(|c| c != 0) => ("✕", Style::default().fg(pal.error)),
+        (_, Exited) if p.meta.exited.is_some_and(|c| c != 0) => {
+            ("✕", Style::default().fg(pal.error))
+        }
         (_, Exited) => ("✓", Style::default().fg(pal.muted)),
         (_, Done) => ("✓", Style::default().fg(pal.done)),
-        _ if p.working || p.state == Working || p.state == Starting => {
+        _ if p.meta.working || p.meta.state == Working || p.meta.state == Starting => {
             (spinner(app), Style::default().fg(pal.working))
         }
         _ => ("○", Style::default().fg(pal.muted)),
     }
 }
 
-fn draw_pane(f: &mut Frame, app: &App, p: &Session, rect: Rect) {
+fn draw_pane(f: &mut Frame, app: &App, p: &PaneView, rect: Rect) {
     let pal = &app.pal;
-    let focused = app.focused() == Some(p.id);
-    let scroll = app.scroll_offset(p.id);
-    let (color, ringing) = match &p.ring {
+    let focused = app.focused() == Some(p.meta.id);
+    let scroll = app.scroll_offset(p.meta.id);
+    let (color, ringing) = match &p.meta.ring {
         Some(r) if r.kind == RingKind::Attention => (ring_color(app), true),
         Some(_) => (pal.done, true),
-        None if p.exited.is_some_and(|c| c != 0) => (pal.error, false),
+        None if p.meta.exited.is_some_and(|c| c != 0) => (pal.error, false),
         None if focused => (pal.accent, false),
         None => (pal.border, false),
     };
@@ -446,12 +449,12 @@ fn draw_pane(f: &mut Frame, app: &App, p: &Session, rect: Rect) {
     };
 
     let mut title = vec![Span::raw(" ")];
-    if p.working {
+    if p.meta.working {
         title.push(Span::styled(
             format!("{} ", spinner(app)),
             Style::default().fg(pal.working),
         ));
-    } else if let Some(r) = &p.ring {
+    } else if let Some(r) = &p.meta.ring {
         title.push(Span::styled(
             "● ",
             Style::default().fg(if r.kind == RingKind::Attention {
@@ -466,30 +469,30 @@ fn draw_pane(f: &mut Frame, app: &App, p: &Session, rect: Rect) {
     } else {
         Style::default().fg(pal.muted)
     };
-    if p.parent.is_some() {
+    if p.meta.parent.is_some() {
         title.push(Span::styled("↳ ", Style::default().fg(pal.muted)));
     }
     title.push(Span::styled(
-        trunc(&p.title(), rect.width.saturating_sub(6) as usize / 2),
+        trunc(p.title(), rect.width.saturating_sub(6) as usize / 2),
         tstyle,
     ));
-    let kids = app.server.child_count(p.id);
+    let kids = app.child_count(p.meta.id);
     if kids > 0 {
         title.push(Span::styled(
             format!(" · {kids} agent{}", if kids == 1 { "" } else { "s" }),
             Style::default().fg(pal.working),
         ));
     }
-    if app.is_zoomed(p.id) {
+    if app.is_zoomed(p.meta.id) {
         title.push(Span::styled(" ZOOM", Style::default().fg(pal.working)));
     }
     title.push(Span::raw(" "));
 
     let mut right = String::new();
-    if let Some(c) = &p.cwd {
+    if let Some(c) = &p.meta.cwd {
         right.push_str(&shorten_path(c));
     }
-    if let Some(b) = &p.branch {
+    if let Some(b) = &p.meta.branch {
         right.push_str(&format!("  {b}"));
     }
     let right_w =
@@ -507,7 +510,7 @@ fn draw_pane(f: &mut Frame, app: &App, p: &Session, rect: Rect) {
             ))
             .right_aligned(),
         );
-    if let Some(r) = &p.ring {
+    if let Some(r) = &p.meta.ring {
         let c = if r.kind == RingKind::Attention {
             ring_color(app)
         } else {
@@ -518,13 +521,10 @@ fn draw_pane(f: &mut Frame, app: &App, p: &Session, rect: Rect) {
             Style::default().fg(c),
         )));
     }
-    if let Some(code) = p.exited {
+    if let Some(code) = p.meta.exited {
         block = block.title_bottom(
             Line::from(Span::styled(
-                format!(
-                    " exited {code} · {} x closes ",
-                    describe(&app.server.cfg.prefix)
-                ),
+                format!(" exited {code} · {} x closes ", describe(&app.cfg.prefix)),
                 Style::default().fg(pal.error),
             ))
             .right_aligned(),
@@ -545,7 +545,7 @@ fn draw_pane(f: &mut Frame, app: &App, p: &Session, rect: Rect) {
 
     let overlay_open = !matches!(app.overlay, Overlay::None);
     let screen = p.parser.screen();
-    if focused && !overlay_open && scroll == 0 && !screen.hide_cursor() && p.exited.is_none() {
+    if focused && !overlay_open && scroll == 0 && !screen.hide_cursor() && p.meta.exited.is_none() {
         let (row, col) = screen.cursor_position();
         if row < ir.height && col < ir.width {
             f.set_cursor_position((ir.x + col, ir.y + row));
@@ -634,17 +634,17 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         ));
     } else {
         left.push(Span::styled(
-            format!(" {} ", describe(&app.server.cfg.prefix)),
+            format!(" {} ", describe(&app.cfg.prefix)),
             Style::default().fg(pal.muted),
         ));
     }
     if app.ws().is_some() {
         left.push(Span::styled(
-            format!(" {}/{} ", app.active + 1, app.server.workspaces.len()),
+            format!(" {}/{} ", app.active + 1, app.workspaces.len()),
             Style::default().fg(pal.muted),
         ));
         left.push(Span::styled(
-            app.server.ws_name(app.active),
+            app.ws_name(app.active),
             Style::default().add_modifier(Modifier::BOLD),
         ));
     }
@@ -662,14 +662,13 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
             Style::default().fg(if *err { pal.error } else { pal.done }),
         ));
     } else {
-        let rings = app.server.rings();
+        let rings = app.rings();
         let need = rings
             .iter()
             .filter(|(_, p)| {
-                app.server
-                    .panes
+                app.views
                     .get(p)
-                    .and_then(|p| p.ring.as_ref())
+                    .and_then(|p| p.meta.ring.as_ref())
                     .is_some_and(|r| r.kind == RingKind::Attention)
             })
             .count();
@@ -688,12 +687,12 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         }
         if !rings.is_empty() {
             right.push(Span::styled(
-                format!("· {} u jump   ", describe(&app.server.cfg.prefix)),
+                format!("· {} u jump   ", describe(&app.cfg.prefix)),
                 Style::default().fg(pal.muted),
             ));
         }
         right.push(Span::styled(
-            format!("{} ? help ", describe(&app.server.cfg.prefix)),
+            format!("{} ? help ", describe(&app.cfg.prefix)),
             Style::default().fg(pal.muted),
         ));
     }
@@ -760,14 +759,14 @@ fn draw_overlay(f: &mut Frame, app: &App) {
             let mut lines = vec![
                 Line::from(vec![
                     dim("prefix "),
-                    key(&describe(&app.server.cfg.prefix)),
+                    key(&describe(&app.cfg.prefix)),
                     dim(", then:"),
                 ]),
                 Line::from(""),
             ];
             let mut seen = std::collections::BTreeMap::<&str, Vec<String>>::new();
             let mut order = vec![];
-            for (name, specs) in &app.server.cfg.keys.prefix {
+            for (name, specs) in &app.cfg.keys.prefix {
                 let d = crate::app::Action::describe(name);
                 if d == "switch to workspace" {
                     continue;
@@ -793,7 +792,7 @@ fn draw_overlay(f: &mut Frame, app: &App) {
             lines.push(Line::from(""));
             lines.push(Line::from(dim("without prefix:")));
             let mut direct: Vec<String> = vec![];
-            for (name, specs) in &app.server.cfg.keys.direct {
+            for (name, specs) in &app.cfg.keys.direct {
                 if name.starts_with("workspace_") {
                     continue;
                 }
@@ -830,12 +829,7 @@ fn draw_overlay(f: &mut Frame, app: &App) {
         Overlay::Confirm(c) => {
             let text = match c {
                 Confirm::ClosePane(id) => {
-                    let name = app
-                        .server
-                        .panes
-                        .get(id)
-                        .map(|p| p.title())
-                        .unwrap_or_default();
+                    let name = app.views.get(id).map(|p| p.title()).unwrap_or_default();
                     format!("Close '{name}'? Its process is still running.")
                 }
                 Confirm::Quit => "Quit amux? All panes and agents stop.".to_string(),
@@ -863,11 +857,11 @@ fn draw_overlay(f: &mut Frame, app: &App) {
             );
         }
         Overlay::Launcher { sel } => {
-            let h = app.server.cfg.presets.len() as u16 + 5;
+            let h = app.cfg.presets.len() as u16 + 5;
             let r = popup(area, 54, h);
             f.render_widget(Clear, r);
             let mut lines = vec![];
-            for (i, p) in app.server.cfg.presets.iter().enumerate() {
+            for (i, p) in app.cfg.presets.iter().enumerate() {
                 let cmd = if p.command.is_empty() {
                     "$SHELL".to_string()
                 } else {
@@ -906,7 +900,7 @@ fn draw_overlay(f: &mut Frame, app: &App) {
             f.render_widget(Paragraph::new(lines).block(frame_block(app, "launch")), r);
         }
         Overlay::Inbox { sel } => {
-            let rings = app.server.rings();
+            let rings = app.rings();
             let r = popup(area, 70, (rings.len() as u16 + 5).max(6));
             f.render_widget(Clear, r);
             let mut lines = vec![];
@@ -914,11 +908,11 @@ fn draw_overlay(f: &mut Frame, app: &App) {
                 lines.push(Line::from(dim("nothing needs you")));
             }
             for (i, (wi, pid)) in rings.iter().enumerate() {
-                let Some(p) = app.server.panes.get(pid) else {
+                let Some(p) = app.views.get(pid) else {
                     continue;
                 };
-                let Some(ring) = &p.ring else { continue };
-                let ago = ring.at.elapsed().as_secs();
+                let Some(ring) = &p.meta.ring else { continue };
+                let ago = ring.at.elapsed().unwrap_or_default().as_secs();
                 let ago = if ago < 60 {
                     format!("{ago}s")
                 } else {
@@ -937,7 +931,7 @@ fn draw_overlay(f: &mut Frame, app: &App) {
                 lines.push(Line::from(vec![
                     Span::styled("● ", Style::default().fg(c)),
                     Span::styled(
-                        format!("{:<14}", trunc(&app.server.ws_name(*wi), 14)),
+                        format!("{:<14}", trunc(&app.ws_name(*wi), 14)),
                         style.add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(format!(" {:<40}", trunc(&ring.message, 40)), style),
@@ -989,7 +983,7 @@ fn draw_overlay(f: &mut Frame, app: &App) {
                 }
                 let value = match (selected, edit) {
                     (true, Some(buf)) => format!("{buf}▏"),
-                    _ => settings::get(&app.server.cfg, item.key),
+                    _ => settings::get(&app.cfg, item.key),
                 };
                 let value_style = match item.kind {
                     settings::Kind::Bool if value == "on" => Style::default().fg(pal.done),

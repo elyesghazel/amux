@@ -1,7 +1,6 @@
 //! TUI state, input handling, layout and terminal notifications.
 
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{
@@ -9,14 +8,16 @@ use crossterm::event::{
 };
 use ratatui::layout::Rect;
 
-use crate::config::Palette;
+use crate::config::{Config, Palette, shorten_path};
 use crate::event::AppEvent;
-use crate::ipc::Request;
 use crate::keys::{self, KeySpec};
 use crate::layout::{self, Dir, PaneId, Split, inner};
-use crate::server::session::{RingKind, shorten_path};
-use crate::server::{RingEvent, Server, ServerEffect, Workspace};
+use crate::proto::{
+    ClientMsg, Command, PaneMeta, PaneSize, ResizeReport, RingKind, ServerMsg, WorkspaceId,
+    WorkspaceMeta,
+};
 use crate::settings;
+use crate::view::PaneView;
 
 /// Agent rows shown under one workspace in the sidebar.
 pub const MAX_AGENT_ROWS: usize = 8;
@@ -167,14 +168,28 @@ pub enum Overlay {
     Confirm(Confirm),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WsState {
+    Idle,
+    Working,
+    Error,
+    Done,
+    Attention,
+}
+
 pub struct App {
-    pub server: Server,
+    send: Box<dyn Fn(ClientMsg)>,
+    pub cfg: Config,
+    pub views: HashMap<PaneId, PaneView>,
+    pub workspaces: Vec<WorkspaceMeta>,
+    rev: u64,
+    reports: HashMap<WorkspaceId, ResizeReport>,
+    next_cmd: u64,
+    pending_cmd: Option<u64>,
+    deferred_input: VecDeque<Event>,
     pub pal: Palette,
     pub active: usize,
-    /// Lines scrolled back from the bottom, per pane.
-    scroll_offsets: HashMap<PaneId, usize>,
-    /// Zoomed pane, per workspace index.
-    zoom: HashMap<usize, PaneId>,
+    zoom: HashMap<WorkspaceId, PaneId>,
     pub prefix: KeySpec,
     pub prefix_armed: bool,
     prefix_binds: Vec<(KeySpec, Action)>,
@@ -200,12 +215,19 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(server: Server) -> App {
+    pub fn new(cfg: Config, send: impl Fn(ClientMsg) + 'static) -> App {
         let mut app = App {
-            pal: Palette::from(&server.cfg.theme),
-            server,
+            send: Box::new(send),
+            pal: Palette::from(&cfg.theme),
+            cfg,
+            views: HashMap::new(),
+            workspaces: Vec::new(),
+            rev: 0,
+            reports: HashMap::new(),
+            next_cmd: 1,
+            pending_cmd: None,
+            deferred_input: VecDeque::new(),
             active: 0,
-            scroll_offsets: HashMap::new(),
             zoom: HashMap::new(),
             prefix: keys::parse_spec("ctrl+b").unwrap(),
             prefix_armed: false,
@@ -231,9 +253,9 @@ impl App {
     }
 
     pub fn rebuild_keys(&mut self) {
-        self.prefix = keys::parse_spec(&self.server.cfg.prefix).unwrap_or_else(|| {
+        self.prefix = keys::parse_spec(&self.cfg.prefix).unwrap_or_else(|| {
             self.flash(
-                format!("bad prefix '{}', using ctrl+b", self.server.cfg.prefix),
+                format!("bad prefix '{}', using ctrl+b", self.cfg.prefix),
                 true,
             );
             keys::parse_spec("ctrl+b").unwrap()
@@ -256,8 +278,8 @@ impl App {
             out
         };
         let mut bad = vec![];
-        self.prefix_binds = build(&self.server.cfg.keys.prefix, &mut bad);
-        self.direct_binds = build(&self.server.cfg.keys.direct, &mut bad);
+        self.prefix_binds = build(&self.cfg.keys.prefix, &mut bad);
+        self.direct_binds = build(&self.cfg.keys.direct, &mut bad);
         if !bad.is_empty() {
             self.flash(
                 format!("unknown keys/actions in config: {}", bad.join(", ")),
@@ -272,8 +294,8 @@ impl App {
 
     // ----- panes & workspaces -------------------------------------------
 
-    pub fn ws(&self) -> Option<&Workspace> {
-        self.server.workspaces.get(self.active)
+    pub fn ws(&self) -> Option<&WorkspaceMeta> {
+        self.workspaces.get(self.active)
     }
 
     pub fn focused(&self) -> Option<PaneId> {
@@ -281,64 +303,130 @@ impl App {
     }
 
     pub fn scroll_offset(&self, id: PaneId) -> usize {
-        self.scroll_offsets.get(&id).copied().unwrap_or_default()
+        self.views.get(&id).map_or(0, |p| p.scroll)
     }
 
     pub fn is_zoomed(&self, id: PaneId) -> bool {
-        self.zoom.get(&self.active) == Some(&id)
+        self.ws().and_then(|ws| self.zoom.get(&ws.id)) == Some(&id)
     }
 
-    fn spawn_preset(
-        &mut self,
-        preset_name: &str,
-        cwd: Option<PathBuf>,
-        rows: u16,
-        cols: u16,
-    ) -> Option<PaneId> {
-        match self.server.spawn(preset_name, cwd, rows, cols) {
-            Ok(id) => Some(id),
-            Err(e) => {
-                self.flash(e, true);
-                None
+    pub fn ws_panes(&self, i: usize) -> Vec<PaneId> {
+        let mut panes = vec![];
+        self.workspaces[i].root.panes(&mut panes);
+        panes
+    }
+
+    pub fn ws_name(&self, i: usize) -> String {
+        let ws = &self.workspaces[i];
+        let pane = self.views.get(&ws.focus);
+        layout::workspace_name(
+            i,
+            ws.name.as_deref(),
+            pane.map(|p| (p.meta.cwd.as_deref(), p.title())),
+        )
+    }
+
+    pub fn ws_state(&self, i: usize) -> WsState {
+        self.ws_panes(i)
+            .iter()
+            .filter_map(|id| self.views.get(id))
+            .map(|p| match (&p.meta.ring, p.meta.exited) {
+                (Some(r), _) if r.kind == RingKind::Attention => WsState::Attention,
+                (Some(_), _) => WsState::Done,
+                (None, Some(code)) if code != 0 => WsState::Error,
+                _ if p.meta.working => WsState::Working,
+                _ => WsState::Idle,
+            })
+            .max()
+            .unwrap_or(WsState::Idle)
+    }
+
+    pub fn ws_message(&self, i: usize) -> Option<(&str, bool)> {
+        self.ws_panes(i)
+            .iter()
+            .filter_map(|id| self.views.get(id)?.meta.ring.as_ref())
+            .max_by_key(|ring| ring.at)
+            .map(|ring| (ring.message.as_str(), true))
+            .or_else(|| {
+                self.views
+                    .get(&self.workspaces[i].focus)?
+                    .meta
+                    .last_message
+                    .as_deref()
+                    .map(|m| (m, false))
+            })
+    }
+
+    /// Agents that need attention come first, newest first in each group.
+    pub fn rings(&self) -> Vec<(usize, PaneId)> {
+        let mut rings = vec![];
+        for wi in 0..self.workspaces.len() {
+            for id in self.ws_panes(wi) {
+                if let Some(r) = self.views.get(&id).and_then(|p| p.meta.ring.as_ref()) {
+                    rings.push((r.kind == RingKind::Attention, r.at, wi, id));
+                }
             }
         }
+        rings.sort_by_key(|r| std::cmp::Reverse((r.0, r.1)));
+        rings
+            .into_iter()
+            .map(|(_, _, ws, pane)| (ws, pane))
+            .collect()
     }
 
-    pub fn new_workspace(&mut self, preset: &str) -> bool {
-        let cwd = self.server.focused_cwd(self.focused());
-        let r = inner(self.main_area);
-        let Some(id) = self.spawn_preset(preset, cwd, r.height.max(10), r.width.max(20)) else {
-            return false;
-        };
-        let wi = self.server.add_workspace(id, None, self.main_area);
-        self.set_active(wi);
-        true
+    pub fn ws_agents(&self, i: usize) -> Vec<PaneId> {
+        let mut agents = self.ws_panes(i);
+        agents.retain(|id| self.views.get(id).is_some_and(|p| p.meta.parent.is_some()));
+        agents.sort_unstable();
+        agents
+    }
+
+    pub fn child_count(&self, id: PaneId) -> usize {
+        self.views
+            .values()
+            .filter(|p| p.meta.parent == Some(id) && p.meta.exited.is_none())
+            .count()
+    }
+
+    fn command(&mut self, command: Command) -> u64 {
+        let id = self.next_cmd;
+        self.next_cmd += 1;
+        self.pending_cmd = Some(id);
+        (self.send)(ClientMsg::Cmd { id, command });
+        id
+    }
+
+    pub fn new_workspace(&mut self, preset: &str) -> u64 {
+        self.command(Command::NewWorkspace {
+            preset: preset.to_string(),
+            cwd_from: self.focused(),
+            area: self.main_area.into(),
+        })
     }
 
     fn split(&mut self, preset: &str, split: Split) {
-        let Some(focus) = self.focused() else { return };
-        let cwd = self.server.focused_cwd(Some(focus));
+        let Some(pane) = self.focused() else { return };
         let rect = self
             .pane_rects
             .iter()
-            .find(|(p, _)| *p == focus)
+            .find(|(id, _)| *id == pane)
             .map(|(_, r)| inner(*r))
             .unwrap_or(self.main_area);
         let (rows, cols) = match split {
             Split::Horizontal => (rect.height, rect.width / 2),
             Split::Vertical => (rect.height / 2, rect.width),
         };
-        let Some(id) = self.spawn_preset(preset, cwd, rows, cols) else {
-            return;
-        };
-        let ws = &mut self.server.workspaces[self.active];
-        ws.root.split(focus, id, split);
-        ws.focus = id;
-        self.zoom.remove(&self.active);
+        self.command(Command::Split {
+            pane,
+            preset: preset.to_string(),
+            split,
+            rows,
+            cols,
+        });
     }
 
     fn set_active(&mut self, i: usize) {
-        if i < self.server.workspaces.len() {
+        if i < self.workspaces.len() {
             self.active = i;
             self.scroll_mode = false;
             self.on_focus();
@@ -346,27 +434,38 @@ impl App {
     }
 
     fn focus_pane(&mut self, id: PaneId) {
-        if let Some(wi) = self.server.focus_pane(id) {
-            if self.zoom.get(&wi) != Some(&id) {
-                self.zoom.remove(&wi);
+        if let Some(wi) = self.workspaces.iter().position(|ws| ws.root.contains(id)) {
+            let ws = &mut self.workspaces[wi];
+            if self.zoom.get(&ws.id) != Some(&id) {
+                self.zoom.remove(&ws.id);
             }
+            ws.focus = id;
             self.set_active(wi);
         }
     }
 
-    /// Focus moved: maybe clear the ring of the pane you now look at.
-    fn on_focus(&mut self) {
-        if !self.server.cfg.rings.clear_on_focus {
-            return;
-        }
-        if let Some(p) = self.focused().and_then(|id| self.server.panes.get_mut(&id)) {
-            p.ring = None;
+    fn report_focus(&self) {
+        if let Some(pane) = self.focused() {
+            (self.send)(ClientMsg::Focus {
+                pane,
+                window_focused: self.outer_focused,
+            });
         }
     }
 
-    fn close_pane(&mut self, id: PaneId) {
-        let effect = self.server.close_pane(id);
-        self.apply_server_effect(effect);
+    /// Focus moved: maybe clear the ring of the pane you now look at.
+    fn on_focus(&self) {
+        self.report_focus();
+        if self.cfg.rings.clear_on_focus
+            && let Some(pane) = self.focused()
+            && self.views.get(&pane).is_some_and(|p| p.meta.ring.is_some())
+        {
+            (self.send)(ClientMsg::AckRing { pane });
+        }
+    }
+
+    fn close_pane(&mut self, pane: PaneId) {
+        self.command(Command::Close { pane });
     }
 
     // ----- layout ----------------------------------------------------------
@@ -383,10 +482,10 @@ impl App {
             height: area.height - status_h,
             ..area
         };
-        let sw = self.server.cfg.sidebar.width.min(body.width / 2);
-        let show_sidebar = self.server.cfg.sidebar.visible && body.width >= sw + 20;
+        let sw = self.cfg.sidebar.width.min(body.width / 2);
+        let show_sidebar = self.cfg.sidebar.visible && body.width >= sw + 20;
         if show_sidebar {
-            let left = self.server.cfg.sidebar.position != "right";
+            let left = self.cfg.sidebar.position != "right";
             let sb = Rect {
                 x: if left {
                     body.x
@@ -405,7 +504,7 @@ impl App {
             // Hit boxes for clicking workspaces (must match ui::draw_sidebar).
             self.sidebar_hits.clear();
             let mut y = sb.y + 2;
-            for i in 0..self.server.workspaces.len() {
+            for i in 0..self.workspaces.len() {
                 let per = self.ws_block_height(i);
                 if y + 1 > sb.y + sb.height {
                     break;
@@ -427,146 +526,210 @@ impl App {
             self.sidebar_hits.clear();
         }
 
-        // Size every pane of every workspace, so background agents render right.
+        // Size every workspace so background agents keep rendering at the
+        // latest terminal dimensions. State messages apply the agreed sizes
+        // to the client parsers in order with the raw output.
         let main = self.main_area;
-        let mut active_rects = vec![];
-        for (wi, ws) in self.server.workspaces.iter_mut().enumerate() {
-            ws.nominal = main;
+        self.pane_rects.clear();
+        for (wi, ws) in self.workspaces.iter().enumerate() {
             let mut rects = vec![];
-            if let Some(&id) = self.zoom.get(&wi) {
+            if let Some(&id) = self.zoom.get(&ws.id) {
                 rects.push((id, main));
             } else {
                 ws.root.rects(main, &mut rects);
             }
-            for (id, r) in &rects {
-                if let Some(p) = self.server.panes.get_mut(id) {
-                    let ir = inner(*r);
-                    p.resize(ir.height, ir.width);
-                }
+            let report = ResizeReport {
+                ws: ws.id,
+                area: main.into(),
+                panes: rects
+                    .iter()
+                    .map(|(id, r)| {
+                        let ir = inner(*r);
+                        PaneSize {
+                            id: *id,
+                            rows: ir.height.max(2),
+                            cols: ir.width.max(2),
+                        }
+                    })
+                    .collect(),
+            };
+            if self.reports.get(&ws.id) != Some(&report) {
+                (self.send)(ClientMsg::ResizeReport(report.clone()));
+                self.reports.insert(ws.id, report);
             }
             if wi == self.active {
-                active_rects = rects;
+                self.pane_rects = rects;
             }
         }
-        self.pane_rects = active_rects;
-        self.scroll_offsets.retain(|id, offset| {
-            let Some(p) = self.server.panes.get(id) else {
-                return false;
-            };
-            *offset = (*offset).min(p.parser.screen().scrollback_len());
-            *offset > 0
-        });
+        for p in self.views.values_mut() {
+            p.scroll = p.scroll.min(p.parser.screen().scrollback_len());
+        }
     }
 
-    /// Project the client viewport onto the shared parser for a draw or legacy
-    /// screen read, then return the parser to the live screen.
-    pub fn with_scrollback<T>(&mut self, view: impl FnOnce(&mut Self) -> T) -> T {
-        for (&id, &offset) in &self.scroll_offsets {
-            if let Some(p) = self.server.panes.get_mut(&id) {
-                p.parser.screen_mut().set_scrollback(offset);
-            }
+    /// Project the client's scrollback offset for the draw, then reset it.
+    pub fn with_scrollback<T>(&mut self, view: impl FnOnce(&Self) -> T) -> T {
+        for p in self.views.values_mut().filter(|p| p.scroll > 0) {
+            p.parser.screen_mut().set_scrollback(p.scroll);
         }
         let result = view(self);
-        for id in self.scroll_offsets.keys() {
-            if let Some(p) = self.server.panes.get_mut(id) {
-                p.parser.screen_mut().set_scrollback(0);
-            }
+        for p in self.views.values_mut().filter(|p| p.scroll > 0) {
+            p.parser.screen_mut().set_scrollback(0);
         }
         result
     }
 
     fn sidebar_block_height(&self) -> u16 {
-        let sb = &self.server.cfg.sidebar;
+        let sb = &self.cfg.sidebar;
         1 + u16::from(sb.show_cwd || sb.show_branch) + u16::from(sb.show_message)
     }
 
     /// Sidebar rows for workspace i: its block plus one row per agent (capped).
     pub fn ws_block_height(&self, i: usize) -> u16 {
-        self.sidebar_block_height() + self.server.ws_agents(i).len().min(MAX_AGENT_ROWS) as u16
+        self.sidebar_block_height() + self.ws_agents(i).len().min(MAX_AGENT_ROWS) as u16
     }
 
     // ----- events ----------------------------------------------------------
 
     pub fn handle(&mut self, ev: AppEvent) {
         match ev {
+            // Let a layout command finish before routing subsequent keys to a
+            // pane. Output and IPC-driven state can still be handled meanwhile.
+            AppEvent::Input(e) if self.pending_cmd.is_some() => self.deferred_input.push_back(e),
             AppEvent::Input(e) => self.input(e),
-            AppEvent::Output(id, bytes) => {
-                if let Some(ring) = self.server.output(id, &bytes) {
-                    self.show_ring(ring);
-                }
-            }
-            AppEvent::Exited(id) => {
-                let effect = self.server.exited(id);
-                self.apply_server_effect(effect);
-            }
-            AppEvent::Request(req, reply) => {
-                let (response, effect) = if matches!(req, Request::Read { .. }) {
-                    self.with_scrollback(|app| app.server.request(req, app.active))
-                } else {
-                    self.server.request(req, self.active)
-                };
-                self.apply_server_effect(effect);
-                let _ = reply.send(response);
-            }
+            AppEvent::Server(message) => self.handle_message(message),
+            AppEvent::ServerDisconnected => self.quit = true,
         }
     }
 
-    fn apply_server_effect(&mut self, effect: Option<ServerEffect>) {
-        match effect {
-            Some(ServerEffect::Ring(ring)) => self.show_ring(ring),
-            Some(ServerEffect::Closed {
-                pane,
-                removed_workspace,
-            }) => {
-                self.scroll_offsets.remove(&pane);
-                self.zoom.retain(|_, zoomed| *zoomed != pane);
-                if let Some(wi) = removed_workspace {
-                    let count = self.server.workspaces.len();
-                    for i in wi..count {
-                        if let Some(zoomed) = self.zoom.remove(&(i + 1)) {
-                            self.zoom.insert(i, zoomed);
-                        }
-                    }
-                    if self.active > wi || self.active >= count {
-                        self.active = self.active.saturating_sub(1);
-                    }
-                }
-                if self.server.workspaces.is_empty() {
-                    self.quit = true;
-                } else {
-                    self.on_focus();
+    pub fn handle_message(&mut self, message: ServerMsg) {
+        match message {
+            ServerMsg::State {
+                rev,
+                workspaces,
+                panes,
+            } if rev > self.rev => {
+                self.rev = rev;
+                self.apply_state(workspaces, panes);
+            }
+            ServerMsg::State { .. } => {}
+            ServerMsg::Output { pane, bytes } => {
+                if let Some(p) = self.views.get_mut(&pane) {
+                    p.parser.process(&bytes);
                 }
             }
-            Some(ServerEffect::AgentSpawned {
+            ServerMsg::Ring {
                 pane,
-                workspace,
+                title,
+                message,
+                ..
+            } => self.show_ring(pane, &title, &message),
+            ServerMsg::Reply { id, result } => {
+                if let Err(error) = result {
+                    self.flash(error, true);
+                }
+                if self.pending_cmd == Some(id) {
+                    self.pending_cmd = None;
+                    while self.pending_cmd.is_none() && !self.quit {
+                        let Some(event) = self.deferred_input.pop_front() else {
+                            break;
+                        };
+                        self.input(event);
+                    }
+                }
+            }
+            ServerMsg::Spawned {
+                pane,
                 activate,
-            }) => {
-                self.zoom.remove(&workspace);
-                if activate {
-                    self.set_active(workspace);
+                agent,
+            } => {
+                if let Some(ws) = self.workspaces.iter().find(|ws| ws.root.contains(pane)) {
+                    self.zoom.remove(&ws.id);
                 }
-                let p = &self.server.panes[&pane];
-                let who = p
-                    .parent
-                    .map(|f| format!(" by pane {f}"))
-                    .unwrap_or_default();
-                self.flash(format!("agent '{}' spawned{who}", p.title()), false);
+                if activate {
+                    self.focus_pane(pane);
+                }
+                self.layout(self.area);
+                if agent && let Some(p) = self.views.get(&pane) {
+                    let who = p
+                        .meta
+                        .parent
+                        .map(|f| format!(" by pane {f}"))
+                        .unwrap_or_default();
+                    self.flash(format!("agent '{}' spawned{who}", p.title()), false);
+                }
             }
-            None => {}
+            ServerMsg::Exited { pane, code } => {
+                if let Some(p) = self.views.get_mut(&pane) {
+                    p.meta.exited = Some(code);
+                }
+            }
         }
     }
 
-    fn show_ring(&mut self, ring: RingEvent) {
-        let looking = self.outer_focused && self.focused() == Some(ring.pane);
+    fn apply_state(&mut self, mut workspaces: Vec<WorkspaceMeta>, panes: Vec<PaneMeta>) {
+        let active = self.ws().map(|ws| ws.id);
+        let layout_changed = !self
+            .workspaces
+            .iter()
+            .map(|ws| (ws.id, &ws.root))
+            .eq(workspaces.iter().map(|ws| (ws.id, &ws.root)));
+        let old_count = self.views.len();
+        self.views
+            .retain(|id, _| workspaces.iter().any(|ws| ws.root.contains(*id)));
+        let closed = self.views.len() < old_count;
+        for meta in panes {
+            match self.views.entry(meta.id) {
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    entry.get_mut().apply_meta(meta)
+                }
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(PaneView::new(meta));
+                }
+            }
+        }
+        // Keep local focus through a state message that was already queued
+        // when focus moved. Spawned explicitly carries activation from IPC.
+        for ws in &mut workspaces {
+            if let Some(old) = self.workspaces.iter().find(|old| old.id == ws.id)
+                && ws.root.contains(old.focus)
+            {
+                ws.focus = old.focus;
+            }
+        }
+        self.active = workspaces
+            .iter()
+            .position(|ws| Some(ws.id) == active)
+            .unwrap_or_else(|| self.active.min(workspaces.len().saturating_sub(1)));
+        self.workspaces = workspaces;
+        self.zoom.retain(|ws, pane| {
+            self.workspaces
+                .iter()
+                .any(|w| w.id == *ws && w.root.contains(*pane))
+        });
+        self.reports
+            .retain(|ws, _| self.workspaces.iter().any(|w| w.id == *ws));
+        if closed {
+            if self.workspaces.is_empty() {
+                self.quit = true;
+            } else {
+                self.on_focus();
+            }
+        }
+        if layout_changed {
+            self.layout(self.area);
+        }
+    }
+
+    fn show_ring(&mut self, pane: PaneId, title: &str, message: &str) {
+        let looking = self.outer_focused && self.focused() == Some(pane);
         let clean = |s: &str| {
             s.chars()
                 .filter(|c| !c.is_control() && *c != ';')
                 .collect::<String>()
         };
-        if !(self.server.cfg.notify.only_unfocused && looking) {
-            let (t, m) = (clean(&ring.title), clean(&ring.message));
-            let seq = match self.server.cfg.notify.terminal.as_str() {
+        if !(self.cfg.notify.only_unfocused && looking) {
+            let (t, m) = (clean(title), clean(message));
+            let seq = match self.cfg.notify.terminal.as_str() {
                 "osc9" => format!("\x1b]9;{t}: {m}\x07"),
                 "osc777" => format!("\x1b]777;notify;{t};{m}\x07"),
                 "osc99" => format!("\x1b]99;;{t}: {m}\x1b\\"),
@@ -586,7 +749,7 @@ impl App {
         }
     }
 
-    /// Update server state and expire UI timers. Returns true if something changed.
+    /// Expire UI timers. Returns true if something changed.
     pub fn tick(&mut self) -> bool {
         let mut changed = false;
         if self
@@ -596,11 +759,6 @@ impl App {
         {
             self.caption = None;
             changed = true;
-        }
-        let (server_changed, rings) = self.server.tick();
-        changed |= server_changed;
-        for ring in rings {
-            self.show_ring(ring);
         }
         if self
             .flash
@@ -615,10 +773,11 @@ impl App {
 
     pub fn animating(&self) -> bool {
         self.caption.is_some()
-            || self.server.panes.values().any(|p| {
-                p.working
-                    || (self.server.cfg.rings.pulse
-                        && p.ring
+            || self.views.values().any(|p| {
+                p.meta.working
+                    || (self.cfg.rings.pulse
+                        && p.meta
+                            .ring
                             .as_ref()
                             .is_some_and(|r| r.kind == RingKind::Attention))
             })
@@ -639,28 +798,33 @@ impl App {
                     }
                     return;
                 }
-                if let Some(p) = self.focused().and_then(|id| self.server.panes.get_mut(&id)) {
-                    self.scroll_offsets.remove(&p.id);
-                    if p.parser.screen().bracketed_paste() {
-                        p.write(b"\x1b[200~");
-                        p.write(text.as_bytes());
-                        p.write(b"\x1b[201~");
+                if let Some(p) = self.focused().and_then(|id| self.views.get_mut(&id)) {
+                    p.scroll = 0;
+                    let bytes = if p.parser.screen().bracketed_paste() {
+                        format!("\x1b[200~{text}\x1b[201~").into_bytes()
                     } else {
-                        p.write(text.replace("\r\n", "\r").replace('\n', "\r").as_bytes());
-                    }
+                        text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
+                    };
+                    (self.send)(ClientMsg::Input {
+                        pane: p.meta.id,
+                        bytes,
+                    });
                 }
             }
             Event::FocusGained => {
                 self.outer_focused = true;
                 self.on_focus();
             }
-            Event::FocusLost => self.outer_focused = false,
+            Event::FocusLost => {
+                self.outer_focused = false;
+                self.report_focus();
+            }
             _ => {}
         }
     }
 
     fn show_key(&mut self, keys: Vec<Vec<String>>, label: impl Into<String>) {
-        if self.server.cfg.show_keys {
+        if self.cfg.show_keys {
             self.caption = Some((keys, label.into(), Instant::now()));
         }
     }
@@ -696,7 +860,7 @@ impl App {
         }
         if self.prefix_armed {
             self.prefix_armed = false;
-            let pre = keys::spec_caps(&self.server.cfg.prefix);
+            let pre = keys::spec_caps(&self.cfg.prefix);
             if keys::matches(&self.prefix, &k) {
                 self.send_key(&k);
                 return;
@@ -721,7 +885,7 @@ impl App {
         }
         if keys::matches(&self.prefix, &k) {
             self.prefix_armed = true;
-            self.show_key(vec![keys::spec_caps(&self.server.cfg.prefix)], "");
+            self.show_key(vec![keys::spec_caps(&self.cfg.prefix)], "");
             return;
         }
         if let Some(a) = self
@@ -738,28 +902,27 @@ impl App {
     }
 
     fn send_key(&mut self, k: &KeyEvent) {
-        let Some(p) = self.focused().and_then(|id| self.server.panes.get_mut(&id)) else {
+        let Some(p) = self.focused().and_then(|id| self.views.get_mut(&id)) else {
             return;
         };
         let bytes = keys::encode_key(k, p.app_cursor());
         if bytes.is_empty() {
             return;
         }
-        self.scroll_offsets.remove(&p.id);
-        p.ring = None;
-        if k.code == KeyCode::Enter && p.exited.is_none() {
-            p.idle_armed = true;
-        }
-        p.write(&bytes);
+        p.scroll = 0;
+        (self.send)(ClientMsg::Input {
+            pane: p.meta.id,
+            bytes,
+        });
     }
 
     /// Keys while in scroll mode. Returns false to pass the key through.
     fn scroll_key(&mut self, k: &KeyEvent) -> bool {
-        let Some(p) = self.focused().and_then(|id| self.server.panes.get(&id)) else {
+        let Some(p) = self.focused().and_then(|id| self.views.get_mut(&id)) else {
             return false;
         };
-        let page = p.size.0 as usize;
-        let scroll = self.scroll_offsets.entry(p.id).or_default();
+        let page = usize::from(p.meta.size.0);
+        let scroll = &mut p.scroll;
         match k.code {
             KeyCode::Up | KeyCode::Char('k') => *scroll += 1,
             KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_sub(1),
@@ -789,26 +952,22 @@ impl App {
     pub fn run(&mut self, a: Action) {
         match a {
             Action::NewWorkspace => {
-                let p = self.server.cfg.default_preset.clone();
+                let p = self.cfg.default_preset.clone();
                 self.new_workspace(&p);
             }
             Action::Launcher => self.overlay = Overlay::Launcher { sel: 0 },
             Action::SplitRight => {
-                let p = self.server.cfg.default_preset.clone();
+                let p = self.cfg.default_preset.clone();
                 self.split(&p, Split::Horizontal)
             }
             Action::SplitDown => {
-                let p = self.server.cfg.default_preset.clone();
+                let p = self.cfg.default_preset.clone();
                 self.split(&p, Split::Vertical)
             }
             Action::ClosePane => {
                 if let Some(id) = self.focused() {
-                    let running = self
-                        .server
-                        .panes
-                        .get(&id)
-                        .is_some_and(|p| p.exited.is_none());
-                    if self.server.cfg.confirm_close && running {
+                    let running = self.views.get(&id).is_some_and(|p| p.meta.exited.is_none());
+                    if self.cfg.confirm_close && running {
                         self.overlay = Overlay::Confirm(Confirm::ClosePane(id));
                     } else {
                         self.close_pane(id);
@@ -818,7 +977,7 @@ impl App {
             Action::Focus(d) => {
                 if let Some(cur) = self.focused() {
                     let mut rects = vec![];
-                    self.server.workspaces[self.active]
+                    self.workspaces[self.active]
                         .root
                         .rects(self.main_area, &mut rects);
                     if let Some(n) = layout::neighbor(&rects, cur, d) {
@@ -828,26 +987,24 @@ impl App {
             }
             Action::Resize(d) => {
                 if let Some(cur) = self.focused() {
-                    self.server.workspaces[self.active]
-                        .root
-                        .resize(cur, d, 0.05);
+                    self.command(Command::ResizeSplit { pane: cur, dir: d });
                 }
             }
             Action::Zoom => {
-                if let Some(id) = self.focused()
-                    && self.zoom.remove(&self.active).is_none()
+                if let Some((ws, pane)) = self.ws().map(|ws| (ws.id, ws.focus))
+                    && self.zoom.remove(&ws).is_none()
                 {
-                    self.zoom.insert(self.active, id);
+                    self.zoom.insert(ws, pane);
                 }
             }
             Action::NextWorkspace => {
-                let n = self.server.workspaces.len();
+                let n = self.workspaces.len();
                 if n > 0 {
                     self.set_active((self.active + 1) % n)
                 }
             }
             Action::PrevWorkspace => {
-                let n = self.server.workspaces.len();
+                let n = self.workspaces.len();
                 if n > 0 {
                     self.set_active((self.active + n - 1) % n)
                 }
@@ -855,12 +1012,7 @@ impl App {
             Action::Workspace(i) => self.set_active(i),
             Action::NextAttention => {
                 let cur = self.focused();
-                match self
-                    .server
-                    .rings()
-                    .into_iter()
-                    .find(|(_, p)| Some(*p) != cur)
-                {
+                match self.rings().into_iter().find(|(_, p)| Some(*p) != cur) {
                     Some((_, p)) => self.focus_pane(p),
                     None => self.flash("no rings", false),
                 }
@@ -878,12 +1030,10 @@ impl App {
                 }
             }
             Action::ScrollMode => self.scroll_mode = !self.scroll_mode,
-            Action::ToggleSidebar => {
-                self.server.cfg.sidebar.visible = !self.server.cfg.sidebar.visible
-            }
+            Action::ToggleSidebar => self.cfg.sidebar.visible = !self.cfg.sidebar.visible,
             Action::Help => self.overlay = Overlay::Help { scroll: 0 },
             Action::Quit => {
-                if self.server.cfg.confirm_close {
+                if self.cfg.confirm_close {
                     self.overlay = Overlay::Confirm(Confirm::Quit);
                 } else {
                     self.quit = true;
@@ -924,8 +1074,11 @@ impl App {
             Overlay::Rename { mut buf } => match k.code {
                 KeyCode::Enter => {
                     let name = buf.trim().to_string();
-                    if let Some(ws) = self.server.workspaces.get_mut(self.active) {
-                        ws.name = (!name.is_empty()).then_some(name);
+                    if let Some(ws) = self.ws() {
+                        self.command(Command::Rename {
+                            ws: ws.id,
+                            name: (!name.is_empty()).then_some(name),
+                        });
                     }
                     Overlay::None
                 }
@@ -941,7 +1094,7 @@ impl App {
                 _ => Overlay::Rename { buf },
             },
             Overlay::Launcher { sel } => {
-                let n = self.server.cfg.presets.len().max(1);
+                let n = self.cfg.presets.len().max(1);
                 let target = match k.code {
                     KeyCode::Enter => Some(LaunchTarget::NewWorkspace),
                     KeyCode::Char('|') | KeyCode::Char('v') | KeyCode::Right => {
@@ -953,8 +1106,8 @@ impl App {
                     _ => None,
                 };
                 if let Some(t) = target {
-                    if let Some(name) = self.server.cfg.presets.get(sel).map(|p| p.name.clone()) {
-                        if self.server.workspaces.is_empty() || t == LaunchTarget::NewWorkspace {
+                    if let Some(name) = self.cfg.presets.get(sel).map(|p| p.name.clone()) {
+                        if self.workspaces.is_empty() || t == LaunchTarget::NewWorkspace {
                             self.new_workspace(&name);
                         } else {
                             self.split(
@@ -985,7 +1138,7 @@ impl App {
                 }
             }
             Overlay::Inbox { sel } => {
-                let rings = self.server.rings();
+                let rings = self.rings();
                 let n = rings.len();
                 match k.code {
                     KeyCode::Down | KeyCode::Char('j') if n > 0 => {
@@ -1001,16 +1154,14 @@ impl App {
                         Overlay::None
                     }
                     KeyCode::Char('c') => {
-                        for p in self.server.panes.values_mut() {
-                            p.ring = None;
+                        for (_, pane) in rings {
+                            (self.send)(ClientMsg::AckRing { pane });
                         }
                         Overlay::None
                     }
                     KeyCode::Char('x') | KeyCode::Delete => {
-                        if let Some((_, p)) = rings.get(sel)
-                            && let Some(p) = self.server.panes.get_mut(p)
-                        {
-                            p.ring = None;
+                        if let Some(&(_, pane)) = rings.get(sel) {
+                            (self.send)(ClientMsg::AckRing { pane });
                         }
                         Overlay::Inbox {
                             sel: sel.min(n.saturating_sub(2)),
@@ -1039,8 +1190,8 @@ impl App {
         if let Some(mut buf) = edit {
             return match k.code {
                 KeyCode::Enter => {
-                    match settings::set(&mut self.server.cfg, item.key, &buf) {
-                        Ok(()) => self.applied(),
+                    match settings::set(&mut self.cfg, item.key, &buf) {
+                        Ok(()) => self.applied(item.key),
                         Err(e) => self.flash(e, true),
                     }
                     Overlay::Settings {
@@ -1098,7 +1249,7 @@ impl App {
                     if matches!(k.code, KeyCode::Enter | KeyCode::Char(' ')) {
                         return Overlay::Settings {
                             sel,
-                            edit: Some(settings::get(&self.server.cfg, item.key)),
+                            edit: Some(settings::get(&self.cfg, item.key)),
                             dirty,
                         };
                     }
@@ -1113,8 +1264,8 @@ impl App {
                 } else {
                     1
                 };
-                match settings::step(&mut self.server.cfg, item, dir) {
-                    Ok(()) => self.applied(),
+                match settings::step(&mut self.cfg, item, dir) {
+                    Ok(()) => self.applied(item.key),
                     Err(e) => self.flash(e, true),
                 }
                 Overlay::Settings {
@@ -1124,7 +1275,7 @@ impl App {
                 }
             }
             KeyCode::Char('s') | KeyCode::Char('w') => {
-                match self.server.cfg.save() {
+                match self.cfg.save() {
                     Ok(p) => self.flash(format!("saved {}", shorten_path(&p)), false),
                     Err(e) => self.flash(format!("save failed: {e:#}"), true),
                 }
@@ -1161,13 +1312,26 @@ impl App {
     }
 
     /// A setting changed live.
-    fn applied(&mut self) {
-        let mouse_before = self.server.cfg.mouse;
-        self.pal = Palette::from(&self.server.cfg.theme);
+    fn applied(&mut self, key: &str) {
+        if key.starts_with("agents.")
+            || key.starts_with("rings.")
+            || matches!(
+                key,
+                "default_preset"
+                    | "inherit_cwd"
+                    | "close_on_clean_exit"
+                    | "scrollback"
+                    | "notify.command"
+            )
+        {
+            (self.send)(ClientMsg::ConfigSet {
+                cfg: Box::new(self.cfg.clone()),
+            });
+        }
+        self.pal = Palette::from(&self.cfg.theme);
         self.rebuild_keys();
-        let _ = mouse_before;
         let mut buf = vec![];
-        if self.server.cfg.mouse {
+        if self.cfg.mouse {
             let _ = crossterm::execute!(buf, crossterm::event::EnableMouseCapture);
         } else {
             let _ = crossterm::execute!(buf, crossterm::event::DisableMouseCapture);
@@ -1176,7 +1340,7 @@ impl App {
     }
 
     fn mouse(&mut self, m: MouseEvent) {
-        if !self.server.cfg.mouse || !matches!(self.overlay, Overlay::None) {
+        if !self.cfg.mouse || !matches!(self.overlay, Overlay::None) {
             return;
         }
         let (x, y) = (m.column, m.row);
@@ -1203,7 +1367,7 @@ impl App {
             self.focus_pane(id);
         }
         let scroll = self.scroll_offset(id);
-        let Some(p) = self.server.panes.get_mut(&id) else {
+        let Some(p) = self.views.get_mut(&id) else {
             return;
         };
         let screen = p.parser.screen();
@@ -1222,7 +1386,7 @@ impl App {
             };
         if forward {
             if let Some(bytes) = keys::encode_mouse_sgr(&m, x - ir.x, y - ir.y) {
-                p.write(&bytes);
+                (self.send)(ClientMsg::Input { pane: id, bytes });
             }
             return;
         }
@@ -1237,13 +1401,14 @@ impl App {
                         (false, true) => b"\x1bOB",
                         (false, false) => b"\x1b[B",
                     };
-                    for _ in 0..3 {
-                        p.write(seq);
-                    }
+                    (self.send)(ClientMsg::Input {
+                        pane: id,
+                        bytes: seq.repeat(3),
+                    });
                 } else if up {
-                    self.scroll_offsets.insert(id, scroll + 3);
+                    p.scroll = scroll + 3;
                 } else {
-                    self.scroll_offsets.insert(id, scroll.saturating_sub(3));
+                    p.scroll = scroll.saturating_sub(3);
                 }
             }
             _ => {}
@@ -1254,29 +1419,68 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Config;
+    use crate::layout::Node;
+    use crate::proto::AgentState;
 
-    fn app_with_workspaces(panes: &[PaneId]) -> App {
-        let (tx, _) = std::sync::mpsc::channel();
-        let mut server = Server::new(Config::default(), tx, PathBuf::new(), None);
-        for &id in panes {
-            server.add_workspace(id, None, Rect::default());
+    fn workspace(id: WorkspaceId, focus: PaneId, root: Node) -> WorkspaceMeta {
+        WorkspaceMeta {
+            id,
+            focus,
+            root,
+            name: None,
         }
-        App::new(server)
+    }
+
+    fn emit_state(app: &mut App, workspaces: Vec<WorkspaceMeta>) {
+        let mut ids = vec![];
+        for ws in &workspaces {
+            ws.root.panes(&mut ids);
+        }
+        let panes = ids
+            .into_iter()
+            .map(|id| PaneMeta {
+                id,
+                title: id.to_string(),
+                name: None,
+                cwd: None,
+                branch: None,
+                fg: String::new(),
+                ring: None,
+                working: false,
+                exited: None,
+                last_message: None,
+                parent: None,
+                state: AgentState::Starting,
+                size: (12, 24),
+                scrollback: 20,
+            })
+            .collect();
+        app.handle_message(ServerMsg::State {
+            rev: app.rev + 1,
+            workspaces,
+            panes,
+        });
     }
 
     #[test]
     fn closing_a_workspace_keeps_surviving_view_state() {
-        let mut app = app_with_workspaces(&[1, 2, 3]);
+        let mut app = App::new(Config::default(), |_| {});
+        let mut workspaces = (1..=3)
+            .map(|id| workspace(id, id, Node::Leaf(id)))
+            .collect::<Vec<_>>();
+        emit_state(&mut app, workspaces.clone());
         app.run(Action::Zoom);
-        app.scroll_offsets.insert(1, 4);
+        app.views.get_mut(&1).unwrap().scroll = 4;
         app.set_active(1);
         app.run(Action::Zoom);
-        app.scroll_offsets.insert(2, 8);
+        let pane = app.views.get_mut(&2).unwrap();
+        pane.parser.process(&b"line\r\n".repeat(20));
+        pane.scroll = 8;
         app.set_active(2);
         app.run(Action::Zoom);
 
-        app.close_pane(1);
+        workspaces.remove(0);
+        emit_state(&mut app, workspaces);
 
         assert_eq!(app.active, 1);
         assert!(app.is_zoomed(3));
@@ -1289,8 +1493,10 @@ mod tests {
 
     #[test]
     fn zoom_clears_when_focus_moves_or_the_zoomed_pane_closes() {
-        let mut app = app_with_workspaces(&[1]);
-        app.server.workspaces[0].root.split(1, 2, Split::Horizontal);
+        let mut app = App::new(Config::default(), |_| {});
+        let mut root = Node::Leaf(1);
+        root.split(1, 2, Split::Horizontal);
+        emit_state(&mut app, vec![workspace(1, 1, root)]);
         app.run(Action::Zoom);
 
         app.focus_pane(1);
@@ -1299,7 +1505,7 @@ mod tests {
         assert!(app.zoom.is_empty());
 
         app.run(Action::Zoom);
-        app.close_pane(2);
+        emit_state(&mut app, vec![workspace(1, 1, Node::Leaf(1))]);
         assert!(app.zoom.is_empty());
         assert_eq!(app.focused(), Some(1));
     }
