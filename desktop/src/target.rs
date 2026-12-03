@@ -6,8 +6,10 @@
 //! loopback host. The window navigates to that URL, so the web client runs on
 //! the daemon's own origin.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
@@ -141,24 +143,60 @@ pub fn same_origin(a: &Url, b: &Url) -> bool {
         && a.port_or_known_default() == b.port_or_known_default()
 }
 
-/// What to do with a navigation the page starts.
+/// Where a URL the page asks for belongs.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Navigation {
-    /// The daemon's own origin: load it in the window.
+    /// The daemon's own origin: the window may load it.
     Allow,
-    /// Another web page: open it in the system browser instead.
+    /// Another web page: never in the window.
     External,
-    /// Anything else (file:, data:, custom schemes): drop it.
+    /// Anything else (file:, data:, about:, custom schemes): drop it.
     Block,
 }
 
 pub fn classify(daemon: &Url, url: &Url) -> Navigation {
-    if same_origin(daemon, url) || url.as_str() == "about:blank" {
+    if same_origin(daemon, url) {
         Navigation::Allow
     } else if matches!(url.scheme(), "http" | "https") {
         Navigation::External
     } else {
         Navigation::Block
+    }
+}
+
+/// Whether the window itself may go to `url`. A refused navigation is only
+/// dropped: script can start one at any time, so it never reaches the browser.
+pub fn may_navigate(daemon: &Url, url: &Url) -> bool {
+    classify(daemon, url) == Navigation::Allow
+}
+
+/// At most one link per `gap` goes to the system browser, so a page can't
+/// flood it with tabs.
+pub struct BrowserLimit {
+    gap: Duration,
+    last: Cell<Option<Instant>>,
+}
+
+impl BrowserLimit {
+    pub fn new(gap: Duration) -> Self {
+        Self {
+            gap,
+            last: Cell::new(None),
+        }
+    }
+
+    /// Whether a new-window request for `url` at `now` opens the system
+    /// browser. Only a request that does counts against the limit.
+    pub fn opens(&self, daemon: &Url, url: &Url, now: Instant) -> bool {
+        let open = classify(daemon, url) != Navigation::Block
+            && self
+                .last
+                .get()
+                .is_none_or(|last| now.duration_since(last) >= self.gap);
+        if open {
+            self.last.set(Some(now));
+        }
+        open
     }
 }
 
@@ -204,6 +242,36 @@ mod tests {
         assert_eq!(nav("file:///etc/passwd"), Navigation::Block);
         assert_eq!(nav("tauri://localhost/"), Navigation::Block);
         assert_eq!(nav("javascript:alert(1)"), Navigation::Block);
+        assert_eq!(nav("about:blank"), Navigation::Block);
+    }
+
+    #[test]
+    fn the_window_never_leaves_the_daemon_origin() {
+        let daemon = url("https://vps.example.ts.net/");
+        let may = |s| may_navigate(&daemon, &url(s));
+        assert!(may("https://vps.example.ts.net/#pair=X"));
+        assert!(!may("https://github.com/"));
+        assert!(!may("about:blank"));
+        assert!(!may("data:text/html,x"));
+    }
+
+    #[test]
+    fn new_windows_reach_the_browser_at_most_once_a_second() {
+        let daemon = url("https://vps.example.ts.net/");
+        let link = url("https://github.com/");
+        let limit = BrowserLimit::new(Duration::from_secs(1));
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        // Blocked URLs open nothing and don't use up the slot.
+        assert!(!limit.opens(&daemon, &url("about:blank"), at(0)));
+        assert!(!limit.opens(&daemon, &url("file:///etc/passwd"), at(0)));
+        assert!(limit.opens(&daemon, &link, at(0)));
+        assert!(!limit.opens(&daemon, &link, at(1)));
+        assert!(!limit.opens(&daemon, &daemon, at(999)));
+        // Refused requests don't push the next slot back.
+        assert!(limit.opens(&daemon, &link, at(1000)));
+        assert!(!limit.opens(&daemon, &link, at(1999)));
+        assert!(limit.opens(&daemon, &link, at(2000)));
     }
 
     #[test]

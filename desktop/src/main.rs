@@ -4,18 +4,20 @@
 //! origin under the daemon's own CSP, pairs into the daemon's HttpOnly cookie
 //! like a browser tab, and passes the daemon's Origin/Host checks unchanged.
 //! The page is remote content: it gets no Tauri IPC (no capabilities are
-//! granted), it can't leave the daemon's origin, and other web links open in
-//! the system browser.
+//! granted) and it can't leave the daemon's origin. Only a new-window link
+//! opens in the system browser.
 
 // No console window next to the app on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod target;
 
+use std::time::{Duration, Instant};
+
 use tauri::webview::NewWindowResponse;
 use tauri::{Url, WebviewUrl, WebviewWindowBuilder};
 
-use target::Navigation;
+use target::BrowserLimit;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -35,21 +37,15 @@ fn main() {
         .setup(move |app| {
             let daemon = target.url.clone();
             let popup_daemon = target.url.clone();
+            let limit = BrowserLimit::new(Duration::from_secs(1));
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(target.url.clone()))
                 .title(format!("perch - {}", target.name))
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(360.0, 480.0)
-                .on_navigation(move |url| match target::classify(&daemon, url) {
-                    Navigation::Allow => true,
-                    Navigation::External => {
-                        open_external(url);
-                        false
-                    }
-                    Navigation::Block => false,
-                })
+                .on_navigation(move |url| target::may_navigate(&daemon, url))
                 // `target=_blank` and `window.open` never get a Tauri window.
                 .on_new_window(move |url, _| {
-                    if target::classify(&popup_daemon, &url) != Navigation::Block {
+                    if limit.opens(&popup_daemon, &url, Instant::now()) {
                         open_external(&url);
                     }
                     NewWindowResponse::Deny
