@@ -999,6 +999,13 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
               <Icon name="plus" />
             </button>
           </div>
+          <span className="u-pill" title="Usage per provider: the 5-hour window and weekly cap arrive with #65">
+            <svg className="g2" viewBox="0 0 20 20" aria-hidden="true">
+              <circle className="g-t" cx="10" cy="10" r="8" />
+              <circle className="g-t" cx="10" cy="10" r="4" />
+            </svg>
+            Usage
+          </span>
           <button
             type="button"
             className="tbtn"
@@ -1014,6 +1021,8 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       </header>
       <div className="body">
         <Sidebar
+          env={env}
+          live={status.kind === "live"}
           projects={projects}
           items={items}
           view={deskView}
@@ -1106,18 +1115,19 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
           <span className={`sd ${status.kind === "live" ? "done" : status.kind === "connecting" ? "working" : "needs"}`} />
           {env}
         </span>
-        <StatusLine status={status} />
-        <span>
+        {status.kind !== "live" && <StatusLine status={status} />}
+        <span className="spacer" />
+        <span title="working">
           <span className="sd working" />
-          {tally("working")} working
+          {tally("working")}
         </span>
-        <span>
+        <span className="st-need" title="need you">
           <span className="sd needs" />
           {tally("needs")} need you
         </span>
-        <span>
+        <span title="done">
           <span className="sd done" />
-          {tally("done")} done
+          {tally("done")}
         </span>
       </footer>
       {dialogs}

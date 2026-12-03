@@ -31,6 +31,9 @@ export function Avatar({ pane, state }: { pane: PaneMeta; state?: Activity }) {
 }
 
 interface SidebarProps {
+  /** The machine this page is attached to, shown first (machines first). */
+  env: string;
+  live: boolean;
   projects: ProjectView[];
   items: InboxItem[];
   view: DeskView;
@@ -53,6 +56,12 @@ export function Sidebar(props: SidebarProps) {
   );
   return (
     <aside className="sidebar">
+      <div className="mx" aria-label="Machine">
+        <span className="mx-m is-on" title={props.live ? `Attached to ${props.env}` : `${props.env}: not connected`}>
+          <span className={`sd ${props.live ? "done" : "needs"}`} />
+          <b>{props.env}</b>
+        </span>
+      </div>
       <button type="button" className="search" onClick={props.onSearch}>
         <Icon name="search" />
         <span>Search</span>
@@ -135,7 +144,7 @@ export function Sidebar(props: SidebarProps) {
           ))}
         </section>
       )}
-      <h2 className="group-h">Workspaces</h2>
+      <h2 className="group-h">Folders on {props.env}</h2>
       <AgentTree {...props} />
       <footer className="side-foot">{props.footer}</footer>
     </aside>
