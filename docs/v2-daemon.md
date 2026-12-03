@@ -135,10 +135,16 @@ only that agent.
     `confirm_bypass:true`, which the web client sends only from its confirm dialog (asked every time, no
     "don't ask again").
   - Claude takes a switch mid-run as `control_request{subtype:"set_permission_mode", mode}`, from its next
-    tool call. Bypass and every Codex switch need a new process: the agent restarts at once, resuming its
-    session (Codex: `thread/resume` with the new policy), when it is idle; mid-turn they are refused ("starts
-    between turns"). A `mode{from, to}` event marks each switch in the chat; the web client shows Bypass as a
-    red badge on the pane header, composer, sidebar, overview card and phone header.
+    tool call. Entering or leaving Bypass and every Codex switch need a new process: the agent restarts at
+    once, resuming its session (Codex: `thread/resume` with the new policy), when it is idle. Mid-turn,
+    entering is refused ("starts between turns"); leaving Bypass is not: Claude gets `set_permission_mode`
+    at once and the agent restarts without the flag when the turn ends. A `mode{from, to}` event marks each
+    switch in the chat; the web client shows Bypass as a red badge on the pane header, composer, sidebar,
+    overview card and phone header.
+  - An agent in Auto or Bypass takes prompts only from outside every pane: `cmd{op:"agent_prompt"}` and
+    keys typed from an in-pane client, and a `send` request from a pane (legacy socket, `perch send`, the
+    MCP `send_to_agent` tool, or any request carrying `from`) are refused, so one agent can't drive another
+    that runs tools without asking. The daemon sets `Send.in_pane` itself (`#[serde(skip)]`).
   - A picked mode lasts while the daemon runs (process restarts keep it). It is stored only so a restored
     agent can say it changed: after a daemon restart, or a handoff, the agent takes its preset's mode again,
     with a `mode` event when that differs.
@@ -762,9 +768,11 @@ The daemon is a remote shell. One auth or Origin bug means remote code execution
   command (full scope), refused from inside a pane on the WebSocket (`SO_PEERCRED` walk), absent from the
   legacy socket, the CLI and the MCP tools, and Auto/Bypass are never preset or schedule modes, so an agent
   can't escalate itself or a sibling by spawning one either. Bypass also needs an explicit `confirm_bypass`,
-  starts only between turns and ends with the daemon. Like the pane check, this is a guardrail against an
-  agent driving perch, not a sandbox: a process that can write the config or the state dir as the same user
-  is out of scope.
+  starts only between turns and ends with the daemon, and an agent in Auto or Bypass takes no prompt from a
+  pane. All of this rests on the pane check, with its gap: a process that detaches into a new session
+  (`setsid` plus a double fork, `systemd-run`) is no longer seen as inside a pane and can pick a mode like
+  any local client. Like the pane token, this is a guardrail against an agent driving perch, not a sandbox:
+  a process that can write the config or the state dir as the same user is out of scope.
 - **Never the default:** binding 0.0.0.0, skipping auth for "trusted networks", tokens in query strings, `view` clients sending input, or the auto-started local daemon opening TCP.
 
 ## 6. Migration steps
