@@ -118,7 +118,7 @@ impl vt100::Callbacks for Callbacks {
     }
 }
 
-pub struct Pane {
+pub struct Session {
     pub id: PaneId,
     pub parser: vt100::Parser<Callbacks>,
     writer: Box<dyn Write + Send>,
@@ -139,8 +139,6 @@ pub struct Pane {
     pub hooked: bool,
     /// You sent Enter since the last ring, so going quiet means "your turn".
     pub idle_armed: bool,
-    /// Lines scrolled back from the bottom.
-    pub scroll: usize,
     pub exited: Option<u32>,
     pub last_message: Option<String>,
     /// Name given by whoever spawned it ("tests", "docs").
@@ -158,7 +156,7 @@ pub struct SpawnSpec<'a> {
     pub env: Vec<(String, String)>,
 }
 
-impl Pane {
+impl Session {
     pub fn spawn(
         id: PaneId,
         preset: &str,
@@ -167,7 +165,7 @@ impl Pane {
         cols: u16,
         scrollback: usize,
         tx: Sender<AppEvent>,
-    ) -> Result<Pane> {
+    ) -> Result<Self> {
         let (rows, cols) = (rows.max(2), cols.max(2));
         let pty = native_pty_system();
         let pair = pty
@@ -232,7 +230,7 @@ impl Pane {
             Callbacks::default(),
         );
 
-        Ok(Pane {
+        Ok(Self {
             id,
             parser,
             writer,
@@ -249,7 +247,6 @@ impl Pane {
             last_output: None,
             hooked: false,
             idle_armed: false,
-            scroll: 0,
             exited: None,
             last_message: None,
             label: None,

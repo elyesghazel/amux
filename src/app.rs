@@ -1,5 +1,6 @@
 //! TUI state, input handling, layout and terminal notifications.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -10,9 +11,10 @@ use ratatui::layout::Rect;
 
 use crate::config::Palette;
 use crate::event::AppEvent;
+use crate::ipc::Request;
 use crate::keys::{self, KeySpec};
 use crate::layout::{self, Dir, PaneId, Split, inner};
-use crate::server::pane::{RingKind, shorten_path};
+use crate::server::session::{RingKind, shorten_path};
 use crate::server::{RingEvent, Server, ServerEffect, Workspace};
 use crate::settings;
 
@@ -169,6 +171,10 @@ pub struct App {
     pub server: Server,
     pub pal: Palette,
     pub active: usize,
+    /// Lines scrolled back from the bottom, per pane.
+    scroll_offsets: HashMap<PaneId, usize>,
+    /// Zoomed pane, per workspace index.
+    zoom: HashMap<usize, PaneId>,
     pub prefix: KeySpec,
     pub prefix_armed: bool,
     prefix_binds: Vec<(KeySpec, Action)>,
@@ -199,6 +205,8 @@ impl App {
             pal: Palette::from(&server.cfg.theme),
             server,
             active: 0,
+            scroll_offsets: HashMap::new(),
+            zoom: HashMap::new(),
             prefix: keys::parse_spec("ctrl+b").unwrap(),
             prefix_armed: false,
             prefix_binds: vec![],
@@ -272,6 +280,14 @@ impl App {
         self.ws().map(|w| w.focus)
     }
 
+    pub fn scroll_offset(&self, id: PaneId) -> usize {
+        self.scroll_offsets.get(&id).copied().unwrap_or_default()
+    }
+
+    pub fn is_zoomed(&self, id: PaneId) -> bool {
+        self.zoom.get(&self.active) == Some(&id)
+    }
+
     fn spawn_preset(
         &mut self,
         preset_name: &str,
@@ -318,7 +334,7 @@ impl App {
         let ws = &mut self.server.workspaces[self.active];
         ws.root.split(focus, id, split);
         ws.focus = id;
-        ws.zoom = None;
+        self.zoom.remove(&self.active);
     }
 
     fn set_active(&mut self, i: usize) {
@@ -331,6 +347,9 @@ impl App {
 
     fn focus_pane(&mut self, id: PaneId) {
         if let Some(wi) = self.server.focus_pane(id) {
+            if self.zoom.get(&wi) != Some(&id) {
+                self.zoom.remove(&wi);
+            }
             self.set_active(wi);
         }
     }
@@ -414,9 +433,10 @@ impl App {
         for (wi, ws) in self.server.workspaces.iter_mut().enumerate() {
             ws.nominal = main;
             let mut rects = vec![];
-            match ws.zoom {
-                Some(z) if ws.root.contains(z) => rects.push((z, main)),
-                _ => ws.root.rects(main, &mut rects),
+            if let Some(&id) = self.zoom.get(&wi) {
+                rects.push((id, main));
+            } else {
+                ws.root.rects(main, &mut rects);
             }
             for (id, r) in &rects {
                 if let Some(p) = self.server.panes.get_mut(id) {
@@ -429,10 +449,30 @@ impl App {
             }
         }
         self.pane_rects = active_rects;
-        for p in self.server.panes.values_mut() {
-            p.parser.screen_mut().set_scrollback(p.scroll);
-            p.scroll = p.parser.screen().scrollback();
+        self.scroll_offsets.retain(|id, offset| {
+            let Some(p) = self.server.panes.get(id) else {
+                return false;
+            };
+            *offset = (*offset).min(p.parser.screen().scrollback_len());
+            *offset > 0
+        });
+    }
+
+    /// Project the client viewport onto the shared parser for a draw or legacy
+    /// screen read, then return the parser to the live screen.
+    pub fn with_scrollback<T>(&mut self, view: impl FnOnce(&mut Self) -> T) -> T {
+        for (&id, &offset) in &self.scroll_offsets {
+            if let Some(p) = self.server.panes.get_mut(&id) {
+                p.parser.screen_mut().set_scrollback(offset);
+            }
         }
+        let result = view(self);
+        for id in self.scroll_offsets.keys() {
+            if let Some(p) = self.server.panes.get_mut(id) {
+                p.parser.screen_mut().set_scrollback(0);
+            }
+        }
+        result
     }
 
     fn sidebar_block_height(&self) -> u16 {
@@ -460,7 +500,11 @@ impl App {
                 self.apply_server_effect(effect);
             }
             AppEvent::Request(req, reply) => {
-                let (response, effect) = self.server.request(req, self.active);
+                let (response, effect) = if matches!(req, Request::Read { .. }) {
+                    self.with_scrollback(|app| app.server.request(req, app.active))
+                } else {
+                    self.server.request(req, self.active)
+                };
                 self.apply_server_effect(effect);
                 let _ = reply.send(response);
             }
@@ -470,11 +514,22 @@ impl App {
     fn apply_server_effect(&mut self, effect: Option<ServerEffect>) {
         match effect {
             Some(ServerEffect::Ring(ring)) => self.show_ring(ring),
-            Some(ServerEffect::Closed { removed_workspace }) => {
-                if let Some(wi) = removed_workspace
-                    && (self.active > wi || self.active >= self.server.workspaces.len())
-                {
-                    self.active = self.active.saturating_sub(1);
+            Some(ServerEffect::Closed {
+                pane,
+                removed_workspace,
+            }) => {
+                self.scroll_offsets.remove(&pane);
+                self.zoom.retain(|_, zoomed| *zoomed != pane);
+                if let Some(wi) = removed_workspace {
+                    let count = self.server.workspaces.len();
+                    for i in wi..count {
+                        if let Some(zoomed) = self.zoom.remove(&(i + 1)) {
+                            self.zoom.insert(i, zoomed);
+                        }
+                    }
+                    if self.active > wi || self.active >= count {
+                        self.active = self.active.saturating_sub(1);
+                    }
                 }
                 if self.server.workspaces.is_empty() {
                     self.quit = true;
@@ -482,9 +537,14 @@ impl App {
                     self.on_focus();
                 }
             }
-            Some(ServerEffect::AgentSpawned { pane, activate }) => {
-                if let Some(wi) = activate {
-                    self.set_active(wi);
+            Some(ServerEffect::AgentSpawned {
+                pane,
+                workspace,
+                activate,
+            }) => {
+                self.zoom.remove(&workspace);
+                if activate {
+                    self.set_active(workspace);
                 }
                 let p = &self.server.panes[&pane];
                 let who = p
@@ -580,7 +640,7 @@ impl App {
                     return;
                 }
                 if let Some(p) = self.focused().and_then(|id| self.server.panes.get_mut(&id)) {
-                    p.scroll = 0;
+                    self.scroll_offsets.remove(&p.id);
                     if p.parser.screen().bracketed_paste() {
                         p.write(b"\x1b[200~");
                         p.write(text.as_bytes());
@@ -685,7 +745,7 @@ impl App {
         if bytes.is_empty() {
             return;
         }
-        p.scroll = 0;
+        self.scroll_offsets.remove(&p.id);
         p.ring = None;
         if k.code == KeyCode::Enter && p.exited.is_none() {
             p.idle_armed = true;
@@ -695,27 +755,28 @@ impl App {
 
     /// Keys while in scroll mode. Returns false to pass the key through.
     fn scroll_key(&mut self, k: &KeyEvent) -> bool {
-        let Some(p) = self.focused().and_then(|id| self.server.panes.get_mut(&id)) else {
+        let Some(p) = self.focused().and_then(|id| self.server.panes.get(&id)) else {
             return false;
         };
         let page = p.size.0 as usize;
+        let scroll = self.scroll_offsets.entry(p.id).or_default();
         match k.code {
-            KeyCode::Up | KeyCode::Char('k') => p.scroll += 1,
-            KeyCode::Down | KeyCode::Char('j') => p.scroll = p.scroll.saturating_sub(1),
-            KeyCode::PageUp | KeyCode::Char('b') => p.scroll += page,
+            KeyCode::Up | KeyCode::Char('k') => *scroll += 1,
+            KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_sub(1),
+            KeyCode::PageUp | KeyCode::Char('b') => *scroll += page,
             KeyCode::PageDown | KeyCode::Char('f') | KeyCode::Char(' ') => {
-                p.scroll = p.scroll.saturating_sub(page)
+                *scroll = scroll.saturating_sub(page)
             }
             KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => {
-                p.scroll += page / 2
+                *scroll += page / 2
             }
             KeyCode::Char('d') if k.modifiers.contains(KeyModifiers::CONTROL) => {
-                p.scroll = p.scroll.saturating_sub(page / 2)
+                *scroll = scroll.saturating_sub(page / 2)
             }
-            KeyCode::Char('g') | KeyCode::Home => p.scroll = usize::MAX / 2,
-            KeyCode::Char('G') | KeyCode::End => p.scroll = 0,
+            KeyCode::Char('g') | KeyCode::Home => *scroll = usize::MAX / 2,
+            KeyCode::Char('G') | KeyCode::End => *scroll = 0,
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => {
-                p.scroll = 0;
+                *scroll = 0;
                 self.scroll_mode = false;
             }
             _ => {
@@ -773,12 +834,10 @@ impl App {
                 }
             }
             Action::Zoom => {
-                if let Some(ws) = self.server.workspaces.get_mut(self.active) {
-                    ws.zoom = if ws.zoom.is_some() {
-                        None
-                    } else {
-                        Some(ws.focus)
-                    };
+                if let Some(id) = self.focused()
+                    && self.zoom.remove(&self.active).is_none()
+                {
+                    self.zoom.insert(self.active, id);
                 }
             }
             Action::NextWorkspace => {
@@ -1143,6 +1202,7 @@ impl App {
         {
             self.focus_pane(id);
         }
+        let scroll = self.scroll_offset(id);
         let Some(p) = self.server.panes.get_mut(&id) else {
             return;
         };
@@ -1150,7 +1210,7 @@ impl App {
         let mode = screen.mouse_protocol_mode();
         let wants = |need: vt100::MouseProtocolMode| mode as u8 >= need as u8;
         let forward = in_inner
-            && p.scroll == 0
+            && scroll == 0
             && match m.kind {
                 MouseEventKind::Down(_) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                     mode != vt100::MouseProtocolMode::None
@@ -1181,12 +1241,66 @@ impl App {
                         p.write(seq);
                     }
                 } else if up {
-                    p.scroll += 3;
+                    self.scroll_offsets.insert(id, scroll + 3);
                 } else {
-                    p.scroll = p.scroll.saturating_sub(3);
+                    self.scroll_offsets.insert(id, scroll.saturating_sub(3));
                 }
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    fn app_with_workspaces(panes: &[PaneId]) -> App {
+        let (tx, _) = std::sync::mpsc::channel();
+        let mut server = Server::new(Config::default(), tx, PathBuf::new(), None);
+        for &id in panes {
+            server.add_workspace(id, None, Rect::default());
+        }
+        App::new(server)
+    }
+
+    #[test]
+    fn closing_a_workspace_keeps_surviving_view_state() {
+        let mut app = app_with_workspaces(&[1, 2, 3]);
+        app.run(Action::Zoom);
+        app.scroll_offsets.insert(1, 4);
+        app.set_active(1);
+        app.run(Action::Zoom);
+        app.scroll_offsets.insert(2, 8);
+        app.set_active(2);
+        app.run(Action::Zoom);
+
+        app.close_pane(1);
+
+        assert_eq!(app.active, 1);
+        assert!(app.is_zoomed(3));
+        app.set_active(0);
+        assert!(app.is_zoomed(2));
+        assert_eq!(app.scroll_offset(2), 8);
+        assert_eq!(app.scroll_offset(1), 0);
+        assert_eq!(app.scroll_offset(3), 0);
+    }
+
+    #[test]
+    fn zoom_clears_when_focus_moves_or_the_zoomed_pane_closes() {
+        let mut app = app_with_workspaces(&[1]);
+        app.server.workspaces[0].root.split(1, 2, Split::Horizontal);
+        app.run(Action::Zoom);
+
+        app.focus_pane(1);
+        assert!(app.is_zoomed(1));
+        app.focus_pane(2);
+        assert!(app.zoom.is_empty());
+
+        app.run(Action::Zoom);
+        app.close_pane(2);
+        assert!(app.zoom.is_empty());
+        assert_eq!(app.focused(), Some(1));
     }
 }

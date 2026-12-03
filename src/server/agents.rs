@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use super::pane::AgentState;
+use super::session::AgentState;
 use super::state::{Server, ServerEffect};
 use crate::ipc::{Request, SpawnReq};
 use crate::layout::{PaneId, Split, inner};
@@ -32,9 +32,15 @@ impl Server {
             Request::Spawn(s) => {
                 let focus = s.focus;
                 match self.spawn_agent(s, active) {
-                    Ok(id) => {
-                        let activate = if focus { self.focus_pane(id) } else { None };
-                        effect = Some(ServerEffect::AgentSpawned { pane: id, activate });
+                    Ok((id, workspace)) => {
+                        if focus {
+                            self.workspaces[workspace].focus = id;
+                        }
+                        effect = Some(ServerEffect::AgentSpawned {
+                            pane: id,
+                            workspace,
+                            activate: focus,
+                        });
                         json!({ "ok": true, "pane": self.pane_json(id) })
                     }
                     Err(e) => err(e),
@@ -164,7 +170,7 @@ impl Server {
         ))
     }
 
-    fn spawn_agent(&mut self, req: SpawnReq, active: usize) -> Result<PaneId, String> {
+    fn spawn_agent(&mut self, req: SpawnReq, active: usize) -> Result<(PaneId, usize), String> {
         let a = self.cfg.agents.clone();
         if !a.enabled {
             return Err("agent tools are off (agents.enabled)".into());
@@ -228,12 +234,10 @@ impl Server {
             p.label = req.name.clone().filter(|n| !n.trim().is_empty());
         }
 
-        match target {
+        let workspace = match target {
             Some((wi, leaf, split)) => {
                 self.workspaces[wi].root.split(leaf, id, split);
-                if self.workspaces[wi].zoom.is_some() {
-                    self.workspaces[wi].zoom = None;
-                }
+                wi
             }
             None => {
                 let name = if own_tab {
@@ -241,10 +245,10 @@ impl Server {
                 } else {
                     Some(self.overflow_name(base_ws))
                 };
-                self.add_workspace(id, name, nominal);
+                self.add_workspace(id, name, nominal)
             }
-        }
-        Ok(id)
+        };
+        Ok((id, workspace))
     }
 
     fn overflow_name(&self, base_ws: usize) -> String {

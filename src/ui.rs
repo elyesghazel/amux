@@ -11,7 +11,7 @@ use crate::app::{App, Confirm, MAX_AGENT_ROWS, Overlay};
 use crate::keys::describe;
 use crate::layout::inner;
 use crate::server::WsState;
-use crate::server::pane::{Pane, RingKind, shorten_path};
+use crate::server::session::{RingKind, Session, shorten_path};
 use crate::settings;
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -410,8 +410,8 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
 }
 
 /// State icon for an agent row: spinner, ring dot, cross.
-fn agent_icon(app: &App, p: &Pane) -> (&'static str, Style) {
-    use crate::server::pane::AgentState::*;
+fn agent_icon(app: &App, p: &Session) -> (&'static str, Style) {
+    use crate::server::session::AgentState::*;
     let pal = &app.pal;
     match (&p.ring, p.state) {
         (Some(r), _) if r.kind == RingKind::Attention => {
@@ -428,10 +428,10 @@ fn agent_icon(app: &App, p: &Pane) -> (&'static str, Style) {
     }
 }
 
-fn draw_pane(f: &mut Frame, app: &App, p: &Pane, rect: Rect) {
+fn draw_pane(f: &mut Frame, app: &App, p: &Session, rect: Rect) {
     let pal = &app.pal;
-    let ws = &app.server.workspaces[app.active];
-    let focused = ws.focus == p.id;
+    let focused = app.focused() == Some(p.id);
+    let scroll = app.scroll_offset(p.id);
     let (color, ringing) = match &p.ring {
         Some(r) if r.kind == RingKind::Attention => (ring_color(app), true),
         Some(_) => (pal.done, true),
@@ -480,7 +480,7 @@ fn draw_pane(f: &mut Frame, app: &App, p: &Pane, rect: Rect) {
             Style::default().fg(pal.working),
         ));
     }
-    if ws.zoom == Some(p.id) {
+    if app.is_zoomed(p.id) {
         title.push(Span::styled(" ZOOM", Style::default().fg(pal.working)));
     }
     title.push(Span::raw(" "));
@@ -529,10 +529,10 @@ fn draw_pane(f: &mut Frame, app: &App, p: &Pane, rect: Rect) {
             ))
             .right_aligned(),
         );
-    } else if p.scroll > 0 {
+    } else if scroll > 0 {
         block = block.title_bottom(
             Line::from(Span::styled(
-                format!(" ↑ {} lines · q to leave ", p.scroll),
+                format!(" ↑ {scroll} lines · q to leave "),
                 Style::default().fg(pal.working),
             ))
             .right_aligned(),
@@ -545,7 +545,7 @@ fn draw_pane(f: &mut Frame, app: &App, p: &Pane, rect: Rect) {
 
     let overlay_open = !matches!(app.overlay, Overlay::None);
     let screen = p.parser.screen();
-    if focused && !overlay_open && p.scroll == 0 && !screen.hide_cursor() && p.exited.is_none() {
+    if focused && !overlay_open && scroll == 0 && !screen.hide_cursor() && p.exited.is_none() {
         let (row, col) = screen.cursor_position();
         if row < ir.height && col < ir.width {
             f.set_cursor_position((ir.x + col, ir.y + row));

@@ -241,7 +241,7 @@ fn run(
         if dirty && last_draw.elapsed() >= Duration::from_millis(12) {
             let size = terminal.size()?;
             app.layout(Rect::new(0, 0, size.width, size.height));
-            terminal.draw(|f| ui::draw(f, app))?;
+            terminal.draw(|f| app.with_scrollback(|app| ui::draw(f, app)))?;
             last_draw = Instant::now();
             dirty = false;
         }

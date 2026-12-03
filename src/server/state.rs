@@ -10,15 +10,15 @@ use crate::event::AppEvent;
 use crate::ipc::{ClaudeFiles, NotifyMsg};
 use crate::layout::{Node, PaneId};
 
-use super::pane::{AgentState, Pane, RingKind, SpawnSpec, shorten_path};
+use super::session::{AgentState, RingKind, Session, SpawnSpec, shorten_path};
 
 const DEFAULT_NOMINAL: Rect = Rect::new(0, 0, 160, 48);
 
 pub struct Workspace {
     pub name: Option<String>,
     pub root: Node,
+    /// Last focused pane, used for workspace metadata and request defaults.
     pub focus: PaneId,
-    pub zoom: Option<PaneId>,
     /// Last outer area reported by the client, used for agent placement.
     pub nominal: Rect,
 }
@@ -42,17 +42,19 @@ pub struct RingEvent {
 pub enum ServerEffect {
     Ring(RingEvent),
     Closed {
+        pane: PaneId,
         removed_workspace: Option<usize>,
     },
     AgentSpawned {
         pane: PaneId,
-        activate: Option<usize>,
+        workspace: usize,
+        activate: bool,
     },
 }
 
 pub struct Server {
     pub cfg: Config,
-    pub panes: HashMap<PaneId, Pane>,
+    pub panes: HashMap<PaneId, Session>,
     pub workspaces: Vec<Workspace>,
     pub claude: Option<ClaudeFiles>,
     next_pane: PaneId,
@@ -91,7 +93,6 @@ impl Server {
             name,
             root: Node::Leaf(id),
             focus: id,
-            zoom: None,
             nominal,
         });
         self.workspaces.len() - 1
@@ -99,9 +100,7 @@ impl Server {
 
     pub fn focus_pane(&mut self, id: PaneId) -> Option<usize> {
         let wi = self.ws_of(id)?;
-        let ws = &mut self.workspaces[wi];
-        ws.focus = id;
-        ws.zoom = ws.zoom.filter(|z| *z == id);
+        self.workspaces[wi].focus = id;
         Some(wi)
     }
 
@@ -192,7 +191,7 @@ impl Server {
         } else {
             preset.name.as_str()
         };
-        let mut p = Pane::spawn(
+        let mut p = Session::spawn(
             id,
             label,
             SpawnSpec {
@@ -222,7 +221,6 @@ impl Server {
             name,
             root,
             focus,
-            zoom,
             nominal,
         } = ws;
         let removed_workspace = match root.remove(id) {
@@ -230,14 +228,12 @@ impl Server {
                 let mut ids = vec![];
                 root.panes(&mut ids);
                 let focus = if focus == id { ids[0] } else { focus };
-                let zoom = zoom.filter(|z| *z != id);
                 self.workspaces.insert(
                     wi,
                     Workspace {
                         name,
                         root,
                         focus,
-                        zoom,
                         nominal,
                     },
                 );
@@ -245,7 +241,10 @@ impl Server {
             }
             None => Some(wi),
         };
-        Some(ServerEffect::Closed { removed_workspace })
+        Some(ServerEffect::Closed {
+            pane: id,
+            removed_workspace,
+        })
     }
 
     pub(super) fn ws_of(&self, id: PaneId) -> Option<usize> {
