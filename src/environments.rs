@@ -4,10 +4,14 @@
 //! default = "vps"
 //!
 //! [vps]
+//! url = "https://vps.tail1234.ts.net"
+//!
+//! [tunnel]
 //! url = "ws://127.0.0.1:7878"
 //! ```
 //!
-//! The local daemon (the Unix socket) is the implicit environment `local`. A
+//! `https://` / `wss://` URLs attach over TLS (e.g. behind `tailscale serve`);
+//! plain `http://` / `ws://` is accepted for loopback hosts only. The local daemon (the Unix socket) is the implicit environment `local`. A
 //! selected environment that is unknown or unreachable is an error; the client
 //! never falls back to another environment or to the local daemon.
 
@@ -18,6 +22,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
+
+use crate::transport::RemoteUrl;
 
 /// The implicit environment that means the local daemon socket.
 pub const LOCAL: &str = "local";
@@ -118,10 +124,11 @@ fn check_name(name: &str) -> Result<()> {
 /// comments). An existing entry must already point at the same daemon.
 pub fn add(path: &Path, name: &str, url: &str) -> Result<()> {
     check_name(name)?;
+    let parsed = RemoteUrl::parse(url)?;
     let envs = Environments::load_from(path)?;
     if let Some(existing) = envs.envs.get(name) {
         ensure!(
-            crate::pairing::authority(&existing.url)? == crate::pairing::authority(url)?,
+            RemoteUrl::parse(&existing.url)? == parsed,
             "environment '{name}' already points at {}; edit {} to change it",
             existing.url,
             path.display()
@@ -159,8 +166,8 @@ pub fn list(args: &[String]) -> Result<()> {
         "unix socket (perch -L ENV)"
     );
     for (name, env) in &envs.envs {
-        let token = match crate::pairing::authority(&env.url) {
-            Ok(authority) if crate::pairing::load_token(&authority).is_ok() => "saved",
+        let token = match RemoteUrl::parse(&env.url) {
+            Ok(url) if crate::pairing::load_token(&url.authority()).is_ok() => "saved",
             Ok(_) => "missing",
             Err(_) => "bad url",
         };
@@ -255,11 +262,17 @@ url = "http://127.0.0.1:7979/"
         add(&path, "pi", "ws://127.0.0.1:7000").unwrap();
         add(&path, "vps", "http://127.0.0.1:7878/").unwrap();
         assert!(add(&path, "vps", "ws://127.0.0.1:9999").is_err());
+        add(&path, "ts", "https://box.tail1234.ts.net").unwrap();
+        add(&path, "ts", "wss://box.tail1234.ts.net/").unwrap();
+        // Same host:port but TLS vs plain: a different daemon.
+        assert!(add(&path, "pi", "wss://127.0.0.1:7000").is_err());
+        assert!(add(&path, "lan", "ws://192.168.1.5:7878").is_err());
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.starts_with(FILE), "comments survive");
         let envs = Environments::parse(&text).unwrap();
         assert_eq!(envs.envs["pi"].url, "ws://127.0.0.1:7000");
-        assert_eq!(envs.envs.len(), 3);
+        assert_eq!(envs.envs["ts"].url, "https://box.tail1234.ts.net");
+        assert_eq!(envs.envs.len(), 4);
         add(&dir.path().join("new.toml"), "vps", "ws://127.0.0.1:1").unwrap();
     }
 }

@@ -182,6 +182,35 @@ For a separate environment, install `contrib/systemd/perch@.service` in the same
 directory, enable it with `systemctl --user enable --now perch@work`, and attach
 with `perch -L work`.
 
+### Remote access via tailscale serve
+
+The daemon only listens on loopback and never speaks TLS itself. `tailscale serve`
+terminates TLS with a valid certificate for `https://<machine>.<tailnet>.ts.net`
+and forwards to it. On the server, in `~/.config/perch/config.toml`:
+
+```toml
+[server]
+listen = "127.0.0.1:7878"
+public_url = "https://<machine>.<tailnet>.ts.net"
+```
+
+```sh
+systemctl --user restart perch
+tailscale serve --bg --https=443 http://127.0.0.1:7878
+perch pair --label laptop          # prints a single-use code
+```
+
+On the client:
+
+```sh
+perch pair --redeem CODE -e vps --url https://<machine>.<tailnet>.ts.net
+perch -e vps
+```
+
+The client verifies the certificate against the webpki roots; there is no
+insecure flag. Plain `http://` / `ws://` URLs are accepted for 127.0.0.1, ::1
+and localhost only, so a device token never crosses the network unencrypted.
+
 ## Config
 
 `~/.config/perch/config.toml`. Every key is optional, `perch config default` prints all of them. Most can be changed live in the settings (`ctrl+b s`) and saved with `s`.

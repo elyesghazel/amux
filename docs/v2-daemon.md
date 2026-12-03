@@ -118,7 +118,11 @@ WebSocket everywhere: tokio-tungstenite over a `UnixStream` locally, axum on TCP
 The daemon is a remote shell. One auth or Origin bug means remote code execution on the VPS.
 
 - **Unix socket:** 0700 directory plus an `SO_PEERCRED` uid check, no token needed.
-- **TCP is off by default.** It is enabled with `[server] listen = "127.0.0.1:7878"`. The recommended remote path is `tailscale serve --bg --https=<port> 7878`: real TLS (iOS needs a secure context for notifications and the clipboard), and it stays inside the tailnet. No TLS in the daemon for v2.0; rustls is optional later.
+- **TCP is off by default.** It is enabled with `[server] listen = "127.0.0.1:7878"`. The recommended remote path is `tailscale serve`: real TLS (iOS needs a secure context for notifications and the clipboard), and it stays inside the tailnet. No TLS in the daemon for v2.0.
+- **TLS client.** The CLI/TUI client speaks TLS itself (rustls with the webpki roots, blocking IO, verification always on, no insecure flag): `https://` for the pairing POST, `wss://` for attach; an environment `url = "https://host"` attaches to `wss://host/`, like `http` maps to `ws`. Plain `http://` / `ws://` is refused before any network IO unless the host is 127.0.0.1, ::1 or localhost (and a plain connection only goes to loopback addresses), so the device token never crosses a network in the clear. Idle detection, connect timeout, reconnect with backoff and token re-auth run unchanged over TLS.
+- **Remote via tailscale serve, how-to:**
+  - Server: `[server] listen = "127.0.0.1:7878"` and `public_url = "https://<machine>.<tailnet>.ts.net"` in `config.toml` (the public URL's host joins the `Host` allowlist and its origin the `Origin` allowlist), then `tailscale serve --bg --https=443 http://127.0.0.1:7878` and `perch pair --label laptop`.
+  - Client: `perch pair --redeem CODE -e vps --url https://<machine>.<tailnet>.ts.net`, then `perch -e vps`.
 - **Pairing:**
   - `perch pair` prints a one-time code and a QR code for `https://host/#pair=CODE` (5 minutes, single use, invalidated after 5 wrong guesses; misses are also rate-limited overall).
   - The client exchanges it for a 256-bit device token, stored hashed in `~/.local/state/perch/devices.toml`, managed with `perch devices ls|revoke`.

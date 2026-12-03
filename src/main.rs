@@ -87,8 +87,9 @@ usage:
   perch connect ENV [PRESET]  ~/.config/perch/environments.toml (default =
                              \"ENV\" there picks one for plain perch)
   perch envs                  list environments ('local' is the socket)
-  perch --url ws://HOST:PORT [PRESET]
-                             attach to a paired daemon over loopback TCP
+  perch --url https://HOST [PRESET]
+                             attach to a paired daemon over TLS (wss), or
+                             ws://127.0.0.1:PORT over loopback TCP
   perch kill-server [-L ENV]  stop the daemon and close its panes
   perch --show-keys ...       caption every hotkey you press (for demos)
 
@@ -116,7 +117,7 @@ agents:
 devices (needs [server] listen = \"127.0.0.1:7878\" and perch serve):
   perch pair --label NAME [--scope full|view]
                              print a single-use pairing code and QR (5 min)
-  perch pair --redeem CODE (-e ENV | --url http://127.0.0.1:PORT) [--label NAME]
+  perch pair --redeem CODE (-e ENV | --url https://HOST) [--label NAME]
                              exchange a code for a device token; with -e
                              the url is read from (or added to) that env
   perch devices ls            paired devices
@@ -291,11 +292,11 @@ fn real_main() -> Result<()> {
             } else {
                 format!("environment '{name}' ({url})")
             };
-            let authority = pairing::authority(&url).with_context(|| what.clone())?;
-            let token = pairing::load_token(&authority).with_context(|| {
+            let url = transport::RemoteUrl::parse(&url).with_context(|| what.clone())?;
+            let token = pairing::load_token(&url.authority()).with_context(|| {
                 format!("{what} is not paired: run perch pair --redeem CODE -e {name}")
             })?;
-            let endpoint = transport::Endpoint::Remote { token, authority };
+            let endpoint = transport::Endpoint::Remote { token, url };
             let stream = endpoint
                 .connect()
                 .with_context(|| format!("cannot reach {what}"))?;

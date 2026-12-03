@@ -923,7 +923,7 @@ mod tcp {
 
     fn attach(authority: &str, token: &str) -> WebSocket<Stream> {
         let endpoint = Endpoint::Remote {
-            authority: authority.to_owned(),
+            url: transport::RemoteUrl::parse(&format!("ws://{authority}")).unwrap(),
             token: token.to_owned(),
         };
         let (socket, _) = transport::open_client(endpoint.connect().unwrap(), &endpoint).unwrap();
@@ -1387,7 +1387,7 @@ mod tcp {
 
         // Without the token there is no resume at all.
         let endpoint = Endpoint::Remote {
-            authority: authority.clone(),
+            url: transport::RemoteUrl::parse(&format!("ws://{authority}")).unwrap(),
             token: "A".repeat(43),
         };
         let Err(error) = transport::open_client(endpoint.connect().unwrap(), &endpoint) else {
@@ -1471,7 +1471,7 @@ mod tcp {
         let (token, authority) = pair(&daemon, "laptop", "full");
         let link = Link::new(listener, authority);
         let endpoint = Endpoint::Remote {
-            authority: link.authority.clone(),
+            url: transport::RemoteUrl::parse(&format!("ws://{}", link.authority)).unwrap(),
             token,
         };
         let (send, events) = transport::attach(endpoint.connect().unwrap(), endpoint).unwrap();

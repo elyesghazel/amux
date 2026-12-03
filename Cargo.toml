@@ -34,7 +34,9 @@ vt100 = "0.18"
 base64 = "0.22"
 getrandom = { version = "0.3", features = ["std"] }
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 sha2 = "0.10"
 subtle = "2.6"
 tempfile = "3"
 tungstenite = "0.29"
+webpki-roots = "1"

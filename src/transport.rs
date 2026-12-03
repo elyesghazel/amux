@@ -1,14 +1,16 @@
 //! WebSocket framing shared by the listeners and the TUI.
 
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv6Addr, Shutdown, TcpStream, ToSocketAddrs};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use serde::Serialize;
 use tungstenite::client::IntoClientRequest;
 use tungstenite::http::HeaderValue;
@@ -106,10 +108,14 @@ pub fn decode_server(message: Message) -> Result<ServerMsg> {
     }
 }
 
-/// A connected daemon socket: the local Unix socket or a loopback TCP connection.
+type TlsStream = StreamOwned<ClientConnection, TcpStream>;
+
+/// A connected daemon socket: the local Unix socket, a loopback TCP
+/// connection, or TLS to a remote daemon (e.g. behind `tailscale serve`).
 pub enum Stream {
     Unix(UnixStream),
     Tcp(TcpStream),
+    Tls(Box<TlsStream>),
 }
 
 impl Stream {
@@ -117,6 +123,12 @@ impl Stream {
         Ok(match self {
             Self::Unix(stream) => Self::Unix(stream.try_clone()?),
             Self::Tcp(stream) => Self::Tcp(stream.try_clone()?),
+            Self::Tls(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "a TLS stream cannot be cloned",
+                ));
+            }
         })
     }
 
@@ -124,6 +136,7 @@ impl Stream {
         match self {
             Self::Unix(stream) => stream.set_read_timeout(timeout),
             Self::Tcp(stream) => stream.set_read_timeout(timeout),
+            Self::Tls(stream) => stream.get_ref().set_read_timeout(timeout),
         }
     }
 
@@ -131,6 +144,7 @@ impl Stream {
         match self {
             Self::Unix(stream) => stream.set_write_timeout(timeout),
             Self::Tcp(stream) => stream.set_write_timeout(timeout),
+            Self::Tls(stream) => stream.get_ref().set_write_timeout(timeout),
         }
     }
 
@@ -138,6 +152,7 @@ impl Stream {
         match self {
             Self::Unix(stream) => stream.set_nonblocking(nonblocking),
             Self::Tcp(stream) => stream.set_nonblocking(nonblocking),
+            Self::Tls(stream) => stream.get_ref().set_nonblocking(nonblocking),
         }
     }
 
@@ -145,6 +160,7 @@ impl Stream {
         match self {
             Self::Unix(stream) => stream.shutdown(how),
             Self::Tcp(stream) => stream.shutdown(how),
+            Self::Tls(stream) => stream.get_ref().shutdown(how),
         }
     }
 }
@@ -166,6 +182,7 @@ impl Read for Stream {
         match self {
             Self::Unix(stream) => stream.read(buf),
             Self::Tcp(stream) => stream.read(buf),
+            Self::Tls(stream) => stream.read(buf),
         }
     }
 }
@@ -175,6 +192,7 @@ impl Write for Stream {
         match self {
             Self::Unix(stream) => stream.write(buf),
             Self::Tcp(stream) => stream.write(buf),
+            Self::Tls(stream) => stream.write(buf),
         }
     }
 
@@ -182,11 +200,191 @@ impl Write for Stream {
         match self {
             Self::Unix(stream) => stream.flush(),
             Self::Tcp(stream) => stream.flush(),
+            Self::Tls(stream) => stream.flush(),
         }
     }
 }
 
-/// Where a client attaches: the environment's socket, or a paired daemon over TCP.
+/// The rustls client config: webpki roots, verification always on.
+fn tls_config() -> Arc<ClientConfig> {
+    static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let roots = RootCertStore {
+                roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+            };
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            Arc::new(
+                ClientConfig::builder_with_provider(provider)
+                    .with_safe_default_protocol_versions()
+                    .expect("ring supports the default TLS versions")
+                    .with_root_certificates(roots)
+                    .with_no_client_auth(),
+            )
+        })
+        .clone()
+}
+
+/// A paired daemon's URL. `https://` / `wss://` reach it through TLS (e.g.
+/// `tailscale serve`); plain `http://` / `ws://` is allowed for loopback
+/// hosts only, so a device token never crosses a network in the clear.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteUrl {
+    tls: bool,
+    /// Lowercase host as written in the URL, IPv6 in brackets.
+    host: String,
+    port: u16,
+}
+
+impl RemoteUrl {
+    pub fn parse(url: &str) -> Result<Self> {
+        let url = url.trim();
+        let usage = || {
+            format!(
+                "'{url}': use https://HOST[:PORT] (e.g. tailscale serve) or http://127.0.0.1:PORT"
+            )
+        };
+        let (scheme, rest) = url.split_once("://").with_context(usage)?;
+        let tls = match scheme.to_ascii_lowercase().as_str() {
+            "https" | "wss" => true,
+            "http" | "ws" => false,
+            _ => bail!(usage()),
+        };
+        let authority = rest.split('/').next().unwrap_or_default();
+        ensure!(
+            !authority.is_empty() && !authority.contains(['?', '#', '@']),
+            "'{url}' has no host[:port]"
+        );
+        let (host, port) = match authority.strip_prefix('[') {
+            Some(bracketed) => {
+                let (ip, tail) = bracketed
+                    .split_once(']')
+                    .with_context(|| format!("'{url}': unclosed IPv6 bracket"))?;
+                ip.parse::<Ipv6Addr>()
+                    .with_context(|| format!("'{url}': bad IPv6 address"))?;
+                let port = match tail {
+                    "" => None,
+                    tail => Some(tail.strip_prefix(':').with_context(usage)?),
+                };
+                (format!("[{ip}]"), port)
+            }
+            None => match authority.split_once(':') {
+                Some((host, port)) => (host.to_owned(), Some(port)),
+                None => (authority.to_owned(), None),
+            },
+        };
+        ensure!(!host.is_empty(), "'{url}' has no host");
+        let port = match port {
+            Some(port) => port
+                .parse::<u16>()
+                .ok()
+                .filter(|port| *port != 0)
+                .with_context(|| format!("'{url}': bad port '{port}'"))?,
+            None if tls => 443,
+            None => 80,
+        };
+        let parsed = Self {
+            tls,
+            host: host.to_ascii_lowercase(),
+            port,
+        };
+        ensure!(
+            parsed.tls || parsed.loopback(),
+            "refusing to send a device token over plain {scheme}:// to {host}: without TLS \
+             only 127.0.0.1, ::1 and localhost are allowed; use https://{host} (e.g. behind \
+             tailscale serve)"
+        );
+        Ok(parsed)
+    }
+
+    fn default_port(&self) -> u16 {
+        if self.tls { 443 } else { 80 }
+    }
+
+    /// `host[:port]`, the port left out when it is the scheme's default: the
+    /// `Host` header, and the key the device token is saved under.
+    pub fn authority(&self) -> String {
+        if self.port == self.default_port() {
+            self.host.clone()
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+
+    /// The host without IPv6 brackets, for DNS, SNI and certificate checks.
+    fn bare_host(&self) -> &str {
+        self.host.trim_start_matches('[').trim_end_matches(']')
+    }
+
+    fn loopback(&self) -> bool {
+        self.host == "localhost"
+            || self
+                .bare_host()
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    }
+
+    /// The WebSocket URL: `https` maps to `wss`, `http` to `ws`.
+    pub fn ws_url(&self) -> String {
+        let scheme = if self.tls { "wss" } else { "ws" };
+        format!("{scheme}://{}/", self.authority())
+    }
+
+    /// Connect with a bounded timeout, so a dead network cannot hang a
+    /// reconnect for the kernel's minutes-long SYN retries. With TLS, a
+    /// verified handshake completes before this returns.
+    pub fn connect(&self) -> io::Result<Stream> {
+        let mut last = io::Error::new(io::ErrorKind::NotFound, "no address");
+        let mut connected = None;
+        for addr in (self.bare_host(), self.port).to_socket_addrs()? {
+            // A plain link never leaves the machine, even if `localhost`
+            // resolves somewhere else.
+            if !self.tls && !addr.ip().is_loopback() {
+                last = io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("{} resolved to non-loopback {addr} without TLS", self.host),
+                );
+                continue;
+            }
+            match TcpStream::connect_timeout(&addr, HANDSHAKE_TIMEOUT) {
+                Ok(stream) => {
+                    connected = Some(stream);
+                    break;
+                }
+                Err(error) => last = error,
+            }
+        }
+        let mut stream = connected.ok_or(last)?;
+        stream.set_nodelay(true)?;
+        if !self.tls {
+            return Ok(Stream::Tcp(stream));
+        }
+        let name = ServerName::try_from(self.bare_host().to_owned())
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        let mut conn = ClientConnection::new(tls_config(), name).map_err(io::Error::other)?;
+        stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+        stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
+        while conn.is_handshaking() {
+            conn.complete_io(&mut stream).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("TLS handshake with {}: {error}", self.host),
+                )
+            })?;
+        }
+        Ok(Stream::Tls(Box::new(StreamOwned::new(conn, stream))))
+    }
+}
+
+impl std::fmt::Display for RemoteUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let scheme = if self.tls { "https" } else { "http" };
+        write!(f, "{scheme}://{}", self.authority())
+    }
+}
+
+/// Where a client attaches: the environment's socket, or a paired daemon over
+/// loopback TCP or TLS.
 #[derive(Clone)]
 pub enum Endpoint {
     Local {
@@ -194,8 +392,7 @@ pub enum Endpoint {
         path: PathBuf,
     },
     Remote {
-        /// `host:port` of the loopback listener.
-        authority: String,
+        url: RemoteUrl,
         /// Sent as `Authorization: Bearer`, never in the URL.
         token: String,
     },
@@ -212,21 +409,7 @@ impl Endpoint {
     pub fn connect(&self) -> io::Result<Stream> {
         match self {
             Self::Local { path, .. } => UnixStream::connect(path).map(Stream::Unix),
-            Self::Remote { authority, .. } => {
-                // Bounded, so a dead network cannot hang a reconnect for the
-                // kernel's minutes-long SYN retries.
-                let mut last = io::Error::new(io::ErrorKind::NotFound, "no address");
-                for addr in authority.as_str().to_socket_addrs()? {
-                    match TcpStream::connect_timeout(&addr, HANDSHAKE_TIMEOUT) {
-                        Ok(stream) => {
-                            stream.set_nodelay(true)?;
-                            return Ok(Stream::Tcp(stream));
-                        }
-                        Err(error) => last = error,
-                    }
-                }
-                Err(last)
-            }
+            Self::Remote { url, .. } => url.connect(),
         }
     }
 
@@ -237,8 +420,8 @@ impl Endpoint {
     fn request(&self) -> Result<tungstenite::handshake::client::Request> {
         match self {
             Self::Local { .. } => Ok("ws://localhost/".into_client_request()?),
-            Self::Remote { authority, token } => {
-                let mut request = format!("ws://{authority}/").into_client_request()?;
+            Self::Remote { url, token } => {
+                let mut request = url.ws_url().into_client_request()?;
                 let mut value = HeaderValue::from_str(&format!("Bearer {token}"))?;
                 value.set_sensitive(true);
                 request.headers_mut().insert("authorization", value);
@@ -482,5 +665,130 @@ mod tests {
         assert!(error.to_string().contains("no frame"), "{error:#}");
         assert!(started.elapsed() < Duration::from_secs(1));
         peer.join().unwrap();
+    }
+
+    #[test]
+    fn https_maps_to_wss_and_http_to_ws() {
+        let url = RemoteUrl::parse("https://box.tail1234.ts.net").unwrap();
+        assert_eq!(url.ws_url(), "wss://box.tail1234.ts.net/");
+        assert_eq!(url.authority(), "box.tail1234.ts.net");
+        assert_eq!(url.to_string(), "https://box.tail1234.ts.net");
+        // wss, a trailing path, case and the default port all name the same daemon.
+        assert_eq!(
+            RemoteUrl::parse("WSS://Box.tail1234.ts.net:443/").unwrap(),
+            url
+        );
+        let port = RemoteUrl::parse("https://box.tail1234.ts.net:8443").unwrap();
+        assert_eq!(port.ws_url(), "wss://box.tail1234.ts.net:8443/");
+        assert_eq!(port.authority(), "box.tail1234.ts.net:8443");
+        assert_ne!(port, url);
+
+        let plain = RemoteUrl::parse("http://127.0.0.1:7878/").unwrap();
+        assert_eq!(plain.ws_url(), "ws://127.0.0.1:7878/");
+        assert_eq!(plain.authority(), "127.0.0.1:7878");
+        assert_eq!(RemoteUrl::parse("ws://127.0.0.1:7878").unwrap(), plain);
+        // TLS and plain on the same host:port are different daemons.
+        assert_ne!(RemoteUrl::parse("https://127.0.0.1:7878").unwrap(), plain);
+    }
+
+    #[test]
+    fn plain_ws_to_a_non_loopback_host_is_refused() {
+        for url in [
+            "ws://box.tail1234.ts.net:7878",
+            "http://example.com",
+            "http://100.64.0.1:7878",
+            "ws://10.0.0.2:7878/",
+            "ws://[2001:db8::1]:7878",
+            "http://localhost.example.com:7878",
+        ] {
+            let error = RemoteUrl::parse(url).unwrap_err().to_string();
+            assert!(
+                error.contains("refusing to send a device token"),
+                "{url}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn plain_ws_to_loopback_is_still_allowed() {
+        for url in [
+            "ws://127.0.0.1:7878",
+            "http://127.0.0.1:7878/",
+            "http://localhost:7878",
+            "ws://[::1]:7878",
+        ] {
+            let parsed = RemoteUrl::parse(url).unwrap();
+            assert!(!parsed.tls, "{url}");
+        }
+        assert_eq!(
+            RemoteUrl::parse("ws://[::1]:7878").unwrap().ws_url(),
+            "ws://[::1]:7878/"
+        );
+    }
+
+    #[test]
+    fn malformed_urls_are_refused() {
+        for url in [
+            "127.0.0.1:7878",
+            "ftp://127.0.0.1:1",
+            "https://",
+            "https://:443",
+            "http://user@127.0.0.1:1",
+            "https://host:0",
+            "https://host:http",
+            "ws://[::1:7878",
+        ] {
+            assert!(RemoteUrl::parse(url).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn remote_request_uses_wss_and_a_bearer_header() {
+        let endpoint = Endpoint::Remote {
+            url: RemoteUrl::parse("https://box.tail1234.ts.net").unwrap(),
+            token: "t".into(),
+        };
+        let request = endpoint.request().unwrap();
+        assert_eq!(request.uri().to_string(), "wss://box.tail1234.ts.net/");
+        assert_eq!(request.headers()["host"], "box.tail1234.ts.net");
+        assert!(request.headers()["authorization"].is_sensitive());
+    }
+
+    /// Live: a verified rustls handshake and a WebSocket round trip against a
+    /// public wss endpoint. `cargo test -- --ignored live_`
+    #[test]
+    #[ignore = "needs the internet"]
+    fn live_wss_round_trip_over_verified_tls() {
+        let url = RemoteUrl::parse("wss://echo.websocket.org").unwrap();
+        let stream = url.connect().unwrap();
+        assert!(matches!(stream, Stream::Tls(_)));
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (mut socket, response) = tungstenite::client(url.ws_url(), stream).unwrap();
+        assert_eq!(response.status(), 101);
+        socket.send(Message::text("perch tls check")).unwrap();
+        for _ in 0..4 {
+            if let Message::Text(text) = socket.read().unwrap()
+                && text.as_str() == "perch tls check"
+            {
+                println!("echoed over verified TLS: {text}");
+                return;
+            }
+        }
+        panic!("no echo");
+    }
+
+    /// Live: a certificate that does not chain to a webpki root is refused.
+    #[test]
+    #[ignore = "needs the internet"]
+    fn live_self_signed_certificate_is_refused() {
+        let error = RemoteUrl::parse("https://self-signed.badssl.com")
+            .unwrap()
+            .connect()
+            .err()
+            .expect("an untrusted certificate must fail the handshake");
+        println!("{error}");
+        assert!(error.to_string().contains("TLS handshake"), "{error}");
     }
 }

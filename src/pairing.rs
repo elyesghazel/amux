@@ -3,8 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, Permissions};
-use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -18,6 +17,7 @@ use serde_json::{Value, json};
 use crate::auth::Scope;
 use crate::environments;
 use crate::ipc::{self, Request};
+use crate::transport::RemoteUrl;
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -34,7 +34,7 @@ fn flag(args: &[String], name: &str) -> Result<Option<String>> {
 
 pub fn pair(args: &[String]) -> Result<()> {
     const USAGE: &str = "usage: perch pair --label NAME [--scope full|view]\n       \
-                         perch pair --redeem CODE (-e ENV | --url http://127.0.0.1:PORT) [--label NAME]";
+                         perch pair --redeem CODE (-e ENV | --url https://HOST) [--label NAME]";
     let label = flag(args, "--label")?;
     if let Some(code) = flag(args, "--redeem")? {
         let url = flag(args, "--url")?;
@@ -48,7 +48,7 @@ pub fn pair(args: &[String]) -> Result<()> {
                     (Some(known), None) => known.url,
                     (Some(known), Some(url)) => {
                         ensure!(
-                            authority(&known.url)? == authority(&url)?,
+                            RemoteUrl::parse(&known.url)? == RemoteUrl::parse(&url)?,
                             "environment '{env}' points at {}, not {url}",
                             known.url
                         );
@@ -56,7 +56,7 @@ pub fn pair(args: &[String]) -> Result<()> {
                     }
                     (None, Some(url)) => url,
                     (None, None) => bail!(
-                        "no environment '{env}' in {}: pass --url http://127.0.0.1:PORT to add it",
+                        "no environment '{env}' in {}: pass --url https://HOST to add it",
                         path.display()
                     ),
                 }
@@ -158,29 +158,33 @@ fn ago(now: u64, at: u64) -> String {
     }
 }
 
-/// `host:port` from `http://host:port[/]` or `ws://host:port[/]`. This client
-/// speaks plain HTTP only, so it is for the loopback listener itself.
-pub fn authority(url: &str) -> Result<String> {
-    let url = url.trim();
-    let rest = ["http://", "ws://"]
-        .iter()
-        .find_map(|scheme| url.strip_prefix(scheme))
-        .with_context(|| {
-            format!("'{url}': use http://127.0.0.1:PORT or ws://127.0.0.1:PORT (no TLS client yet)")
-        })?;
-    let authority = rest.split('/').next().unwrap_or_default();
-    ensure!(
-        !authority.is_empty() && !authority.contains(['?', '#', '@']),
-        "'{url}' has no host:port"
-    );
-    Ok(authority.to_owned())
+/// Read until the server closes. A TLS peer that closes without close_notify
+/// (common behind proxies) ends the response too, once something arrived.
+fn read_response(stream: &mut impl Read) -> Result<String> {
+    let mut response = Vec::new();
+    let mut chunk = [0; 8192];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => response.extend_from_slice(&chunk[..n]),
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == ErrorKind::UnexpectedEof && !response.is_empty() => {
+                break;
+            }
+            Err(error) => return Err(error).context("reading the pairing reply"),
+        }
+    }
+    Ok(String::from_utf8_lossy(&response).into_owned())
 }
 
 fn redeem(code: &str, url: &str, label: Option<&str>) -> Result<()> {
-    let authority = authority(url)?;
+    // Parsed first: a plain URL to another machine is refused before any IO.
+    let target = RemoteUrl::parse(url)?;
+    let authority = target.authority();
     let body = json!({"code": code, "label": label.unwrap_or("perch")}).to_string();
-    let mut stream =
-        TcpStream::connect(&authority).with_context(|| format!("connecting {authority}"))?;
+    let mut stream = target
+        .connect()
+        .with_context(|| format!("connecting {target}"))?;
     stream.set_read_timeout(Some(HTTP_TIMEOUT))?;
     stream.set_write_timeout(Some(HTTP_TIMEOUT))?;
     write!(
@@ -189,8 +193,8 @@ fn redeem(code: &str, url: &str, label: Option<&str>) -> Result<()> {
          Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )?;
-    let mut response = String::new();
-    stream.read_to_string(&mut response)?;
+    stream.flush()?;
+    let response = read_response(&mut stream)?;
     let status: u16 = response
         .split_whitespace()
         .nth(1)
@@ -318,7 +322,7 @@ pub fn load_token(authority: &str) -> Result<String> {
             Ok(token)
         }
         None => bail!(
-            "no device token for {authority} in {}: run perch pair --redeem CODE --url http://{authority} (or -e ENV)",
+            "no device token for {authority} in {}: run perch pair --redeem CODE --url URL (or -e ENV)",
             path.display()
         ),
     }
@@ -329,15 +333,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn authority_accepts_plain_loopback_urls_only() {
-        assert_eq!(
-            authority("http://127.0.0.1:7878").unwrap(),
-            "127.0.0.1:7878"
-        );
-        assert_eq!(authority("ws://127.0.0.1:7878/").unwrap(), "127.0.0.1:7878");
-        assert!(authority("https://host.ts.net").is_err());
-        assert!(authority("127.0.0.1:7878").is_err());
-        assert!(authority("http://user@host:1").is_err());
+    fn redeem_refuses_plain_http_to_another_host_before_connecting() {
+        // A routable address would be reached if this did any IO.
+        let error = redeem("CODE", "http://192.0.2.1:7878", None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("refusing to send a device token"), "{error}");
+    }
+
+    #[test]
+    fn reply_without_close_notify_still_ends_the_response() {
+        struct Truncated(Option<&'static [u8]>);
+        impl Read for Truncated {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                match self.0.take() {
+                    Some(data) => {
+                        buf[..data.len()].copy_from_slice(data);
+                        Ok(data.len())
+                    }
+                    None => Err(ErrorKind::UnexpectedEof.into()),
+                }
+            }
+        }
+        let reply = read_response(&mut Truncated(Some(b"HTTP/1.1 404 Not Found\r\n\r\n"))).unwrap();
+        assert!(reply.starts_with("HTTP/1.1 404"));
+        assert!(read_response(&mut Truncated(None)).is_err());
     }
 
     #[test]
