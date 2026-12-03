@@ -1169,12 +1169,12 @@ kbd {
 }
 @container (max-width: 44rem) {
   .m-head .m-at,
-  .m-head .m-turn {
+  .m-head .m-turn,
+  .m-head .m-size {
     display: none;
   }
 }
 @container (max-width: 30rem) {
-  .m-head .m-size,
   .m-head .m-cost {
     display: none;
   }
