@@ -94,18 +94,15 @@ impl Server {
         Ok((chosen.name, spec))
     }
 
-    fn agent_env(
-        &self,
-        pane: PaneId,
-        token: &PaneToken,
-        parent: Option<PaneId>,
-    ) -> Vec<(String, String)> {
+    /// An agent pane gets neither `PERCH_SOCKET` nor its pane token: nothing
+    /// in it needs them (no hooks, no perch MCP server), and its tools should
+    /// not drive perch. `PERCH_PANE` without the token makes a `perch` call
+    /// from it fail instead of acting as the pane.
+    fn agent_env(&self, pane: PaneId, parent: Option<PaneId>) -> Vec<(String, String)> {
         let mut env = vec![
-            ("PERCH_SOCKET".into(), self.socket.display().to_string()),
             ("PERCH_ENV".into(), self.env.clone()),
             ("PERCH".into(), "1".into()),
             ("PERCH_PANE".into(), pane.to_string()),
-            ("PERCH_PANE_TOKEN".into(), token.expose().to_string()),
         ];
         if let Some(parent) = parent {
             env.push(("PERCH_PARENT".into(), parent.to_string()));
@@ -127,7 +124,7 @@ impl Server {
         let id = self.next_pane();
         let token = PaneToken::generate().map_err(|e| format!("pane token: {e}"))?;
         let mut agent = AgentPane::new(agent::new_agent_id(), spec);
-        agent.start(id, &self.agent_env(id, &token, parent), self.events.clone())?;
+        agent.start(id, &self.agent_env(id, parent), self.events.clone())?;
         if let Some(store) = self.store.as_mut() {
             store.add_agent(&agent.id, label, &agent.spec, now_ms());
         }
@@ -235,7 +232,7 @@ impl Server {
         if agent.running() {
             return Ok(());
         }
-        let env = self.agent_env(pane, &p.token, p.parent);
+        let env = self.agent_env(pane, p.parent);
         let events = self.events.clone();
         let agent = self.agent_mut(pane)?;
         let resumed = agent.session_id.clone();
@@ -300,7 +297,12 @@ impl Server {
 
     /// `/allow`, `/deny [reason]` and `/always N` typed in the terminal view
     /// answer the oldest open request. Anything else is a prompt.
-    fn typed_answer(&mut self, pane: PaneId, text: &str) -> Option<Result<(), String>> {
+    fn typed_answer(
+        &mut self,
+        pane: PaneId,
+        text: &str,
+        outside: bool,
+    ) -> Option<Result<(), String>> {
         let text = text.trim();
         let (word, rest) = text.split_once(' ').unwrap_or((text, ""));
         let decision = match word {
@@ -309,6 +311,9 @@ impl Server {
             "/always" => AgentDecision::Always,
             _ => return None,
         };
+        if !outside {
+            return Some(Err(super::state::IN_PANE.into()));
+        }
         let request = self
             .agent_mut(pane)
             .ok()?
@@ -330,13 +335,14 @@ impl Server {
     }
 
     /// Keys typed into an agent pane from a terminal client.
-    pub(super) fn agent_typed(&mut self, pane: PaneId, bytes: &[u8]) {
+    /// `outside`: the client runs outside every pane and may answer.
+    pub(super) fn agent_typed(&mut self, pane: PaneId, bytes: &[u8], outside: bool) {
         let Ok(agent) = self.agent_mut(pane) else {
             return;
         };
         for typed in agent.editor.feed(bytes) {
             let result = match typed {
-                Typed::Prompt(text) => match self.typed_answer(pane, &text) {
+                Typed::Prompt(text) => match self.typed_answer(pane, &text, outside) {
                     Some(result) => result,
                     None => self.agent_prompt(pane, &text),
                 },
@@ -815,11 +821,16 @@ pub(super) mod tests {
         }
 
         pub fn attach(&mut self, id: ClientId) {
+            self.attach_as(id, false);
+        }
+
+        /// Attach a client; `in_pane` as the listener found its peer.
+        pub fn attach_as(&mut self, id: ClientId, in_pane: bool) {
             let (socket, peer) = UnixStream::pair().unwrap();
             let (writer, packets) = mpsc::sync_channel(1);
             let ready = Arc::new(AtomicBool::new(true));
-            self.server
-                .attach(id, Client::new(socket, writer, Arc::clone(&ready)));
+            let client = Client::new(socket, writer, Arc::clone(&ready)).with_in_pane(in_pane);
+            self.server.attach(id, client);
             self.clients.push((peer, packets, ready));
         }
 
@@ -1327,5 +1338,96 @@ pub(super) mod tests {
             (last["kind"].as_str(), last["level"].as_str()),
             (Some("notice"), Some("error"))
         );
+    }
+
+    #[test]
+    fn clients_inside_panes_cannot_answer_start_or_configure_agents() {
+        let mut h = Harness::new("agent-in-pane");
+        let pane = h.new_agent();
+        let (request, _) = ask(&mut h, pane, "touch inside.txt");
+        h.attach_as(7, true);
+        let answer = Command::AgentAnswer {
+            pane,
+            request_id: request.clone(),
+            tool_use_id: None,
+            decision: AgentDecision::Allow,
+            suggestion: None,
+            message: None,
+        };
+        let refused = h.server.command(7, answer).unwrap_err();
+        assert!(refused.contains("inside a perch pane"), "{refused}");
+        let new_agent = Command::NewAgent {
+            provider: None,
+            preset: Some("fake-agent".into()),
+            cwd: None,
+            cwd_from: None,
+            model: None,
+            prompt: None,
+            area: Area {
+                width: 80,
+                height: 24,
+            },
+        };
+        assert!(h.server.command(7, new_agent).is_err());
+        assert_eq!(h.server.panes.len(), 1, "no agent was started");
+
+        // Typing an answer into the agent pane is refused the same way, a
+        // prompt still goes through.
+        h.server.client_input(7, pane, b"/allow\r", Instant::now());
+        let last = h.events(pane).pop().unwrap();
+        assert!(
+            last["text"]
+                .as_str()
+                .unwrap()
+                .contains("inside a perch pane")
+        );
+
+        // Presets decide what agents run: config_set is refused too.
+        let mut cfg = Config::default();
+        cfg.presets.clear();
+        h.server.config_set(7, cfg);
+        assert!(h.server.cfg.preset("fake-agent").is_some());
+
+        assert!(answers(&h).is_empty(), "nothing reached the agent");
+        assert!(!h.dir.join("inside.txt").exists());
+
+        // The same answer from a client outside every pane works.
+        h.attach_as(8, false);
+        h.server
+            .command(
+                8,
+                Command::AgentAnswer {
+                    pane,
+                    request_id: request,
+                    tool_use_id: None,
+                    decision: AgentDecision::Allow,
+                    suggestion: None,
+                    message: None,
+                },
+            )
+            .unwrap();
+        h.pump("done", |s| s.panes[&pane].state == AgentState::Done);
+        assert!(h.dir.join("inside.txt").exists());
+    }
+
+    #[test]
+    fn agent_panes_get_no_socket_or_pane_token() {
+        let mut h = Harness::new("agent-env");
+        let pane = h.new_agent();
+        h.pump("init", |s| {
+            s.panes[&pane].agent.as_ref().unwrap().session_id.is_some()
+        });
+        let log = std::fs::read_to_string(h.dir.join("fake.log")).unwrap();
+        let env: Value = log
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .find(|v| v.get("env").is_some())
+            .unwrap()["env"]
+            .clone();
+        assert!(env.get("PERCH_SOCKET").is_none(), "{env}");
+        assert!(env.get("PERCH_PANE_TOKEN").is_none(), "{env}");
+        assert_eq!(env["PERCH_PANE"], pane.to_string());
+        // Its own session: tools that daemonize are still traced to it.
+        assert_eq!(env["SID"], env["PID"], "{env}");
     }
 }

@@ -219,7 +219,7 @@ fn run(
                         },
                     );
                 }
-                ClientMsg::ConfigSet { cfg } => server.update_config(*cfg),
+                ClientMsg::ConfigSet { cfg } => server.config_set(id, *cfg),
                 ClientMsg::AgentSubscribe { panes } => server.agent_subscribe(id, panes),
                 ClientMsg::AgentUnsubscribe { panes } => server.agent_unsubscribe(id, panes),
                 ClientMsg::Hello { .. } => server.send_to(

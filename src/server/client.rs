@@ -77,6 +77,9 @@ pub(super) struct Client {
     queued_bytes: usize,
     subscriptions: HashMap<PaneId, Delivery>,
     agents: HashMap<PaneId, AgentSub>,
+    /// The peer runs inside a pane (a process a pane started, or one of its
+    /// descendants): it may not answer, start or configure agents.
+    in_pane: bool,
 }
 
 /// How far a client got in an agent pane's events.
@@ -104,7 +107,17 @@ impl Client {
             queued_bytes: 0,
             subscriptions: HashMap::new(),
             agents: HashMap::new(),
+            in_pane: false,
         }
+    }
+
+    pub fn with_in_pane(mut self, in_pane: bool) -> Self {
+        self.in_pane = in_pane;
+        self
+    }
+
+    pub fn in_pane(&self) -> bool {
+        self.in_pane
     }
 
     /// Deliver agent events after `sent` from now on.

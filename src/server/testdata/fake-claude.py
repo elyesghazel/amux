@@ -15,6 +15,8 @@ def record(entry):
             f.write(json.dumps(entry) + "\n")
 
 record({"argv": args})
+record({"env": {k: v for k, v in os.environ.items() if k.startswith(("PERCH", "AMUX"))}
+        | {"PID": str(os.getpid()), "SID": str(os.getsid(0))}})
 session = arg("--resume") or str(uuid.uuid4())
 
 def out(message):

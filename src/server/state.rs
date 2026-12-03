@@ -22,6 +22,10 @@ use super::client::Client;
 use super::session::{Session, SpawnSpec};
 use super::{ClientId, ServerEvent};
 
+/// Why a client inside a pane can't answer, start or configure agents.
+pub(super) const IN_PANE: &str = "refused inside a perch pane: a process a pane started must not \
+     answer, start or configure agents. Use a perch client outside perch";
+
 const DEFAULT_NOMINAL: Rect = Rect::new(0, 0, 160, 48);
 const OUTPUT_FRAME_BYTES: usize = 64 * 1024;
 /// Minimum time between PTY resizes caused by a change of size owner.
@@ -193,12 +197,26 @@ impl Server {
 
     pub fn client_input(&mut self, client: ClientId, pane: PaneId, bytes: &[u8], now: Instant) {
         self.claim(client, pane, now);
-        self.input(pane, bytes);
+        let outside = !self.client_in_pane(client);
+        self.input_as(pane, bytes, outside);
     }
 
+    /// Whether `client` runs inside a pane, so may not answer, start or
+    /// configure agents.
+    pub(super) fn client_in_pane(&self, client: ClientId) -> bool {
+        self.clients.get(&client).is_some_and(Client::in_pane)
+    }
+
+    #[cfg(test)]
     pub fn input(&mut self, pane: PaneId, bytes: &[u8]) {
+        self.input_as(pane, bytes, true);
+    }
+
+    /// Typed input. `outside`: from a client outside every pane, which may
+    /// answer an agent's requests with `/allow` and the like.
+    fn input_as(&mut self, pane: PaneId, bytes: &[u8], outside: bool) {
         if self.panes.get(&pane).is_some_and(|p| p.agent.is_some()) {
-            self.agent_typed(pane, bytes);
+            self.agent_typed(pane, bytes, outside);
             return;
         }
         let Some(p) = self.panes.get_mut(&pane) else {
@@ -357,6 +375,13 @@ impl Server {
     }
 
     pub fn command(&mut self, client: ClientId, command: Command) -> Result<(), String> {
+        if matches!(
+            command,
+            Command::NewAgent { .. } | Command::AgentAnswer { .. }
+        ) && self.client_in_pane(client)
+        {
+            return Err(IN_PANE.into());
+        }
         match command {
             Command::NewWorkspace {
                 preset,
@@ -616,6 +641,21 @@ impl Server {
                 .collect(),
             panes: self.panes.values().map(Session::meta).collect(),
         }
+    }
+
+    /// `config_set` from a client. Presets decide what agents run, so a
+    /// client inside a pane may not change them.
+    pub fn config_set(&mut self, client: ClientId, cfg: Config) {
+        if self.client_in_pane(client) {
+            self.send_to(
+                client,
+                ServerMsg::Error {
+                    message: IN_PANE.into(),
+                },
+            );
+            return;
+        }
+        self.update_config(cfg);
     }
 
     pub fn update_config(&mut self, cfg: Config) {

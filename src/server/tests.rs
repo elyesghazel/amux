@@ -1433,6 +1433,122 @@ with open(sys.argv[2], "w") as out:
         assert_eq!(request(&mut socket, 1, Request::Devices)["ok"], false);
     }
 
+    /// A minimal WebSocket client in Python: hello, then each message, and
+    /// the `reply`/`error` each one got, one JSON line per message.
+    const WS_PY: &str = r#"import base64, json, os, socket, struct, sys
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+s.sendall(b"GET / HTTP/1.1\r\nHost: perch\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+          b"Sec-WebSocket-Key: " + base64.b64encode(os.urandom(16)) + b"\r\nSec-WebSocket-Version: 13\r\n\r\n")
+f = s.makefile("rb")
+while f.readline() not in (b"\r\n", b""):
+    pass
+def send(obj):
+    data = json.dumps(obj).encode()
+    mask = os.urandom(4)
+    head = bytes([0x81])
+    if len(data) < 126:
+        head += bytes([0x80 | len(data)])
+    else:
+        head += bytes([0x80 | 126]) + struct.pack(">H", len(data))
+    s.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+def recv():
+    while True:
+        b0, b1 = f.read(2)
+        n = b1 & 0x7F
+        if n == 126:
+            n = struct.unpack(">H", f.read(2))[0]
+        elif n == 127:
+            n = struct.unpack(">Q", f.read(8))[0]
+        data = f.read(n)
+        if b0 & 0x0F == 1:
+            return json.loads(data)
+send({"t": "hello", "proto": int(sys.argv[3]), "kind": "test", "name": "inside"})
+with open(sys.argv[2], "w") as out:
+    for line in sys.argv[4:]:
+        send(json.loads(line))
+        while True:
+            m = recv()
+            if m["t"] in ("reply", "error"):
+                out.write(json.dumps(m) + "\n")
+                break
+    out.write("end\n")
+"#;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn agent_control_is_refused_from_inside_a_pane() {
+        let daemon = TestDaemon::start(Config::default());
+        let dir = daemon.socket.parent().unwrap();
+        let script = dir.join("ws.py");
+        let out = dir.join("ws.out");
+        std::fs::write(&script, WS_PY).unwrap();
+        let answer = json!({"t": "cmd", "id": 1, "op": "agent_answer", "pane": 999,
+            "request_id": "req-1", "decision": "allow"});
+        let new_agent = json!({"t": "cmd", "id": 2, "op": "new_agent",
+            "area": {"width": 80, "height": 24}});
+        let config = json!({"t": "config_set", "cfg": Config::default()});
+        let quote = |v: &Value| format!("'{v}'");
+        let command = format!(
+            "sh -c 'python3 -I \"{}\" \"{}\" \"{}\" {} {} {} {}; exec sleep 30'",
+            script.display(),
+            daemon.socket.display(),
+            out.display(),
+            PROTOCOL_VERSION,
+            quote(&answer).replace('\'', "'\\''"),
+            quote(&new_agent).replace('\'', "'\\''"),
+            quote(&config).replace('\'', "'\\''"),
+        );
+        daemon.legacy(&json!({"op": "spawn", "command": command}).to_string());
+        let deadline = Instant::now() + TIMEOUT;
+        let replies = loop {
+            if let Ok(text) = std::fs::read_to_string(&out)
+                && text.ends_with("end\n")
+            {
+                break text;
+            }
+            assert!(Instant::now() < deadline, "pane did not finish");
+            thread::sleep(Duration::from_millis(20));
+        };
+        let replies: Vec<Value> = replies
+            .lines()
+            .take(3)
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 3, "{replies:?}");
+        for refused in &replies[..2] {
+            let error = refused["result"]["Err"].as_str().unwrap_or_default();
+            assert!(error.contains("inside a perch pane"), "{refused}");
+        }
+        assert_eq!(replies[2]["t"], "error");
+        assert!(
+            replies[2]["message"]
+                .as_str()
+                .unwrap()
+                .contains("inside a perch pane")
+        );
+
+        // The same answer from outside any pane reaches the pane check.
+        let mut socket = daemon.connect();
+        socket
+            .send(
+                transport::encode_client(&ClientMsg::Cmd {
+                    id: 1,
+                    command: serde_json::from_value(answer).unwrap(),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            assert!(Instant::now() < deadline, "no reply");
+            if let ServerMsg::Reply { id: 1, result } = receive(&mut socket) {
+                assert_eq!(result.unwrap_err(), "no pane 999");
+                break;
+            }
+        }
+    }
+
     #[test]
     fn device_requests_need_the_tcp_listener_and_the_local_socket() {
         let daemon = TestDaemon::start(Config::default());

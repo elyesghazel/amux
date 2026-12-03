@@ -415,9 +415,12 @@ fn serve_connection(stream: UnixStream, id: ClientId, shared: &Shared) -> Result
     match first_byte(&stream)? {
         Some(b'{') => legacy(stream, shared),
         Some(b'G') => {
+            // Decided once per connection: a process can't move into a pane
+            // that started after it connected.
+            let in_pane = peer_in_pane(&stream, shared);
             let socket = tungstenite::accept(Prefixed::new(Vec::new(), Stream::Unix(stream)))
                 .map_err(|error| anyhow::anyhow!("WebSocket upgrade: {error}"))?;
-            websocket(socket, id, shared, Session::local())
+            websocket(socket, id, shared, Session::local(in_pane))
         }
         _ => Ok(()), // A startup probe can connect and close without sending data.
     }
@@ -506,6 +509,7 @@ fn serve_tcp(
                 device: Some(device.id),
                 hello_auth: None,
                 slot: Some(slot),
+                in_pane: false,
             }
         }
         (Some(Auth::Hello), _, Some(ticket)) => Session {
@@ -513,6 +517,7 @@ fn serve_tcp(
             device: None,
             hello_auth: Some(HelloAuth { remote, ticket }),
             slot: None,
+            in_pane: false,
         },
         _ => return Ok(()),
     };
@@ -592,7 +597,8 @@ fn same_user(stream: &UnixStream) -> bool {
 const MAX_ANCESTORS: usize = 128;
 
 /// Whether the peer runs inside a pane, so must not mint or revoke network
-/// credentials. Fails closed when the peer or the panes cannot be read.
+/// credentials, nor answer, start or configure agents. Fails closed when the
+/// peer or the panes cannot be read.
 #[cfg(target_os = "linux")]
 fn peer_in_pane(stream: &UnixStream, shared: &Shared) -> bool {
     let Some(pid) = peer_cred(stream).and_then(|creds| u32::try_from(creds.pid).ok()) else {
@@ -720,6 +726,9 @@ struct Session<'a> {
     hello_auth: Option<HelloAuth<'a>>,
     /// The TCP session budget this connection holds while it lives.
     slot: Option<SessionSlot>,
+    /// A local peer inside a pane (see `peer_in_pane`). TCP peers can't be
+    /// traced to a process and need a device token instead.
+    in_pane: bool,
 }
 
 /// A browser connection that authenticates with its first `hello`.
@@ -729,12 +738,13 @@ struct HelloAuth<'a> {
 }
 
 impl Session<'_> {
-    fn local() -> Self {
+    fn local(in_pane: bool) -> Self {
         Self {
             scope: Scope::Full,
             device: None,
             hello_auth: None,
             slot: None,
+            in_pane,
         }
     }
 }
@@ -791,7 +801,8 @@ fn websocket(
     // otherwise delay feedback even for a writer that drains immediately.
     let ready = Arc::new(AtomicBool::new(true));
     let client = Client::new(stream(&socket).try_clone()?, queue, Arc::clone(&ready))
-        .with_device(session.device.clone());
+        .with_device(session.device.clone())
+        .with_in_pane(session.in_pane);
     let events = &shared.events;
     if events.send(ServerEvent::Attach(id, client)).is_err() {
         return Ok(());

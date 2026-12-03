@@ -213,16 +213,28 @@ impl AgentPane {
             .args(&argv[1..])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            // Its own process group, so closing the pane stops its tools too.
-            .process_group(0);
+            .stderr(Stdio::piped());
+        // Its own session (and so process group): closing the pane stops its
+        // tools too, and the pane check for socket peers (`descends_from_pane`)
+        // finds even tools that daemonized, by their session.
+        // SAFETY: setsid is async-signal-safe.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
         if let Some(cwd) = self.spec.cwd.as_ref().filter(|p| p.is_dir()) {
             command.current_dir(cwd);
         } else if let Ok(home) = std::env::var("HOME") {
             command.current_dir(home);
         }
-        for var in crate::compat::env_names("PARENT") {
-            command.env_remove(var);
+        for name in ["PARENT", "SOCKET", "PANE_TOKEN"] {
+            for var in crate::compat::env_names(name) {
+                command.env_remove(var);
+            }
         }
         for (key, value) in self.spec.env.iter().chain(env) {
             command.env(key, value);

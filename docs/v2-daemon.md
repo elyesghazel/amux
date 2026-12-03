@@ -156,8 +156,19 @@ only that agent.
   to 16 KiB in events and metadata, at most 16 open permission requests per agent (more are denied), the
   agent's stdin queue is bounded and never blocks the daemon, and each agent keeps its newest 1000 events in
   memory.
-- Processes: each agent runs in its own process group, so closing the pane stops the tools it started.
-  Prompts and agent output are never written to the daemon log.
+- Processes: each agent runs in its own session (`setsid`, so also its own process group): closing the pane
+  stops the tools it started, and the pane check below finds tools that daemonized by their session. An
+  agent pane gets `PERCH_ENV`, `PERCH`, `PERCH_PANE` and `PERCH_PARENT`, but neither `PERCH_SOCKET` nor
+  `PERCH_PANE_TOKEN`: nothing in it needs them (no hooks, no perch MCP server), and with `PERCH_PANE` but no
+  token a `perch` call from its tools is rejected instead of acting as the pane. Prompts and agent output are
+  never written to the daemon log.
+- Not from inside a pane: `agent_answer`, `new_agent` and `config_set`, and `/allow`, `/deny`, `/always`
+  typed into an agent pane, are refused when the WebSocket peer on the local socket is a pane's process or a
+  descendant of one (terminal or agent pane), the same `SO_PEERCRED` + `/proc` walk as for `perch pair`
+  (section 5), decided once per connection and failing closed. A process in a pane could otherwise approve its
+  own agent's requests through the socket. A prompt typed or sent from a pane still works (that is how a
+  parent drives a sub-agent). TCP peers can't be traced to a process; they need a device token, which a pane
+  doesn't have.
 - Event store: `$XDG_STATE_HOME/perch/agents-<env>.sqlite` (the state dir is 0700, the file is created 0600
   before SQLite opens it, WAL journal with the same mode). SQLite is bundled (`rusqlite`, `bundled`), so the
   static musl release binary needs no system library. Tables: `agents(id, label, provider, program, cwd,
