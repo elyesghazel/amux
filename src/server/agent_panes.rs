@@ -251,6 +251,9 @@ impl Server {
         let mut agent = AgentPane::new(stored.id.clone(), spec);
         agent.preset = preset_name;
         agent.parked = parked;
+        // Process generations (and so Codex request ids) never repeat those
+        // of the daemon before, so a stale answer can't meet a new request.
+        agent.generation = now_ms();
         agent.session_id = stored
             .session_id
             .clone()

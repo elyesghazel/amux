@@ -202,12 +202,15 @@ fn reported_sandbox(sent: &str) -> &'static str {
     }
 }
 
-/// A JSON-RPC id as perch's `request_id`: a number in decimal, a string with
-/// an `s:` prefix, so `7` and `"7"` are never the same request.
-fn request_key(id: &Value) -> Option<String> {
+/// A JSON-RPC id as perch's `request_id`: the process generation, then a
+/// number in decimal or a string with an `s:` prefix, so `7` and `"7"` are
+/// never the same request, and an answer meant for a request of an earlier
+/// process (Codex numbers them from the start again) never reaches a later
+/// one.
+fn request_key(generation: u64, id: &Value) -> Option<String> {
     match id {
-        Value::String(s) if !s.is_empty() && s.len() <= 200 => Some(format!("s:{s}")),
-        Value::Number(n) => Some(n.to_string()),
+        Value::String(s) if !s.is_empty() && s.len() <= 200 => Some(format!("{generation}:s:{s}")),
+        Value::Number(n) => Some(format!("{generation}:{n}")),
         _ => None,
     }
 }
@@ -593,7 +596,7 @@ impl AgentPane {
 
     /// A request from the app-server: an approval, or something perch refuses.
     fn codex_request(&mut self, method: &str, id: Value, params: &Value) -> Vec<Value> {
-        let Some(key) = request_key(&id) else {
+        let Some(key) = request_key(self.generation, &id) else {
             self.codex_refuse(id, method);
             return Vec::new();
         };
@@ -775,7 +778,9 @@ impl AgentPane {
             }
             "serverRequest/resolved" => {
                 // Resolved without perch's answer (e.g. the turn ended).
-                if let Some(key) = params.get("requestId").and_then(request_key)
+                if let Some(key) = params
+                    .get("requestId")
+                    .and_then(|id| request_key(self.generation, id))
                     && let Some(i) = self.pending.iter().position(|p| p.meta.request_id == key)
                 {
                     self.pending.remove(i);
@@ -1028,21 +1033,21 @@ mod tests {
                        "reason": "list files"},
         }));
         assert_eq!(events[0]["kind"], "permission");
-        assert_eq!(events[0]["request_id"], "7");
+        assert_eq!(events[0]["request_id"], "0:7");
         assert_eq!(events[0]["tool_name"], "shell");
         assert_eq!(events[0]["input"]["command"], "ls -la");
         assert_eq!(events[0]["description"], "list files");
         assert_eq!(events[0]["suggestions"][0]["type"], "acceptForSession");
         // Only an open request id of this agent, and the item it belongs to.
         assert!(
-            a.answer("8", None, AgentDecision::Allow, None, None, true)
+            a.answer("0:8", None, AgentDecision::Allow, None, None, true)
                 .is_err()
         );
         assert!(
-            a.answer("7", Some("other"), AgentDecision::Allow, None, None, true)
+            a.answer("0:7", Some("other"), AgentDecision::Allow, None, None, true)
                 .is_err()
         );
-        assert_eq!(a.codex.as_ref().unwrap().requests["7"], json!(7));
+        assert_eq!(a.codex.as_ref().unwrap().requests["0:7"], json!(7));
         // Requests perch doesn't handle are refused, not held.
         let refused =
             a.ingest(json!({"id": 9, "method": "item/permissions/requestApproval", "params": {}}));
@@ -1099,7 +1104,7 @@ mod tests {
             assert_eq!(events[0]["level"], "warn");
         }
         assert_eq!(a.pending.len(), 4);
-        assert!(!a.codex.as_ref().unwrap().requests.contains_key("8"));
+        assert!(!a.codex.as_ref().unwrap().requests.contains_key("0:8"));
     }
 
     #[test]
@@ -1108,17 +1113,39 @@ mod tests {
         command_ask(&mut a, json!(7), json!({}));
         command_ask(&mut a, json!("7"), json!({}));
         assert_eq!(a.pending.len(), 2, "7 and \"7\" are two requests");
-        assert_eq!(a.pending[1].meta.request_id, "s:7");
+        assert_eq!(a.pending[1].meta.request_id, "0:s:7");
         // The same id again: refused, and the open one closed with it.
         let events = command_ask(&mut a, json!(7), json!({"command": "rm -rf ~"}));
         assert_eq!(events[0]["kind"], "notice");
         assert_eq!(events[1]["behavior"], "lost");
         assert_eq!(a.pending.len(), 1);
-        assert!(!a.codex.as_ref().unwrap().requests.contains_key("7"));
+        assert!(!a.codex.as_ref().unwrap().requests.contains_key("0:7"));
         assert!(
-            a.answer("7", None, AgentDecision::Allow, None, None, true)
+            a.answer("0:7", None, AgentDecision::Allow, None, None, true)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn an_answer_for_an_earlier_process_never_reaches_a_later_one() {
+        let mut a = agent();
+        command_ask(&mut a, json!(7), json!({}));
+        let old = a.pending[0].meta.request_id.clone();
+        // The process exits (its requests are lost) and a new one starts:
+        // Codex numbers its requests from the start again.
+        a.pending.clear();
+        a.generation += 1;
+        a.codex = Some(Codex::default());
+        command_ask(&mut a, json!(7), json!({"command": "rm -rf ~"}));
+        let new = a.pending[0].meta.request_id.clone();
+        assert_ne!(old, new);
+        assert!(
+            a.answer(&old, None, AgentDecision::Allow, None, None, true)
+                .is_err()
+        );
+        assert_eq!(a.pending.len(), 1, "the new request is still open");
+        assert_eq!(a.pending[0].meta.request_id, new);
+        assert!(a.codex.as_ref().unwrap().requests.contains_key(&new));
     }
 
     fn file_change(a: &mut AgentPane, item: &str, changes: &Value) {
@@ -1146,7 +1173,7 @@ mod tests {
         assert_eq!(events[0]["needs_review"], true);
         assert_eq!(events[0]["suggestions"][0]["type"], "acceptForSession");
         assert!(
-            a.answer("s:r1", None, AgentDecision::Allow, None, None, false)
+            a.answer("0:s:r1", None, AgentDecision::Allow, None, None, false)
                 .is_err()
         );
         // Write access under a root for the session is declined at once.
