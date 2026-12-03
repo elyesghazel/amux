@@ -188,6 +188,20 @@ impl Guard {
         if self.blocks(&root) {
             return Err(Refusal::new(403, "that folder is protected"));
         }
+        // Another user who can rename the folder or one above it could swap
+        // in their own files under the paths perch hands out.
+        let shared = root.ancestors().find(|dir| {
+            fs::symlink_metadata(dir).map_or(true, |meta| !private(&meta, *dir == root))
+        });
+        if let Some(dir) = shared {
+            return Err(Refusal::new(
+                403,
+                format!(
+                    "no file transfer: {} can be changed by other users",
+                    visible(&dir.display().to_string())
+                ),
+            ));
+        }
         // The path goes into a prompt, one per line.
         if root
             .to_str()
@@ -342,8 +356,37 @@ impl Guard {
         if self.is_protected(&dir) {
             return Err(Refusal::new(403, "that folder is protected"));
         }
+        // Made by someone else, or open to them: they could swap the files.
+        let meta = dir
+            .metadata()
+            .map_err(|error| Refusal::io("look at the uploads folder", &error))?;
+        if meta.uid() != euid() || meta.mode() & 0o022 != 0 {
+            return Err(Refusal::new(
+                403,
+                "the uploads folder belongs to or is writable by someone else",
+            ));
+        }
         Ok(dir)
     }
+}
+
+fn euid() -> u32 {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+/// Whether only this user (and root) can rename what is in a folder. A sticky
+/// folder such as `/tmp` only lets owners rename their own entries; a folder
+/// writable by the user's own group counts as private, as with user private
+/// groups. The agent's folder itself may not be open to everyone at all.
+fn private(meta: &fs::Metadata, own: bool) -> bool {
+    let mode = meta.mode();
+    let sticky = mode & 0o1000 != 0;
+    // SAFETY: getegid has no preconditions and cannot fail.
+    let group = meta.gid() == unsafe { libc::getegid() };
+    (meta.uid() == euid() || meta.uid() == 0)
+        && (mode & 0o002 == 0 || (sticky && !own))
+        && (mode & 0o020 == 0 || sticky || group)
 }
 
 /// Uploads are not part of the project: a `.gitignore` keeps them out of it.

@@ -368,6 +368,49 @@ fn uploads_never_reach_protected_places() {
 }
 
 #[test]
+fn folders_other_users_can_change_take_no_part() {
+    let tree = Tree::new();
+    let mode = |path: &str, mode: u32| {
+        fs::set_permissions(tree.at(path), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    // The agent's folder open to everyone, sticky or not.
+    for open in [0o777, 0o1777] {
+        mode("agent", open);
+        assert_eq!(status(tree.download("x")), 403, "{open:o}");
+        assert_eq!(
+            status(tree.upload("a", Dest::Uploads, Exists::Fail, "x")),
+            403
+        );
+    }
+    mode("agent", 0o755);
+    // A folder above it that anyone may rename things in.
+    fs::create_dir_all(tree.at("shared/project")).unwrap();
+    mode("shared", 0o777);
+    let guard = tree.guard();
+    assert_eq!(status(guard.root(&tree.at("shared/project"))), 403);
+    // Sticky like /tmp: only owners rename their entries.
+    mode("shared", 0o1777);
+    assert!(guard.root(&tree.at("shared/project")).is_ok());
+
+    // An uploads folder someone else could write to is not used.
+    fs::create_dir(tree.at("agent/.perch-uploads")).unwrap();
+    mode("agent/.perch-uploads", 0o777);
+    assert_eq!(
+        status(tree.upload("a", Dest::Uploads, Exists::Fail, "x")),
+        403
+    );
+    mode("agent/.perch-uploads", 0o700);
+    fs::create_dir(tree.at("agent/.perch-uploads/abc123")).unwrap();
+    mode("agent/.perch-uploads/abc123", 0o772);
+    assert_eq!(
+        status(tree.upload("a", Dest::Uploads, Exists::Fail, "x")),
+        403
+    );
+    mode("agent/.perch-uploads/abc123", 0o700);
+    assert!(tree.upload("a", Dest::Uploads, Exists::Fail, "x").is_ok());
+}
+
+#[test]
 fn transfers_are_bounded_per_device_and_in_total() {
     let files = Arc::new(Files::new(&ServerConfig::default()));
     let request = |device: &str| Request {
