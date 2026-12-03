@@ -142,6 +142,35 @@ amux -- htop    # or any command
 
 amux runs inside your terminal like tmux does, so on a server you `ssh` in and start it there. A truecolor terminal looks best.
 
+## Run as a service
+
+On a Linux host with systemd, install a build that supports `amux serve` at
+`~/.local/bin/amux`. In the config file shown by `amux config path`, set
+`exit_when_empty = false` under `[server]` so the daemon stays up after the last
+pane closes:
+
+```toml
+[server]
+exit_when_empty = false
+```
+
+Run these commands from the amux checkout as the user who will run the daemon:
+
+```sh
+install -Dm644 contrib/systemd/amux.service ~/.config/systemd/user/amux.service
+loginctl enable-linger "$USER"
+systemctl --user enable --now amux
+amux ls
+```
+
+Linger keeps the user manager running after SSH logout. From an SSH session on
+the same host, run `amux` to attach to the default environment and press
+`ctrl+b d` to detach. `systemctl --user stop amux` also ends its panes.
+
+For a separate environment, install `contrib/systemd/amux@.service` in the same
+directory, enable it with `systemctl --user enable --now amux@work`, and attach
+with `amux -L work`.
+
 ## Config
 
 `~/.config/amux/config.toml`. Every key is optional, `amux config default` prints all of them. Most can be changed live in the settings (`ctrl+b s`) and saved with `s`.
@@ -175,7 +204,8 @@ next_attention = ["alt+u", "f12"]
 
 ## Status
 
-Early, and moving. Today it is one process: the panes live as long as the amux window. Detach and reattach (agents keep running when your ssh connection drops) is next.
+Early, and moving. The daemon owns the panes, so clients can detach and reattach.
+On a systemd host, the user service keeps the daemon running across SSH logouts.
 
 ## License
 

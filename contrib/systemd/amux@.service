@@ -1,0 +1,15 @@
+[Unit]
+Description=amux daemon (%i environment)
+
+[Service]
+Type=exec
+ExecStart=%h/.local/bin/amux serve --env %i
+Restart=on-failure
+# Stop the daemon and all pane processes when the unit stops.
+KillMode=control-group
+# No NoNewPrivileges: panes are interactive shells and must be able to run sudo.
+# Keep /tmp shared with clients for the fallback socket and pane commands.
+PrivateTmp=no
+
+[Install]
+WantedBy=default.target
