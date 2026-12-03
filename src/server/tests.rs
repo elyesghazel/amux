@@ -35,11 +35,17 @@ impl TestDaemon {
 
     /// A daemon with the loopback TCP listener on an ephemeral port.
     fn start_tcp() -> Self {
+        Self::start_tcp_allowing(vec![])
+    }
+
+    /// Also accept these `Host` values, e.g. a forwarder in front of it.
+    fn start_tcp_allowing(allowed_hosts: Vec<String>) -> Self {
         Self::start_inner(
             |_| {
                 let mut cfg = Config::default();
                 cfg.server.exit_when_empty = false;
                 cfg.server.listen = Some("127.0.0.1:0".into());
+                cfg.server.allowed_hosts = allowed_hosts;
                 cfg
             },
             true,
@@ -819,6 +825,8 @@ fn attach_snapshot_restores_scrollback_and_both_terminal_grids() {
 
 mod tcp {
     use std::net::TcpStream;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use tungstenite::client::IntoClientRequest;
 
@@ -1288,6 +1296,241 @@ mod tcp {
             assert!(Instant::now() < deadline, "no matching message");
             if let ServerMsg::Reply { id: 1, result } = receive(&mut socket) {
                 assert_eq!(result.unwrap()["ok"], false);
+                break;
+            }
+        }
+    }
+
+    /// Output after `subscribe` until the first frame for `pane`: the replayed
+    /// bytes, or None for a snapshot.
+    fn resumed(socket: &mut WebSocket<Stream>, pane: PaneId) -> Option<(u64, Vec<u8>)> {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            assert!(Instant::now() < deadline, "no frame for the pane");
+            match receive(socket) {
+                ServerMsg::Output {
+                    pane: actual,
+                    offset,
+                    bytes,
+                } if actual == pane => return Some((offset, bytes)),
+                ServerMsg::SnapshotBegin { pane: actual, .. } if actual == pane => return None,
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn tcp_resume_sends_only_missing_bytes_or_a_snapshot() {
+        let daemon = TestDaemon::start_tcp();
+        let pane = daemon.legacy(
+            r#"{"op":"spawn","command":"/bin/sh -c 'stty -echo; printf first; read -r line; printf second; read -r line; head -c 1100000 /dev/zero; printf last; exec sleep 30'"}"#,
+        )["pane"]["id"].as_u64().unwrap() as PaneId;
+        daemon.screen_contains(pane, "first");
+        let (token, authority) = pair(&daemon, "laptop", "full");
+        let mut before = attach(&authority, &token);
+        subscribe(&mut before, pane, None);
+        let (start, _) = receive_snapshot(&mut before, pane);
+        // The network drops: this connection is gone, the pane keeps going.
+        drop(before);
+        let send = |daemon: &TestDaemon| {
+            assert_eq!(
+                daemon.legacy(&format!(r#"{{"op":"send","pane":{pane},"text":""}}"#))["ok"],
+                true
+            );
+        };
+        send(&daemon);
+        daemon.screen_contains(pane, "firstsecond");
+
+        // A fresh connection re-authenticates with the token and resumes.
+        let mut client = attach(&authority, &token);
+        subscribe(&mut client, pane, Some(start));
+        assert_eq!(
+            resumed(&mut client, pane),
+            Some((start.offset + 6, b"second".to_vec())),
+            "matching epoch and offset: only the missing bytes"
+        );
+
+        let mut client = attach(&authority, &token);
+        let other_epoch = Resume {
+            epoch: start.epoch + 1,
+            ..start
+        };
+        subscribe(&mut client, pane, Some(other_epoch));
+        assert_eq!(resumed(&mut client, pane), None, "epoch changed: snapshot");
+
+        send(&daemon);
+        daemon.screen_contains(pane, "firstsecondlast");
+        let mut client = attach(&authority, &token);
+        subscribe(&mut client, pane, Some(start));
+        let (position, _) = receive_snapshot(&mut client, pane);
+        assert_eq!(position.epoch, start.epoch, "ring no longer covers it");
+        assert_eq!(position.offset, start.offset + 6 + 1_100_000 + 4);
+
+        // Without the token there is no resume at all.
+        let endpoint = Endpoint::Remote {
+            authority: authority.clone(),
+            token: "A".repeat(43),
+        };
+        let Err(error) = transport::open_client(endpoint.connect().unwrap(), &endpoint) else {
+            panic!("an invalid token must be refused");
+        };
+        assert!(
+            error.downcast_ref::<transport::Rejected>().is_some(),
+            "{error:#}"
+        );
+    }
+
+    /// A loopback forwarder that can drop every connection and refuse new
+    /// ones, like a network outage between the client and the daemon.
+    struct Link {
+        authority: String,
+        up: Arc<AtomicBool>,
+        open: Arc<Mutex<Vec<TcpStream>>>,
+    }
+
+    impl Link {
+        fn bind() -> std::net::TcpListener {
+            std::net::TcpListener::bind("127.0.0.1:0").unwrap()
+        }
+
+        fn new(listener: std::net::TcpListener, target: String) -> Self {
+            let authority = listener.local_addr().unwrap().to_string();
+            let up = Arc::new(AtomicBool::new(true));
+            let open = Arc::new(Mutex::new(Vec::<TcpStream>::new()));
+            let (accept_up, accept_open) = (Arc::clone(&up), Arc::clone(&open));
+            thread::spawn(move || {
+                for inbound in listener.incoming() {
+                    let Ok(inbound) = inbound else { return };
+                    if !accept_up.load(Ordering::SeqCst) {
+                        continue; // dropped: the client sees the link fail
+                    }
+                    let Ok(outbound) = TcpStream::connect(&target) else {
+                        continue;
+                    };
+                    let mut open = accept_open.lock().unwrap();
+                    open.push(inbound.try_clone().unwrap());
+                    open.push(outbound.try_clone().unwrap());
+                    for (mut from, mut to) in [
+                        (inbound.try_clone().unwrap(), outbound.try_clone().unwrap()),
+                        (outbound, inbound),
+                    ] {
+                        thread::spawn(move || {
+                            let _ = std::io::copy(&mut from, &mut to);
+                            let _ = to.shutdown(Shutdown::Both);
+                        });
+                    }
+                }
+            });
+            Self {
+                authority,
+                up,
+                open,
+            }
+        }
+
+        fn cut(&self) {
+            self.up.store(false, Ordering::SeqCst);
+            for stream in self.open.lock().unwrap().drain(..) {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+        }
+
+        fn restore(&self) {
+            self.up.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn tui_resumes_a_remote_pane_after_an_outage_longer_than_the_local_retry() {
+        let listener = Link::bind();
+        let daemon =
+            TestDaemon::start_tcp_allowing(vec![listener.local_addr().unwrap().to_string()]);
+        let pane = daemon.legacy(
+            r#"{"op":"spawn","command":"/bin/sh -c 'stty -echo; printf start; read -r line; printf during; read -r line; printf after; exec sleep 30'"}"#,
+        )["pane"]["id"].as_u64().unwrap() as PaneId;
+        daemon.screen_contains(pane, "start");
+        let (token, authority) = pair(&daemon, "laptop", "full");
+        let link = Link::new(listener, authority);
+        let endpoint = Endpoint::Remote {
+            authority: link.authority.clone(),
+            token,
+        };
+        let (send, events) = transport::attach(endpoint.connect().unwrap(), endpoint).unwrap();
+        let mut app = App::new(Config::default(), send);
+        app.layout(ratatui::layout::Rect::new(0, 0, 100, 40));
+        let deadline = Instant::now() + TIMEOUT;
+        let checkpoint = loop {
+            app.handle(
+                events
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .unwrap(),
+            );
+            if let Some(position) = app.views.get(&pane).and_then(PaneView::resume)
+                && position.epoch > 0
+            {
+                break position;
+            }
+        };
+
+        link.cut();
+        loop {
+            let event = events.recv_timeout(TIMEOUT).unwrap();
+            let reconnecting = matches!(&event, AppEvent::ServerReconnecting);
+            app.handle(event);
+            if reconnecting {
+                break;
+            }
+        }
+        assert!(!app.connected());
+        // Output keeps coming while the client is cut off, for longer than
+        // the 2s a local client would retry before giving up.
+        let send_line = || {
+            assert_eq!(
+                daemon.legacy(&format!(r#"{{"op":"send","pane":{pane},"text":""}}"#))["ok"],
+                true
+            );
+        };
+        send_line();
+        daemon.screen_contains(pane, "startduring");
+        thread::sleep(transport::HANDSHAKE_TIMEOUT + Duration::from_secs(1));
+        while let Ok(event) = events.try_recv() {
+            assert!(
+                !matches!(event, AppEvent::ServerDisconnected { .. }),
+                "a remote client keeps retrying"
+            );
+            app.handle(event);
+        }
+        assert!(!app.connected());
+        link.restore();
+
+        let deadline = Instant::now() + TIMEOUT + Duration::from_secs(5);
+        let mut sent_after = false;
+        loop {
+            let event = events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("client did not resume");
+            match &event {
+                AppEvent::Server(ServerMsg::SnapshotBegin { .. }) => {
+                    panic!("a matching epoch must resume without a redraw")
+                }
+                AppEvent::ServerReconnected { same_daemon } => assert!(same_daemon),
+                _ => {}
+            }
+            app.handle(event);
+            let contents = app.views[&pane].parser.screen().contents();
+            if contents == "startduring" && !sent_after {
+                assert!(app.connected());
+                sent_after = true;
+                send_line();
+            }
+            if contents == "startduringafter" {
+                assert_eq!(
+                    app.views[&pane].resume(),
+                    Some(Resume {
+                        offset: 16,
+                        ..checkpoint
+                    })
+                );
                 break;
             }
         }

@@ -1,7 +1,7 @@
 //! WebSocket framing shared by the listeners and the TUI.
 
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -19,6 +19,13 @@ use crate::layout::PaneId;
 use crate::proto::{ClientMsg, PROTOCOL_VERSION, ServerMsg};
 
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
+/// A remote link that delivers nothing for this long (not even the daemon's
+/// 10s pings) is treated as dropped, e.g. a half-open TCP connection.
+const LINK_IDLE: Duration = Duration::from_secs(15);
+/// Reconnect backoff for remote environments, which retry until the daemon
+/// answers again or rejects the device.
+const BACKOFF_MIN: Duration = Duration::from_millis(250);
+const BACKOFF_MAX: Duration = Duration::from_secs(5);
 const READ_INTERVAL: Duration = Duration::from_millis(8);
 const HEADER_LEN: usize = 13;
 const OUTPUT: u8 = 0;
@@ -206,11 +213,25 @@ impl Endpoint {
         match self {
             Self::Local { path, .. } => UnixStream::connect(path).map(Stream::Unix),
             Self::Remote { authority, .. } => {
-                let stream = TcpStream::connect(authority.as_str())?;
-                stream.set_nodelay(true)?;
-                Ok(Stream::Tcp(stream))
+                // Bounded, so a dead network cannot hang a reconnect for the
+                // kernel's minutes-long SYN retries.
+                let mut last = io::Error::new(io::ErrorKind::NotFound, "no address");
+                for addr in authority.as_str().to_socket_addrs()? {
+                    match TcpStream::connect_timeout(&addr, HANDSHAKE_TIMEOUT) {
+                        Ok(stream) => {
+                            stream.set_nodelay(true)?;
+                            return Ok(Stream::Tcp(stream));
+                        }
+                        Err(error) => last = error,
+                    }
+                }
+                Err(last)
             }
         }
+    }
+
+    fn remote(&self) -> bool {
+        matches!(self, Self::Remote { .. })
     }
 
     fn request(&self) -> Result<tungstenite::handshake::client::Request> {
@@ -227,6 +248,19 @@ impl Endpoint {
     }
 }
 
+/// The daemon answered but refused this client (revoked token, bad origin,
+/// protocol or environment mismatch). Retrying cannot help.
+#[derive(Debug)]
+pub struct Rejected(pub String);
+
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Rejected {}
+
 pub fn open_client(
     stream: impl Into<Stream>,
     endpoint: &Endpoint,
@@ -234,8 +268,18 @@ pub fn open_client(
     let stream = stream.into();
     stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
-    let (mut socket, _) = tungstenite::client(endpoint.request()?, stream)
-        .map_err(|error| anyhow::anyhow!("WebSocket upgrade: {error}"))?;
+    let (mut socket, _) =
+        tungstenite::client(endpoint.request()?, stream).map_err(|error| match error {
+            tungstenite::HandshakeError::Failure(Error::Http(response))
+                if response.status().is_client_error() =>
+            {
+                anyhow::Error::new(Rejected(format!(
+                    "daemon refused the connection: {}",
+                    response.status()
+                )))
+            }
+            error => anyhow::anyhow!("WebSocket upgrade: {error}"),
+        })?;
     socket.send(encode_client(&ClientMsg::Hello {
         proto: PROTOCOL_VERSION,
         kind: "tui".into(),
@@ -249,19 +293,21 @@ pub fn open_client(
             instance,
             ..
         } => {
-            ensure!(
-                proto == PROTOCOL_VERSION,
-                "daemon protocol {proto}, client protocol {PROTOCOL_VERSION}"
-            );
-            if let Endpoint::Local { env, .. } = endpoint {
-                ensure!(
-                    *env == actual,
+            if proto != PROTOCOL_VERSION {
+                bail!(Rejected(format!(
+                    "daemon protocol {proto}, client protocol {PROTOCOL_VERSION}"
+                )));
+            }
+            if let Endpoint::Local { env, .. } = endpoint
+                && *env != actual
+            {
+                bail!(Rejected(format!(
                     "connected to environment '{actual}', expected '{env}'"
-                );
+                )));
             }
             Ok((socket, instance))
         }
-        ServerMsg::Error { message } => bail!("{message}"),
+        ServerMsg::Error { message } => bail!(Rejected(message)),
         _ => bail!("expected a welcome from the daemon"),
     }
 }
@@ -275,9 +321,10 @@ pub fn attach(
     let active = Arc::new(Mutex::new(Some(send)));
     let client = Arc::downgrade(&active);
     let (incoming, messages) = mpsc::sync_channel(64);
+    let idle = endpoint.remote().then_some(LINK_IDLE);
     std::thread::spawn(move || {
         loop {
-            let _ = pump(socket, outgoing, |frame| {
+            let _ = pump(socket, outgoing, idle, |frame| {
                 Ok(incoming
                     .send(AppEvent::Server(decode_server(frame)?))
                     .is_ok())
@@ -292,33 +339,55 @@ pub fn attach(
             }
             // Reattach to the running daemon, without auto-starting a new one
             // if it deliberately shut down (e.g. after the last pane closed).
-            let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+            // A remote daemon is retried with backoff until it answers: the
+            // pane offsets the client resubscribes with survive any outage.
+            let started = Instant::now();
+            let mut backoff = BACKOFF_MIN;
             loop {
-                if let Ok(stream) = endpoint.connect()
-                    && let Ok((next, next_instance)) = open_client(stream, &endpoint)
-                {
-                    let same_daemon = instance == next_instance;
-                    instance = next_instance;
-                    socket = next;
-                    let (send, receive) = mpsc::channel();
-                    outgoing = receive;
-                    let Some(client) = client.upgrade() else {
-                        return;
-                    };
-                    *client.lock().unwrap() = Some(send);
-                    if incoming
-                        .send(AppEvent::ServerReconnected { same_daemon })
-                        .is_err()
-                    {
+                let attempt = endpoint
+                    .connect()
+                    .map_err(anyhow::Error::from)
+                    .and_then(|stream| open_client(stream, &endpoint));
+                match attempt {
+                    Ok((next, next_instance)) => {
+                        let same_daemon = instance == next_instance;
+                        instance = next_instance;
+                        socket = next;
+                        let (send, receive) = mpsc::channel();
+                        outgoing = receive;
+                        let Some(client) = client.upgrade() else {
+                            return;
+                        };
+                        *client.lock().unwrap() = Some(send);
+                        if incoming
+                            .send(AppEvent::ServerReconnected { same_daemon })
+                            .is_err()
+                        {
+                            return;
+                        }
+                        break;
+                    }
+                    Err(error) if error.downcast_ref::<Rejected>().is_some() => {
+                        let _ = incoming.send(AppEvent::ServerDisconnected {
+                            reason: Some(format!("{error:#}")),
+                        });
                         return;
                     }
-                    break;
+                    Err(_) => {}
                 }
-                if Instant::now() >= deadline {
-                    let _ = incoming.send(AppEvent::ServerDisconnected);
+                if !endpoint.remote() && started.elapsed() >= HANDSHAKE_TIMEOUT {
+                    let _ = incoming.send(AppEvent::ServerDisconnected { reason: None });
                     return;
                 }
-                std::thread::sleep(Duration::from_millis(100));
+                if client.strong_count() == 0 {
+                    return;
+                }
+                if endpoint.remote() {
+                    std::thread::sleep(backoff);
+                    backoff = (backoff * 2).min(BACKOFF_MAX);
+                } else {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
             }
         }
     });
@@ -334,13 +403,29 @@ pub fn attach(
 
 // One thread owns both halves of the WebSocket, including its control frames.
 // Give reads a chance between write batches, even during heavy PTY output.
+// With `idle`, a link that delivers no frame for that long is an error; the
+// client pings at a third of it so the daemon always has something to answer.
 fn pump(
     mut socket: WebSocket<Stream>,
     outgoing: Receiver<ClientMsg>,
+    idle: Option<Duration>,
     mut receive: impl FnMut(Message) -> Result<bool>,
 ) -> Result<()> {
     socket.get_mut().set_read_timeout(Some(READ_INTERVAL))?;
+    let mut last_seen = Instant::now();
+    let mut next_ping = last_seen;
     loop {
+        if let Some(idle) = idle {
+            let now = Instant::now();
+            ensure!(
+                now.duration_since(last_seen) < idle,
+                "no frame from the daemon for {idle:?}"
+            );
+            if now >= next_ping {
+                socket.send(Message::Ping(Default::default()))?;
+                next_ping = now + idle / 3;
+            }
+        }
         for _ in 0..32 {
             match outgoing.try_recv() {
                 Ok(message) => socket.send(encode_client(&message)?)?,
@@ -348,7 +433,11 @@ fn pump(
                 Err(TryRecvError::Disconnected) => return Ok(()),
             }
         }
-        match socket.read() {
+        let frame = socket.read();
+        if frame.is_ok() {
+            last_seen = Instant::now();
+        }
+        match frame {
             Ok(frame @ (Message::Text(_) | Message::Binary(_))) => {
                 if !receive(frame)? {
                     return Ok(());
@@ -366,5 +455,32 @@ fn pump(
                 ) => {}
             Err(error) => return Err(error.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn silent_link_is_dropped_after_the_idle_limit() {
+        let (client, server) = UnixStream::pair().unwrap();
+        // The peer completes the upgrade, then goes silent without closing,
+        // like a half-open TCP connection behind a dead network.
+        let peer = std::thread::spawn(move || {
+            let socket = tungstenite::accept(server).unwrap();
+            std::thread::sleep(Duration::from_secs(2));
+            drop(socket);
+        });
+        let (socket, _) = tungstenite::client("ws://localhost/", Stream::Unix(client)).unwrap();
+        let (_send, outgoing) = mpsc::channel();
+        let started = Instant::now();
+        let error = pump(socket, outgoing, Some(Duration::from_millis(300)), |_| {
+            Ok(true)
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("no frame"), "{error:#}");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        peer.join().unwrap();
     }
 }

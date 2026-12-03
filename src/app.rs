@@ -186,6 +186,8 @@ pub struct App {
     pub workspaces: Vec<WorkspaceMeta>,
     rev: u64,
     connected: bool,
+    /// Why the daemon refused a reconnect, printed after the TUI exits.
+    pub disconnect_reason: Option<String>,
     reports: HashMap<WorkspaceId, ResizeReport>,
     next_cmd: u64,
     pending_cmd: Option<u64>,
@@ -227,6 +229,7 @@ impl App {
             workspaces: Vec::new(),
             rev: 0,
             connected: true,
+            disconnect_reason: None,
             reports: HashMap::new(),
             next_cmd: 1,
             pending_cmd: None,
@@ -290,6 +293,11 @@ impl App {
                 true,
             );
         }
+    }
+
+    /// False while the link to the daemon is down and being re-established.
+    pub fn connected(&self) -> bool {
+        self.connected
     }
 
     pub fn flash(&mut self, msg: impl Into<String>, error: bool) {
@@ -623,32 +631,34 @@ impl App {
             AppEvent::Input(e) => self.input(e),
             AppEvent::Server(message) => self.handle_message(message),
             AppEvent::ServerReconnecting => {
+                // The status bar shows "reconnecting" until this clears.
                 self.connected = false;
                 let pending = self.pending_cmd.take().is_some();
                 self.deferred_input.clear();
                 for view in self.views.values_mut() {
                     view.cancel_snapshot();
                 }
-                self.flash(
-                    if pending {
-                        "Reconnecting to daemon. Last command result unknown"
-                    } else {
-                        "Reconnecting to daemon"
-                    },
-                    true,
-                );
+                if pending {
+                    self.flash("Last command result unknown", true);
+                }
             }
             AppEvent::ServerReconnected { same_daemon } => {
                 self.connected = true;
                 self.rev = 0;
                 self.reports.clear();
-                if !same_daemon {
+                if same_daemon {
+                    self.flash("Reconnected", false);
+                } else {
                     self.views.clear();
                     self.workspaces.clear();
                     self.zoom.clear();
+                    self.flash("Reconnected to a restarted daemon", true);
                 }
             }
-            AppEvent::ServerDisconnected => self.quit = true,
+            AppEvent::ServerDisconnected { reason } => {
+                self.disconnect_reason = reason;
+                self.quit = true;
+            }
         }
     }
 

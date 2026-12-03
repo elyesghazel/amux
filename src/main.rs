@@ -325,7 +325,11 @@ fn real_main() -> Result<()> {
 
     let result = run(&mut app, messages, &start_preset, argv);
     restore_terminal(enhanced);
-    result
+    result?;
+    match app.disconnect_reason.take() {
+        Some(reason) => anyhow::bail!("lost the daemon: {reason}"),
+        None => Ok(()),
+    }
 }
 
 #[cfg(unix)]

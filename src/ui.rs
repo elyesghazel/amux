@@ -659,6 +659,14 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     }
 
     let mut right = vec![];
+    if !app.connected() {
+        right.push(Span::styled(
+            "● reconnecting… ",
+            Style::default()
+                .fg(pal.attention)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
     if let Some((msg, _, err)) = &app.flash {
         right.push(Span::styled(
             format!("{msg} "),
