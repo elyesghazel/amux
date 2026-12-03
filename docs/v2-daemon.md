@@ -71,6 +71,7 @@ WebSocket everywhere: tokio-tungstenite over a `UnixStream` locally, axum on TCP
   - `cmd{op: new_workspace|split|close|rename|resize_split|set_ratio|zoom_hint|launch}`; `set_ratio{ws, path, ratio}` sets one split's ratio for drag-to-resize, `path` walking from the workspace root with one `a` or `b` per step (ratio clamped to 0.1..0.9, an unknown workspace or a path that doesn't end on a split is an error reply)
   - `request{id, req: proto::Request}`: the existing spawn/list/read/send/close/notify
     - `presets` answers `{ok, presets:[{name, command}], default}` for a client's new-workspace menu. An older daemon answers it with an error reply, which clients treat as "default preset only".
+    - `search{query, mode?, provider?, agent?, pane?, workspace?, since?, until?, cursor?, limit?}` answers `{ok, results, next}` (section 3, Search).
   - `config_get`, `config_set`
 - Daemon to client:
   - `welcome{proto, version, env, client_id}`
@@ -449,6 +450,36 @@ only that agent.
   not perch's, and is not touched); event ids go on from where they were.
 - Reconnect: a cursor older than the 1000 events in memory is served from the store, still from the
   client's `after`, without a reset. Only a cursor older than what the store keeps gets `reset:true`.
+- Search (#29): an SQLite FTS5 index over the stored `user`, `text`, `reasoning`, `tool_use` (name plus the
+  input's string values) and `tool_result` events of every agent, closed ones included. `search_docs(doc,
+  agent, event, ts, kind, provider, text)` holds the extracted text and is the external content table of
+  `search` (`unicode61 remove_diacritics 2`, `secure-delete` on). Triggers keep both in step with `events`:
+  after an insert, and before every delete (pruning, closed agents dropped, purge, `INSERT OR REPLACE` with
+  `recursive_triggers` on), so a removed event leaves the index and its terms are overwritten in the file;
+  `purge --all` also runs `delete-all`. Store version 3: opening an older store builds the index from its
+  events once (`INSERT OR IGNORE`, then `rebuild`). The request is
+  `{op:"search", query, mode?, provider?, agent?, pane?, workspace?, since?, until?, cursor?, limit?}`:
+  - `mode` `words` (default) turns the query into quoted terms (a trailing `*` on a word is a prefix), so
+    `"`, `NEAR`, `OR`, `-`, `:` and column filters typed by the user are text; `fts` passes FTS5 syntax
+    through and a syntax error comes back as `invalid search syntax: ...`. At most 512 bytes and 32 words.
+  - Filters: provider, agent id, pane (narrows to its agent), workspace (id or name: its agent panes),
+    `since` / `until` in Unix ms. Newest first, `limit` 20 by default and at most 50, `next` is a
+    `ts-doc` keyset cursor for the following page.
+  - A result: `{agent, label, provider, kind, event, ts, cwd, closed, pane, workspace:{id, name}, snippet,
+    marks}`; `marks` are `[start, end)` UTF-16 offsets of the matches in `snippet` (FTS5 markers stripped),
+    so clients highlight with text spans, never HTML. `pane` and `workspace` are null for a closed agent.
+  - Searches run on their own thread with a read-only connection (WAL readers don't block the actor), at
+    most 8 queued; more get `too many searches running, try again`. Without a store the reply is an error.
+  - Scope: a remote client needs full scope (it is a `request`); view devices get `view-only device`, as
+    for every request, since stored history includes tool output a view device doesn't otherwise see.
+  - `perch search QUERY [--fts] [--provider P] [--agent ID] [--pane N] [-w WS] [--since D] [--until D]
+    [--limit N] [--after NEXT] [--json]` prints time, provider, agent, place, kind and event id with the
+    snippet, matches bold on a terminal and `[..]` otherwise, control characters made visible. `--since` /
+    `--until` take `YYYY-MM-DD` (local days) or `30m`, `12h`, `7d`.
+  - Web: a History view (sidebar, phone tab, Ctrl+K "Search history") with Words / FTS5, provider,
+    workspace or agent and date filters and Load more. A result opens its pane at the event: when the
+    page doesn't hold it, the chat subscribes from 20 events before it (served from the store), keeps up to
+    500 events, then stops following the agent until "Back to latest" (or sending a prompt).
 - Daemon restart: the agent panes that were open come back (each in its own workspace) with their history
   and ids. Their processes died with the old daemon, so each open permission request gets a
   `decision{behavior:"lost"}` event and the pane rings. An agent that was waiting on a request starts again
