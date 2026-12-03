@@ -496,6 +496,124 @@ fn connection<'a>(db: &'a mut Option<Connection>, path: &Path) -> Result<&'a Con
     Ok(db.as_ref().expect("just opened"))
 }
 
+impl super::state::Server {
+    /// Check a search request and resolve its filters against the panes open
+    /// now. Also where each open agent lives, for the results.
+    fn search_query(
+        &self,
+        req: crate::proto::SearchReq,
+    ) -> Result<(Query, HashMap<String, Place>), String> {
+        if req.query.len() > MAX_QUERY {
+            return Err(format!("the query is longer than {MAX_QUERY} bytes"));
+        }
+        let fts = match req.mode.as_deref() {
+            None | Some("words") => words_query(&req.query)?,
+            Some("fts") if req.query.trim().is_empty() => {
+                return Err("type a word to search for".into());
+            }
+            Some("fts") => req.query,
+            Some(other) => return Err(format!("unknown search mode {other:?} (words or fts)")),
+        };
+        let mut places = HashMap::new();
+        for (index, ws) in self.workspaces.iter().enumerate() {
+            for pane in self.ws_panes(index) {
+                if let Some(agent) = self.panes.get(&pane).and_then(|p| p.agent.as_deref()) {
+                    places.insert(
+                        agent.id.clone(),
+                        Place {
+                            pane,
+                            workspace: ws.id,
+                            workspace_name: self.ws_name(index),
+                        },
+                    );
+                }
+            }
+        }
+        let mut agents: Option<Vec<String>> = None;
+        let mut narrow = |ids: Vec<String>| {
+            agents = Some(match agents.take() {
+                Some(have) => have.into_iter().filter(|id| ids.contains(id)).collect(),
+                None => ids,
+            });
+        };
+        if let Some(agent) = req.agent {
+            narrow(vec![agent]);
+        }
+        if let Some(pane) = req.pane {
+            let agent = self
+                .panes
+                .get(&pane)
+                .and_then(|p| p.agent.as_deref())
+                .ok_or_else(|| format!("pane {pane} is not an agent pane"))?;
+            narrow(vec![agent.id.clone()]);
+        }
+        if let Some(name) = req.workspace {
+            let index = self
+                .workspaces
+                .iter()
+                .enumerate()
+                .find(|(i, ws)| ws.id.to_string() == name || self.ws_name(*i) == name)
+                .map(|(i, _)| i)
+                .ok_or_else(|| format!("no workspace {name:?}"))?;
+            let ids = places
+                .iter()
+                .filter(|(_, place)| place.workspace == self.workspaces[index].id)
+                .map(|(id, _)| id.clone())
+                .collect();
+            narrow(ids);
+        }
+        let ms = |v: Option<u64>| v.map(|v| i64::try_from(v).unwrap_or(i64::MAX));
+        let query = Query {
+            fts,
+            provider: req.provider.filter(|p| !p.is_empty()),
+            agents,
+            since: ms(req.since),
+            until: ms(req.until),
+            before: req.cursor.as_deref().map(parse_cursor).transpose()?,
+            limit: limit(req.limit),
+        };
+        Ok((query, places))
+    }
+
+    /// A search run right here on the store's connection (tests, and the
+    /// `request` entry point when no actor loop routes it to the thread).
+    pub fn search(&mut self, req: crate::proto::SearchReq) -> Value {
+        let (query, places) = match self.search_query(req) {
+            Ok(q) => q,
+            Err(error) => return json!({ "ok": false, "error": error }),
+        };
+        match self.store.as_ref() {
+            Some(store) => run(&store.db, &query, &places),
+            None => no_store(),
+        }
+    }
+
+    /// Hand a search to the search thread. Returns the answer when there is
+    /// one right away (a bad request, no store, a full queue).
+    pub fn search_async(&mut self, req: crate::proto::SearchReq, reply: Reply) -> Option<Value> {
+        let (query, places) = match self.search_query(req) {
+            Ok(q) => q,
+            Err(error) => return Some(json!({ "ok": false, "error": error })),
+        };
+        let Some(store) = self.store.as_ref() else {
+            return Some(no_store());
+        };
+        let path = store.path.clone();
+        let events = self.events.clone();
+        let searcher = self
+            .searcher
+            .get_or_insert_with(|| Searcher::spawn(path, events));
+        searcher
+            .submit(query, places, reply)
+            .err()
+            .map(|(_, error)| error)
+    }
+}
+
+fn no_store() -> Value {
+    json!({ "ok": false, "error": "no agent store: history is kept in memory only" })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1233,122 +1351,4 @@ mod tests {
             assert!(parse_cursor(bad).is_err(), "{bad}");
         }
     }
-}
-
-impl super::state::Server {
-    /// Check a search request and resolve its filters against the panes open
-    /// now. Also where each open agent lives, for the results.
-    fn search_query(
-        &self,
-        req: crate::proto::SearchReq,
-    ) -> Result<(Query, HashMap<String, Place>), String> {
-        if req.query.len() > MAX_QUERY {
-            return Err(format!("the query is longer than {MAX_QUERY} bytes"));
-        }
-        let fts = match req.mode.as_deref() {
-            None | Some("words") => words_query(&req.query)?,
-            Some("fts") if req.query.trim().is_empty() => {
-                return Err("type a word to search for".into());
-            }
-            Some("fts") => req.query,
-            Some(other) => return Err(format!("unknown search mode {other:?} (words or fts)")),
-        };
-        let mut places = HashMap::new();
-        for (index, ws) in self.workspaces.iter().enumerate() {
-            for pane in self.ws_panes(index) {
-                if let Some(agent) = self.panes.get(&pane).and_then(|p| p.agent.as_deref()) {
-                    places.insert(
-                        agent.id.clone(),
-                        Place {
-                            pane,
-                            workspace: ws.id,
-                            workspace_name: self.ws_name(index),
-                        },
-                    );
-                }
-            }
-        }
-        let mut agents: Option<Vec<String>> = None;
-        let mut narrow = |ids: Vec<String>| {
-            agents = Some(match agents.take() {
-                Some(have) => have.into_iter().filter(|id| ids.contains(id)).collect(),
-                None => ids,
-            });
-        };
-        if let Some(agent) = req.agent {
-            narrow(vec![agent]);
-        }
-        if let Some(pane) = req.pane {
-            let agent = self
-                .panes
-                .get(&pane)
-                .and_then(|p| p.agent.as_deref())
-                .ok_or_else(|| format!("pane {pane} is not an agent pane"))?;
-            narrow(vec![agent.id.clone()]);
-        }
-        if let Some(name) = req.workspace {
-            let index = self
-                .workspaces
-                .iter()
-                .enumerate()
-                .find(|(i, ws)| ws.id.to_string() == name || self.ws_name(*i) == name)
-                .map(|(i, _)| i)
-                .ok_or_else(|| format!("no workspace {name:?}"))?;
-            let ids = places
-                .iter()
-                .filter(|(_, place)| place.workspace == self.workspaces[index].id)
-                .map(|(id, _)| id.clone())
-                .collect();
-            narrow(ids);
-        }
-        let ms = |v: Option<u64>| v.map(|v| i64::try_from(v).unwrap_or(i64::MAX));
-        let query = Query {
-            fts,
-            provider: req.provider.filter(|p| !p.is_empty()),
-            agents,
-            since: ms(req.since),
-            until: ms(req.until),
-            before: req.cursor.as_deref().map(parse_cursor).transpose()?,
-            limit: limit(req.limit),
-        };
-        Ok((query, places))
-    }
-
-    /// A search run right here on the store's connection (tests, and the
-    /// `request` entry point when no actor loop routes it to the thread).
-    pub fn search(&mut self, req: crate::proto::SearchReq) -> Value {
-        let (query, places) = match self.search_query(req) {
-            Ok(q) => q,
-            Err(error) => return json!({ "ok": false, "error": error }),
-        };
-        match self.store.as_ref() {
-            Some(store) => run(&store.db, &query, &places),
-            None => no_store(),
-        }
-    }
-
-    /// Hand a search to the search thread. Returns the answer when there is
-    /// one right away (a bad request, no store, a full queue).
-    pub fn search_async(&mut self, req: crate::proto::SearchReq, reply: Reply) -> Option<Value> {
-        let (query, places) = match self.search_query(req) {
-            Ok(q) => q,
-            Err(error) => return Some(json!({ "ok": false, "error": error })),
-        };
-        let Some(store) = self.store.as_ref() else {
-            return Some(no_store());
-        };
-        let path = store.path.clone();
-        let events = self.events.clone();
-        let searcher = self
-            .searcher
-            .get_or_insert_with(|| Searcher::spawn(path, events));
-        searcher
-            .submit(query, places, reply)
-            .err()
-            .map(|(_, error)| error)
-    }
-}
-
-fn no_store() -> Value {
-    json!({ "ok": false, "error": "no agent store: history is kept in memory only" })
 }
