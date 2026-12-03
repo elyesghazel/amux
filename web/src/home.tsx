@@ -71,7 +71,17 @@ export function Home({ projects, env, onStart, onOpen }: HomeProps) {
     const err = await onStart({ provider, mode, cwd: chosen?.path ?? null, prompt });
     setBusy(false);
     if (err) setError(err);
-    else setText("");
+    else {
+      setText("");
+      // A picked mode is for one start: the next one asks again.
+      setMode(null);
+    }
+  }
+
+  // Bypass was confirmed for one folder: another folder starts over.
+  function pickFolder(next: Folder) {
+    if (next.path !== chosen?.path) setMode(null);
+    setFolder(next);
   }
 
   function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
@@ -178,7 +188,7 @@ export function Home({ projects, env, onStart, onOpen }: HomeProps) {
                     return;
                   }
                   setError(null);
-                  setFolder({ path, branch: null });
+                  pickFolder({ path, branch: null });
                   setTyped("");
                   setOpen(null);
                 }}
@@ -201,7 +211,7 @@ export function Home({ projects, env, onStart, onOpen }: HomeProps) {
                   aria-selected={f.path === chosen?.path}
                   className="pop-o"
                   onClick={() => {
-                    setFolder(f);
+                    pickFolder(f);
                     setOpen(null);
                   }}
                 >
