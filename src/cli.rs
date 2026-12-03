@@ -1,12 +1,14 @@
 //! `perch spawn / ls / read / send / wait / close`: drive the perch you run in
 //! from a shell or script. The MCP tools use the same functions.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use crate::ipc::{self, Request, SpawnReq};
+use crate::proto::WorktreeSpec;
 
 pub fn list() -> Result<Vec<Value>> {
     let v = ipc::request(&Request::List)?;
@@ -132,6 +134,109 @@ pub fn agents(args: &[String]) -> Result<()> {
     let panes = v.get("panes").and_then(Value::as_array).map_or(0, Vec::len);
     println!("purged {deleted} stored events; cleared {panes} agent pane(s)");
     Ok(())
+}
+
+/// `perch new --worktree BRANCH [--base REF] [--path DIR] [--cwd DIR] [-p PRESET]`.
+pub fn new_workspace(args: &[String]) -> Result<()> {
+    const USAGE: &str =
+        "usage: perch new --worktree BRANCH [--base REF] [--path DIR] [--cwd DIR] [-p PRESET]";
+    let mut worktree = WorktreeSpec::default();
+    let (mut cwd, mut preset) = (None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = || it.next().cloned().context(USAGE);
+        match a.as_str() {
+            "--worktree" | "-b" => worktree.branch = value()?,
+            "--base" => worktree.base = Some(value()?),
+            "--path" => worktree.path = Some(absolute(value()?)?),
+            "--cwd" => cwd = Some(absolute(value()?)?),
+            "--preset" | "-p" => preset = Some(value()?),
+            _ => bail!("{USAGE}"),
+        }
+    }
+    if worktree.branch.is_empty() {
+        bail!("{USAGE}");
+    }
+    let cwd = match cwd {
+        Some(cwd) => cwd,
+        None => std::env::current_dir()?,
+    };
+    let v = ipc::request(&Request::NewWorktree {
+        cwd,
+        preset,
+        worktree,
+    })?;
+    println!(
+        "workspace {} pane {} branch {} in {}",
+        v["workspace"],
+        v["pane"],
+        v["worktree"]["branch"].as_str().unwrap_or("-"),
+        v["worktree"]["path"].as_str().unwrap_or("-")
+    );
+    Ok(())
+}
+
+/// `perch worktree ls` and `perch worktree close WS [--remove] [--force]`.
+pub fn worktree(args: &[String]) -> Result<()> {
+    const USAGE: &str = "usage: perch worktree ls | perch worktree close WS [--remove [--force]]";
+    match args.first().map(String::as_str) {
+        Some("ls") | Some("list") | None => {
+            let v = ipc::request(&Request::Worktrees)?;
+            println!("{:<4} {:<24} {:<10} PATH", "WS", "BRANCH", "BASE");
+            for w in v["worktrees"].as_array().into_iter().flatten() {
+                let wt = &w["worktree"];
+                let base = wt["base"].as_str().unwrap_or("-");
+                println!(
+                    "{:<4} {:<24} {:<10} {}",
+                    w["workspace"],
+                    wt["branch"].as_str().unwrap_or("-"),
+                    &base[..base.len().min(10)],
+                    wt["path"].as_str().unwrap_or("-")
+                );
+            }
+        }
+        Some("close") => {
+            let ws = args
+                .get(1)
+                .context(USAGE)?
+                .parse()
+                .context("workspace id must be a number")?;
+            let (mut remove_worktree, mut force) = (false, false);
+            for a in &args[2..] {
+                match a.as_str() {
+                    "--remove" => remove_worktree = true,
+                    "--force" => force = true,
+                    _ => bail!("{USAGE}"),
+                }
+            }
+            if force && !remove_worktree {
+                bail!("--force only goes with --remove");
+            }
+            ipc::request(&Request::CloseWorkspace {
+                ws,
+                remove_worktree,
+                force,
+            })?;
+            println!(
+                "closed workspace {ws}{}",
+                if remove_worktree {
+                    ", worktree removed (branch kept)"
+                } else {
+                    ", worktree kept"
+                }
+            );
+        }
+        _ => bail!("{USAGE}"),
+    }
+    Ok(())
+}
+
+fn absolute(path: String) -> Result<PathBuf> {
+    let path = PathBuf::from(path);
+    Ok(match path.is_absolute() {
+        true => path,
+        false => std::env::current_dir()?.join(path),
+    })
 }
 
 pub fn run(cmd: &str, args: &[String]) -> Result<()> {

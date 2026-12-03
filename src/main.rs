@@ -93,6 +93,15 @@ usage:
                              attach to a paired daemon over TLS (wss), or
                              ws://127.0.0.1:PORT over loopback TCP
   perch kill-server [-L ENV]  stop the daemon and close its panes
+  perch new --worktree BRANCH [--base REF] [--path DIR] [--cwd DIR] [-p PRESET]
+                             a workspace in a new git worktree + branch of the
+                             repository at --cwd (default: here), next to it
+                             in <repo>.worktrees/ unless [worktrees] dir is set
+  perch worktree ls           workspaces with a worktree
+  perch worktree close WS [--remove [--force]]
+                             close a workspace; --remove also removes its
+                             worktree (refused with uncommitted or unpushed
+                             work unless --force), the branch always stays
   perch --show-keys ...       caption every hotkey you press (for demos)
 
 agents:
@@ -265,6 +274,14 @@ fn real_main() -> Result<()> {
         Some("schedule") => {
             attach_only("schedule")?;
             return cli::schedule(&args[1..]);
+        }
+        Some("new") => {
+            attach_only("new")?;
+            return cli::new_workspace(&args[1..]);
+        }
+        Some("worktree") => {
+            attach_only("worktree")?;
+            return cli::worktree(&args[1..]);
         }
         Some(c @ ("spawn" | "ls" | "list" | "read" | "send" | "wait" | "close")) => {
             attach_only(c)?;
