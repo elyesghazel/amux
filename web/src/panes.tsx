@@ -11,6 +11,7 @@ import {
 import { type AgentHost, ChatView, type PermissionActions } from "./agent";
 import { Icon } from "./icons";
 import { type Activity, activity, activityLabel } from "./model";
+import { Meters } from "./meters";
 import type { Node, PaneId, PaneMeta } from "./protocol";
 import { PaneTerminal, type TermEvents, type Terminals } from "./terminal";
 
@@ -152,12 +153,14 @@ export function PaneBox({ pane, meta, focused, host, onFocus, bare }: PaneBoxPro
               meta?.fg && meta.fg !== meta.title && <span className="faint mono">{meta.fg}</span>
             )}
           </span>
+          {meta?.agent && <Meters agent={meta.agent} className="m-head" />}
           <span className="state">
             <span className="sd" aria-hidden="true" />
             {activityLabel[state]}
           </span>
         </div>
       )}
+      {bare && meta?.agent && <Meters agent={meta.agent} className="m-strip" />}
       {meta?.agent ? (
         <div className="chat-box" onMouseDown={() => onFocus(pane)} onFocus={() => onFocus(pane)}>
           <ChatView key={meta.id} meta={meta} host={host.agents} permissions={host.permissions} />

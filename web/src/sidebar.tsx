@@ -6,6 +6,7 @@ import { visible } from "./agent";
 import { Icon } from "./icons";
 import { type Activity, type InboxItem, type ProjectView, activity, activityLabel, parkedNote } from "./model";
 import type { PaneId, PaneMeta } from "./protocol";
+import { ContextHint } from "./meters";
 
 /** The last two folders of a path: "~/src/perch" stays, "/a/b/c/d" is "…/c/d". */
 export function shortPath(path: string): string {
@@ -206,6 +207,7 @@ export function AgentTree({ projects, selectedWs, focused, onWorkspace, onPane }
                               <span className="ag-name">{pane.title}</span>
                               <span className="ag-msg">{note || activityLabel[state]}</span>
                               {note && <span className="sr">{activityLabel[state]}</span>}
+                              <ContextHint meters={pane.agent?.meters} />
                             </button>
                           </li>
                         );

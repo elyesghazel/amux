@@ -1,12 +1,13 @@
 // Every agent in every workspace on one page, the ones that need you first,
-// with what each said last. The daemon reports state, the last message and
-// the ring; plan progress and context use are not in its state yet, so they
-// are not shown.
+// with what each said last. Structured agents also show how full their context
+// is, their cost and run time (see meters.tsx); plan progress is not in the
+// daemon's state, so it is not shown.
 
 import { Icon } from "./icons";
 import { Avatar } from "./sidebar";
 import { inputSummary, quickAllow, visible } from "./agent";
 import { type InboxActions } from "./inbox";
+import { Meters } from "./meters";
 import {
   type Activity,
   type ProjectView,
@@ -81,7 +82,6 @@ export function Overview({ projects, live, actions }: OverviewProps) {
           group.cards.map((card) => <AgentCard key={card.pane.id} card={card} live={live} actions={actions} />),
         )}
       </ul>
-      <p className="note muted">Plan progress and context use are not reported by the daemon yet.</p>
     </div>
   );
 }
@@ -116,6 +116,7 @@ function AgentCard({ card, live, actions }: { card: Card; live: boolean; actions
       </p>
       {message ? <p className="message">{visible(message)}</p> : <p className="message muted">No message yet.</p>}
       {details.length > 0 && <p className="details muted">{details.join(" · ")}</p>}
+      {pane.agent && <Meters agent={pane.agent} className="m-card" />}
       {(card.activity === "needs" || card.activity === "parked") && pane.agent && (
         <AgentActions pane={pane} live={live} actions={actions} />
       )}

@@ -750,7 +750,8 @@ function ChatItem({
       const e = item.event;
       const parts = [e.is_error === true ? "turn failed" : "done"];
       if (typeof e.duration_ms === "number") parts.push(`${(e.duration_ms / 1000).toFixed(1)} s`);
-      if (typeof e.cost_usd === "number") parts.push(`$${e.cost_usd.toFixed(4)}`);
+      // The session's running total, as the provider reports it.
+      if (typeof e.cost_usd === "number" && e.cost_usd > 0) parts.push(`session $${e.cost_usd.toFixed(4)}`);
       return <div className={`turn${e.is_error === true ? " failed" : ""}`} data-event={item.id}>{parts.join(" · ")}</div>;
     }
     case "notice":

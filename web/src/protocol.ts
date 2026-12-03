@@ -82,6 +82,26 @@ export interface AgentMeta {
   limit?: AgentLimit;
   /** Providers this thread ran on before; switching back resumes their session. */
   parked?: string[];
+  /** Context, tokens, cost and run time, as far as they are known. */
+  meters?: AgentMeters;
+}
+
+/** What an agent has used. Everything but the run times is the provider's own
+ * report; a field it didn't report is absent. */
+export interface AgentMeters {
+  context_tokens?: number;
+  context_window?: number;
+  /** The context size at which the provider compacts on its own. */
+  compact_at?: number;
+  /** Tokens the provider session used in total. */
+  total_tokens?: number;
+  /** The newest session cost, and the provider that reported it. */
+  cost?: { micro_usd: number; provider: string };
+  /** Time in finished turns, measured by the daemon. */
+  run_ms: number;
+  last_turn_ms?: number;
+  /** When the running turn started (Unix ms). */
+  turn_started_ms?: number;
 }
 
 export interface AgentLimit {
