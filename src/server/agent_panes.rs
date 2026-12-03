@@ -40,9 +40,8 @@ impl Server {
         model: Option<String>,
     ) -> AgentSpec {
         AgentSpec {
-            provider,
             program: if preset.command.is_empty() {
-                vec!["claude".into()]
+                vec![provider.clone()]
             } else {
                 preset.command.clone()
             },
@@ -54,6 +53,7 @@ impl Server {
                 .clone()
                 .unwrap_or_else(|| "default".into()),
             project_settings: false,
+            provider,
         }
     }
 
@@ -68,6 +68,18 @@ impl Server {
         let dir = spec
             .workdir()
             .map_or_else(|| "this folder".into(), |d| d.display().to_string());
+        if spec.provider == "codex" {
+            return json!({
+                "kind": "notice",
+                "level": "warn",
+                "text": format!(
+                    "Project settings were not loaded: {dir} is not a trusted folder in perch, so \
+                     Codex runs with it and every folder above it marked untrusted: its \
+                     .codex/config.toml, hooks and exec policies are ignored. Trust it with \
+                     \"Trust folder\" in the web client or by typing /trust here."
+                ),
+            });
+        }
         json!({
             "kind": "notice",
             "level": "warn",
@@ -913,6 +925,21 @@ pub(super) mod tests {
         env!("CARGO_MANIFEST_DIR"),
         "/src/server/testdata/fake-claude.py"
     );
+    pub const FAKE_CODEX: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/server/testdata/fake-codex.py"
+    );
+
+    pub fn fake_codex_preset(log: &Path) -> Preset {
+        Preset {
+            name: "fake-codex".into(),
+            command: vec![FAKE_CODEX.into()],
+            agent: Some("codex".into()),
+            permission_mode: Some("default".into()),
+            env: [("FAKE_CLAUDE_LOG".to_string(), log.display().to_string())].into(),
+            ..Preset::default()
+        }
+    }
 
     pub struct Harness {
         pub server: Server,
@@ -948,6 +975,7 @@ pub(super) mod tests {
             let (events, rx) = mpsc::sync_channel(1024);
             let mut cfg = Config::default();
             cfg.presets.push(fake_preset(&dir.join("fake.log")));
+            cfg.presets.push(fake_codex_preset(&dir.join("fake.log")));
             let server = Server::new(
                 cfg,
                 events,
@@ -994,6 +1022,7 @@ pub(super) mod tests {
             let (events, rx) = mpsc::sync_channel(1024);
             let mut cfg = Config::default();
             cfg.presets.push(fake_preset(&dir.join("fake.log")));
+            cfg.presets.push(fake_codex_preset(&dir.join("fake.log")));
             let server = Server::new(
                 cfg,
                 events,
@@ -1027,17 +1056,30 @@ pub(super) mod tests {
         }
 
         pub fn new_agent(&mut self) -> PaneId {
+            self.new_agent_of(None, "fake-agent", None)
+        }
+
+        pub fn new_codex(&mut self, prompt: Option<&str>) -> PaneId {
+            self.new_agent_of(Some("codex"), "fake-codex", prompt)
+        }
+
+        fn new_agent_of(
+            &mut self,
+            provider: Option<&str>,
+            preset: &str,
+            prompt: Option<&str>,
+        ) -> PaneId {
             let cwd = self.dir.clone();
             self.server
                 .command(
                     0,
                     Command::NewAgent {
-                        provider: None,
-                        preset: Some("fake-agent".into()),
+                        provider: provider.map(String::from),
+                        preset: Some(preset.into()),
                         cwd: Some(cwd),
                         cwd_from: None,
                         model: None,
-                        prompt: None,
+                        prompt: prompt.map(String::from),
                         area: Area {
                             width: 80,
                             height: 24,
@@ -2135,5 +2177,285 @@ pub(super) mod tests {
             .collect();
         assert!(said.iter().any(|t| t.starts_with("Trusted")), "{said:?}");
         assert!(h.server.trust.contains(&h.dir));
+    }
+
+    /// What the fake app-server logged under `key` (requests, answers).
+    fn codex_log(h: &Harness, key: &str) -> Vec<Value> {
+        std::fs::read_to_string(h.dir.join("fake.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|v| v.get(key).is_some())
+            .collect()
+    }
+
+    fn codex_request(h: &Harness, method: &str) -> Vec<Value> {
+        codex_log(h, "request")
+            .into_iter()
+            .filter(|v| v["request"] == method)
+            .map(|v| v["params"].clone())
+            .collect()
+    }
+
+    fn codex_decisions(h: &Harness) -> Vec<String> {
+        codex_log(h, "answer")
+            .iter()
+            .map(|v| {
+                v["answer"]["result"]["decision"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    fn codex_ask(h: &mut Harness, pane: PaneId, what: &str) -> String {
+        h.server.agent_prompt(pane, what).unwrap();
+        h.pump("approval", |s| {
+            !s.panes[&pane].agent.as_ref().unwrap().pending.is_empty()
+        });
+        let agent = h.server.panes[&pane].agent.as_ref().unwrap();
+        agent.pending[0].meta.request_id.clone()
+    }
+
+    #[test]
+    fn a_codex_pane_starts_a_thread_and_streams_a_turn() {
+        let mut h = Harness::new("codex-prompt");
+        // The first prompt waits for the thread, then goes out as a turn.
+        let pane = h.new_codex(Some("hello"));
+        h.pump("reply", |s| s.panes[&pane].state == AgentState::Done);
+        assert_eq!(
+            h.kinds(pane),
+            ["user", "session", "reasoning", "text", "turn_end"]
+        );
+        assert_eq!(last_text(&h, pane).as_deref(), Some("echo: hello"));
+        let agent = h.server.panes[&pane].agent.as_deref().unwrap();
+        assert_eq!(agent.meta().provider, "codex");
+        assert_eq!(agent.model.as_deref(), Some("fake-codex-model"));
+        assert!(agent.session_id.is_some());
+
+        assert!(codex_log(&h, "schema_error").is_empty());
+        assert_eq!(codex_log(&h, "argv")[0]["argv"], json!(["app-server"]));
+        assert_eq!(
+            codex_log(&h, "notification")[0]["notification"],
+            "initialized"
+        );
+        let init = &codex_request(&h, "initialize")[0];
+        assert_eq!(init["capabilities"]["experimentalApi"], false);
+        let start = &codex_request(&h, "thread/start")[0];
+        assert_eq!(start["approvalPolicy"], "on-request");
+        assert_eq!(start["sandbox"], "workspace-write");
+        assert_eq!(start["approvalsReviewer"], "user");
+        assert_eq!(start["cwd"], h.dir.display().to_string());
+        let turn = &codex_request(&h, "turn/start")[0];
+        assert_eq!(turn["input"][0]["text"], "hello");
+        assert_eq!(turn["threadId"], agent.session_id.clone().unwrap().as_str());
+
+        // Typed into the terminal view, a line is a prompt too, and the
+        // screen shows the reply like a Claude pane's.
+        h.server.agent_typed(pane, b"again\r", true);
+        h.pump("second reply", |s| {
+            s.panes[&pane].agent.as_ref().unwrap().last_id >= 9
+        });
+        assert_eq!(last_text(&h, pane).as_deref(), Some("echo: again"));
+        let screen = h.server.panes[&pane].screen_text(40);
+        assert!(screen.contains("echo: again"), "{screen}");
+    }
+
+    #[test]
+    fn codex_approvals_are_answered_with_codex_decisions() {
+        let mut h = Harness::new("codex-approve");
+        let pane = h.new_codex(None);
+
+        // Allow: "accept", the command runs, a second answer is refused.
+        let request = codex_ask(&mut h, pane, "touch ok.txt");
+        let pending = &h.server.panes[&pane].agent.as_ref().unwrap().pending[0].meta;
+        assert_eq!(pending.tool_name, "shell");
+        assert_eq!(pending.input["command"], "/bin/sh -c 'touch ok.txt'");
+        assert_eq!(pending.tool_use_id.as_deref(), Some("call_1"));
+        assert_eq!(
+            h.server.panes[&pane].ring.as_ref().unwrap().kind,
+            RingKind::Attention
+        );
+        h.server
+            .agent_answer(
+                pane,
+                &request,
+                Some("call_1"),
+                AgentDecision::Allow,
+                None,
+                None,
+            )
+            .unwrap();
+        h.pump("done", |s| s.panes[&pane].state == AgentState::Done);
+        assert!(h.dir.join("ok.txt").exists());
+        let again = h
+            .server
+            .agent_answer(pane, &request, None, AgentDecision::Deny, None, None)
+            .unwrap_err();
+        assert!(again.contains("not open"), "{again}");
+
+        // Deny: "decline", nothing runs, the tool result is an error.
+        let request = codex_ask(&mut h, pane, "touch no.txt");
+        h.server
+            .agent_answer(pane, &request, None, AgentDecision::Deny, None, Some("no"))
+            .unwrap();
+        h.pump("denied", |s| s.panes[&pane].state == AgentState::Done);
+        assert!(!h.dir.join("no.txt").exists());
+        let events = h.events(pane);
+        let result = events
+            .iter()
+            .rev()
+            .find(|e| e["kind"] == "tool_result")
+            .unwrap();
+        assert_eq!(result["is_error"], true);
+
+        // Always: the one offered suggestion, "acceptForSession".
+        let request = codex_ask(&mut h, pane, "touch always.txt");
+        h.server
+            .agent_answer(pane, &request, None, AgentDecision::Always, Some(0), None)
+            .unwrap();
+        h.pump("always", |s| s.panes[&pane].state == AgentState::Done);
+        assert!(h.dir.join("always.txt").exists());
+
+        // A file change: its diff spans lines, so only the full view allows it.
+        let request = codex_ask(&mut h, pane, "patch new.txt");
+        let pending = &h.server.panes[&pane].agent.as_ref().unwrap().pending[0].meta;
+        assert_eq!(pending.tool_name, "apply_patch");
+        assert!(pending.needs_review);
+        let refused = h
+            .server
+            .answer_request(
+                pane,
+                &request,
+                None,
+                AgentDecision::Allow,
+                None,
+                None,
+                false,
+            )
+            .unwrap_err();
+        assert!(refused.contains("review"), "{refused}");
+        h.server
+            .agent_answer(pane, &request, None, AgentDecision::Allow, None, None)
+            .unwrap();
+        h.pump("patched", |s| s.panes[&pane].state == AgentState::Done);
+        assert!(h.dir.join("new.txt").exists());
+
+        assert_eq!(
+            codex_decisions(&h),
+            ["accept", "decline", "acceptForSession", "accept"]
+        );
+        assert!(codex_log(&h, "schema_error").is_empty());
+    }
+
+    #[test]
+    fn a_codex_thread_resumes_after_a_daemon_restart() {
+        let mut h = Harness::with_store("codex-restart");
+        let pane = h.new_codex(Some("first"));
+        h.pump("reply", |s| s.panes[&pane].state == AgentState::Done);
+        let thread = h.server.panes[&pane]
+            .agent
+            .as_ref()
+            .unwrap()
+            .session_id
+            .clone()
+            .unwrap();
+        let request = codex_ask(&mut h, pane, "hang");
+
+        let mut h = h.restart();
+        let (&pane, _) = h.server.panes.iter().next().expect("agent pane restored");
+        let events = h.events(pane);
+        assert!(events.iter().any(|e| e["kind"] == "decision"
+            && e["behavior"] == "lost"
+            && e["request_id"] == request.as_str()));
+        // Waiting on a request, it starts again at once and resumes the thread.
+        h.pump("resumed", |s| {
+            s.panes[&pane].agent.as_ref().unwrap().codex_ready()
+        });
+        let resumed = codex_request(&h, "thread/resume");
+        assert_eq!(resumed.len(), 1);
+        assert_eq!(resumed[0]["threadId"], thread.as_str());
+        assert_eq!(resumed[0]["approvalPolicy"], "on-request");
+        h.server.agent_prompt(pane, "after restart").unwrap();
+        h.pump("reply", |s| s.panes[&pane].state == AgentState::Done);
+        assert_eq!(last_text(&h, pane).as_deref(), Some("echo: after restart"));
+        let turns = codex_request(&h, "turn/start");
+        assert_eq!(turns.last().unwrap()["threadId"], thread.as_str());
+    }
+
+    #[test]
+    fn a_codex_thread_that_cannot_resume_starts_over() {
+        let mut h = Harness::new("codex-no-rollout");
+        let pane = h.new_codex(None);
+        h.pump("thread", |s| {
+            s.panes[&pane].agent.as_ref().unwrap().session_id.is_some()
+        });
+        // No turn yet, so Codex has nothing to resume from.
+        let agent = h
+            .server
+            .panes
+            .get_mut(&pane)
+            .unwrap()
+            .agent
+            .as_deref_mut()
+            .unwrap();
+        agent.kill();
+        h.server.agent_prompt(pane, "hi").unwrap();
+        h.pump("reply", |s| s.panes[&pane].state == AgentState::Done);
+        let texts: Vec<String> = h
+            .events(pane)
+            .iter()
+            .filter(|e| e["kind"] == "notice")
+            .map(|e| e["text"].as_str().unwrap().to_string())
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("could not resume")),
+            "{texts:?}"
+        );
+        assert_eq!(codex_request(&h, "thread/start").len(), 2);
+        assert_eq!(last_text(&h, pane).as_deref(), Some("echo: hi"));
+    }
+
+    #[test]
+    fn codex_in_an_untrusted_folder_marks_it_untrusted() {
+        let mut h = Harness::new("codex-untrusted");
+        let other = scratch("codex-untrusted-cwd");
+        let preset = h.server.cfg.preset("fake-codex").unwrap().clone();
+        let spec = h
+            .server
+            .agent_spec(&preset, "codex".into(), Some(other.clone()), None);
+        let pane = h
+            .server
+            .spawn_structured("fake-codex", spec, 24, 80, None, None)
+            .unwrap();
+        h.pump("thread", |s| {
+            s.panes[&pane].agent.as_ref().unwrap().session_id.is_some()
+        });
+        let argv = &codex_log(&h, "argv")[0]["argv"];
+        assert_eq!(argv[1], "-c");
+        let projects = argv[2].as_str().unwrap();
+        assert!(
+            projects.contains(&format!(
+                "\"{}\"={{trust_level=\"untrusted\"}}",
+                other.display()
+            )),
+            "{projects}"
+        );
+        assert!(
+            h.server.panes[&pane]
+                .agent
+                .as_ref()
+                .unwrap()
+                .meta()
+                .untrusted
+        );
+        let notice = &h.events(pane)[0];
+        assert!(
+            notice["text"]
+                .as_str()
+                .unwrap()
+                .contains(".codex/config.toml")
+        );
     }
 }

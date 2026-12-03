@@ -1,4 +1,5 @@
-//! Structured agent panes: Claude Code in stream-json mode, driven over stdio.
+//! Structured agent panes: Claude Code in stream-json mode, or Codex through
+//! `codex app-server` (see `codex.rs`), driven over stdio.
 //!
 //! The daemon starts `claude -p` with stream-json in and out and the control
 //! protocol for permission prompts (`--permission-prompt-tool stdio`), turns
@@ -23,6 +24,8 @@ use crate::layout::PaneId;
 use crate::proto::{AgentDecision, AgentMeta, PendingPermission};
 
 use super::ServerEvent;
+
+mod codex;
 
 /// Longest stdout line read from an agent; longer lines are dropped.
 pub const MAX_LINE: usize = 4 << 20;
@@ -56,6 +59,22 @@ const STDERR_TAIL: usize = 2048;
 /// one of them: an agent pane always asks through the control protocol.
 pub const PERMISSION_MODES: &[&str] = &["default", "acceptEdits", "plan"];
 
+/// The agent providers perch can drive.
+pub const PROVIDERS: &[&str] = &["claude", "codex"];
+
+fn validate_model(model: Option<&str>) -> Result<(), String> {
+    if let Some(model) = model
+        && (model.is_empty()
+            || model.len() > 100
+            || !model
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-[]".contains(c)))
+    {
+        return Err("model names use letters, digits and . _ - [ ] only".into());
+    }
+    Ok(())
+}
+
 /// One line of agent output, parsed on the reader thread.
 pub enum Line {
     Json(Value),
@@ -66,7 +85,7 @@ pub enum Line {
 /// How to start an agent: the provider and its command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentSpec {
-    /// "claude" today; "codex" (`codex app-server`) is a different driver later.
+    /// "claude" (`claude -p` in stream-json mode) or "codex" (`codex app-server`).
     pub provider: String,
     /// The program and any extra arguments, e.g. `["claude"]`.
     pub program: Vec<String>,
@@ -90,14 +109,18 @@ impl AgentSpec {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.provider != "claude" {
+        if !PROVIDERS.contains(&self.provider.as_str()) {
             return Err(format!(
-                "agent provider '{}' is not supported yet (only claude)",
-                self.provider
+                "agent provider '{}' is not supported (only {})",
+                self.provider,
+                PROVIDERS.join(", ")
             ));
         }
         if self.program.first().is_none_or(|p| p.is_empty()) {
             return Err("agent command is empty".into());
+        }
+        if self.provider == "codex" {
+            return codex::validate(self);
         }
         if let Some(arg) = self.program[1..].iter().find(|a| forbidden_arg(a)) {
             return Err(format!(
@@ -115,21 +138,16 @@ impl AgentSpec {
                 PERMISSION_MODES.join(", ")
             ));
         }
-        if let Some(model) = &self.model
-            && (model.is_empty()
-                || model.len() > 100
-                || !model
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "._-[]".contains(c)))
-        {
-            return Err("model names use letters, digits and . _ - [ ] only".into());
-        }
-        Ok(())
+        validate_model(self.model.as_deref())
     }
 
     /// The full command line. `--permission-prompt-tool stdio` is always there:
     /// without it a stream-json session denies tools without asking anyone.
     pub fn argv(&self, resume: Option<&str>) -> Vec<String> {
+        if self.provider == "codex" {
+            // Codex resumes over the protocol (`thread/resume`), not argv.
+            return codex::argv(self);
+        }
         let mut argv = self.program.clone();
         argv.extend(
             [
@@ -239,6 +257,8 @@ pub struct AgentPane {
     /// The number the next permission request gets (`/allow N`).
     next_number: u64,
     stderr: Arc<Mutex<VecDeque<u8>>>,
+    /// The `codex app-server` session state; None for Claude.
+    codex: Option<codex::Codex>,
 }
 
 impl AgentPane {
@@ -258,6 +278,7 @@ impl AgentPane {
             next_request: 1,
             next_number: 1,
             stderr: Arc::default(),
+            codex: None,
         }
     }
 
@@ -364,6 +385,9 @@ impl AgentPane {
             lines,
         });
         self.busy = false;
+        if self.spec.provider == "codex" {
+            return self.codex_start();
+        }
         self.send(&json!({
             "type": "control_request",
             "request_id": "perch-init",
@@ -394,6 +418,11 @@ impl AgentPane {
         if text.len() > MAX_PROMPT {
             return Err(format!("prompt longer than {MAX_PROMPT} bytes"));
         }
+        if self.spec.provider == "codex" {
+            self.codex_prompt(text)?;
+            self.busy = true;
+            return Ok(json!({"kind": "user", "text": text}));
+        }
         self.send(&json!({
             "type": "user",
             "message": {"role": "user", "content": text},
@@ -404,6 +433,9 @@ impl AgentPane {
 
     /// Ask the agent to stop its current turn.
     pub fn interrupt(&mut self) -> Result<(), String> {
+        if self.spec.provider == "codex" {
+            return self.codex_interrupt();
+        }
         let id = format!("perch-{}", self.next_request);
         self.next_request += 1;
         self.send(&json!({
@@ -493,8 +525,13 @@ impl AgentPane {
         Ok(event)
     }
 
-    /// Send a permission decision for `request_id`.
+    /// Send a permission decision for `request_id`, in Claude's shape
+    /// (`behavior`, `updatedInput`, `updatedPermissions`, `message`); a Codex
+    /// agent gets the same decision as its own value.
     fn respond(&mut self, request_id: &str, response: Value) -> Result<(), String> {
+        if self.spec.provider == "codex" {
+            return self.codex_respond(request_id, &response);
+        }
         self.send(&json!({
             "type": "control_response",
             "response": {"subtype": "success", "request_id": request_id, "response": response},
@@ -516,6 +553,9 @@ impl AgentPane {
 
     /// Turn one message from the agent into events.
     pub fn ingest(&mut self, message: Value) -> Vec<Value> {
+        if self.spec.provider == "codex" {
+            return self.codex_ingest(message);
+        }
         let mut out = Vec::new();
         let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
         match kind {
@@ -904,6 +944,21 @@ pub fn visible(s: &str) -> String {
 /// A one-line summary of a tool input for the terminal view, rings and the
 /// inbox. More lines are counted, never hidden: `first line (+N lines)`.
 pub fn summary(input: &Value) -> String {
+    // A Codex file change: the files it touches.
+    if let Some(changes) = input.get("changes").and_then(Value::as_array) {
+        let paths: Vec<&str> = changes.iter().filter_map(|c| str_at(c, "path")).collect();
+        let first = paths.first().copied().unwrap_or("(no files)");
+        let more = paths.len().saturating_sub(1);
+        let first = visible(&clip(first, 200));
+        return if more > 0 {
+            format!(
+                "edit {first} (+{more} more file{})",
+                if more == 1 { "" } else { "s" }
+            )
+        } else {
+            format!("edit {first}")
+        };
+    }
     for key in [
         "command",
         "file_path",
@@ -970,6 +1025,7 @@ pub fn render(event: &Value) -> String {
     match str_at(event, "kind").unwrap_or("") {
         "user" => format!("\x1b[1;36m> {RESET}{}", text("text")),
         "text" => text("text"),
+        "reasoning" => format!("{DIM}{}{RESET}", text("text")),
         "tool_use" => format!(
             "\x1b[33m* {}{RESET} {}",
             text("name"),
@@ -1104,6 +1160,7 @@ pub fn suggestion_label(s: &Value) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+        "acceptForSession" => "allow for the rest of this session".into(),
         "setMode" => format!(
             "switch to {} mode ({destination})",
             str_at(s, "mode").unwrap_or("?")
@@ -1270,7 +1327,7 @@ mod tests {
         bad.model = Some("haiku; rm -rf /".into());
         assert!(bad.validate().is_err());
         bad.model = None;
-        bad.provider = "codex".into();
+        bad.provider = "gemini".into();
         assert!(bad.validate().is_err());
         assert!(spec.validate().is_ok());
     }

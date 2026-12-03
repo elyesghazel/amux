@@ -179,14 +179,16 @@ pub struct Preset {
     pub claude_hooks: bool,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// Run as a structured agent pane with this provider ("claude") instead
-    /// of a terminal; `command` is then the agent's program.
+    /// Run as a structured agent pane with this provider ("claude" or
+    /// "codex") instead of a terminal; `command` is then the agent's program
+    /// (for codex only the program, e.g. a full path; perch adds `app-server`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     /// Agent panes: `--model`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Agent panes: `--permission-mode` (default, acceptEdits or plan).
+    /// Agent panes: the permission mode. Claude: `--permission-mode` (default,
+    /// acceptEdits or plan). Codex: default, untrusted or read-only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
 }
@@ -310,6 +312,13 @@ impl Default for Config {
                     name: "claude-agent".into(),
                     command: vec!["claude".into()],
                     agent: Some("claude".into()),
+                    permission_mode: Some("default".into()),
+                    ..Preset::default()
+                },
+                Preset {
+                    name: "codex-agent".into(),
+                    command: vec!["codex".into()],
+                    agent: Some("codex".into()),
                     permission_mode: Some("default".into()),
                     ..Preset::default()
                 },

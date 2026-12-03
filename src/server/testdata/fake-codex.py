@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+# A stand-in for `codex app-server` over stdio, for tests. Message shapes
+# follow the app-server's generated schema (`codex app-server
+# generate-json-schema`): JSON-RPC lines without a "jsonrpc" field, v2
+# thread/turn/item notifications and approval requests. It checks what perch
+# sends against the same schema (required fields, decision values) and exits
+# with an error on anything else, including an approval policy of "never", a
+# "danger-full-access" sandbox or approvals routed to anyone but the user.
+#
+# "touch NAME" asks to run a command and creates NAME when accepted, "patch
+# NAME" asks to apply a file change that creates NAME, "hang" asks and never
+# finishes; anything else is echoed back as an agent message.
+import json, os, sys, uuid
+
+args = sys.argv[1:]
+log = os.environ.get("FAKE_CLAUDE_LOG")
+def record(entry):
+    if log:
+        with open(log, "a") as f:
+            f.write(json.dumps(entry) + "\n")
+
+record({"argv": args})
+record({"env": {k: v for k, v in os.environ.items() if k.startswith(("PERCH", "AMUX"))}
+        | {"PID": str(os.getpid()), "SID": str(os.getsid(0))}})
+if args[:1] != ["app-server"]:
+    sys.exit("usage: fake-codex app-server [-c key=value]")
+# Threads that had a turn survive a restart, like Codex's rollout files.
+threads_file = (log or "/dev/null") + ".threads"
+
+def out(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+def fail(why):
+    record({"schema_error": why})
+    sys.exit("fake-codex: " + why)
+
+def need(params, *keys):
+    for k in keys:
+        if k not in params:
+            fail(f"missing {k}")
+
+def check_thread(params):
+    if params.get("approvalPolicy") not in ("untrusted", "on-request"):
+        fail(f"approvalPolicy {params.get('approvalPolicy')!r}")
+    if params.get("sandbox") not in ("read-only", "workspace-write"):
+        fail(f"sandbox {params.get('sandbox')!r}")
+    if params.get("approvalsReviewer") != "user":
+        fail(f"approvalsReviewer {params.get('approvalsReviewer')!r}")
+
+def known_threads():
+    try:
+        return set(open(threads_file).read().split())
+    except OSError:
+        return set()
+
+initialized = False
+thread = None
+count = 0
+pending = {}  # our request id -> (kind, item id, name, turn id)
+
+def item_note(method, item, turn):
+    out({"method": method, "params": {"item": item, "threadId": thread, "turnId": turn,
+         ("completedAtMs" if method.endswith("completed") else "startedAtMs"): 1}})
+
+def finish(turn, text, status="completed"):
+    item_note("item/completed", {"type": "agentMessage", "id": f"msg_{turn}", "text": text,
+              "phase": None, "memoryCitation": None, "delivery": None, "questions": None}, turn)
+    out({"method": "turn/completed", "params": {"threadId": thread, "turn": {
+        "id": turn, "rootTurnId": None, "items": [], "itemsView": "notLoaded", "status": status,
+        "error": None, "startedAt": 1, "completedAt": 2, "durationMs": 5}}})
+
+for line in sys.stdin:
+    message = json.loads(line)
+    if "jsonrpc" in message:
+        fail("jsonrpc field")
+    method = message.get("method")
+    params = message.get("params") or {}
+    if method is not None and "id" in message:
+        record({"request": method, "params": params})
+    elif method is not None:
+        record({"notification": method})
+    if method == "initialize":
+        need(params, "clientInfo", "capabilities")
+        need(params["clientInfo"], "name", "version")
+        need(params["capabilities"], "experimentalApi", "requestAttestation")
+        out({"id": message["id"], "result": {"userAgent": "fake/0", "codexHome": "/nonexistent",
+             "platformFamily": "unix", "platformOs": "linux"}})
+    elif method == "initialized":
+        initialized = True
+    elif not initialized and method is not None:
+        fail(f"{method} before initialized")
+    elif method in ("thread/start", "thread/resume"):
+        check_thread(params)
+        if method == "thread/resume":
+            need(params, "threadId")
+            if params["threadId"] not in known_threads():
+                out({"id": message["id"], "error": {"code": -32600,
+                     "message": f"no rollout found for thread id {params['threadId']}"}})
+                continue
+            thread = params["threadId"]
+        else:
+            thread = str(uuid.uuid4())
+        out({"id": message["id"], "result": {"thread": {"id": thread, "cwd": params.get("cwd"),
+             "turns": []}, "model": params.get("model") or "fake-codex-model",
+             "modelProvider": "fake", "serviceTier": None, "disabledPluginIds": [],
+             "cwd": params.get("cwd"), "instructionSources": [],
+             "approvalPolicy": params["approvalPolicy"], "approvalsReviewer": "user",
+             "sandbox": {"type": "workspaceWrite"}, "reasoningEffort": None}})
+        out({"method": "thread/started", "params": {"thread": {"id": thread}}})
+    elif method == "turn/start":
+        need(params, "threadId", "input")
+        if params["threadId"] != thread:
+            fail("turn for another thread")
+        for part in params["input"]:
+            need(part, "type", "text", "text_elements")
+        text = params["input"][0]["text"]
+        record({"prompt": text})
+        with open(threads_file, "a") as f:
+            f.write(thread + "\n")
+        count += 1
+        turn = f"turn_{count}"
+        out({"id": message["id"], "result": {"turn": {"id": turn, "items": [], "status": "inProgress"}}})
+        out({"method": "turn/started", "params": {"threadId": thread, "turn": {"id": turn,
+             "items": [], "status": "inProgress"}}})
+        word = text.split()[0]
+        if word in ("touch", "patch") or text == "hang":
+            name = text.split()[1] if text != "hang" else "never"
+            item = f"call_{count}"
+            request = 100 + count
+            if word == "patch":
+                changes = [{"path": os.path.join(os.getcwd(), name), "kind": {"type": "add"},
+                            "diff": "+created by a patch\n"}]
+                item_note("item/started", {"type": "fileChange", "id": item, "changes": changes,
+                          "status": "inProgress"}, turn)
+                out({"id": request, "method": "item/fileChange/requestApproval", "params": {
+                    "threadId": thread, "turnId": turn, "itemId": item, "startedAtMs": 1,
+                    "reason": f"Create {name}"}})
+            else:
+                command = f"/bin/sh -c 'touch {name}'"
+                item_note("item/started", {"type": "commandExecution", "id": item,
+                          "command": command, "cwd": os.getcwd(), "processId": None,
+                          "source": "agent", "status": "inProgress", "commandActions": [],
+                          "aggregatedOutput": None, "exitCode": None, "durationMs": None}, turn)
+                out({"id": request, "method": "item/commandExecution/requestApproval", "params": {
+                    "kind": "command", "threadId": thread, "turnId": turn, "itemId": item,
+                    "startedAtMs": 1, "environmentId": None, "command": command,
+                    "cwd": os.getcwd(), "reason": f"Create {name}"}})
+            pending[request] = (word, item, name, turn)
+        else:
+            item_note("item/completed", {"type": "reasoning", "id": f"rs_{count}",
+                      "summary": ["Echoing the prompt."], "content": []}, turn)
+            finish(turn, "echo: " + text)
+    elif method == "turn/interrupt":
+        need(params, "threadId", "turnId")
+        out({"id": message["id"], "result": {}})
+    elif method is None and "id" in message:
+        # A response to one of our approval requests.
+        record({"answer": message})
+        if message["id"] not in pending:
+            continue
+        word, item, name, turn = pending.pop(message["id"])
+        if "error" in message:
+            fail("an approval answered with an error")
+        decision = message["result"]["decision"]
+        if decision not in ("accept", "acceptForSession", "decline", "cancel"):
+            fail(f"decision {decision!r}")
+        out({"method": "serverRequest/resolved", "params": {"threadId": thread,
+             "requestId": message["id"]}})
+        accepted = decision in ("accept", "acceptForSession")
+        if accepted:
+            open(name, "w").close()
+        if word == "patch":
+            item_note("item/completed", {"type": "fileChange", "id": item, "changes": [
+                {"path": os.path.join(os.getcwd(), name), "kind": {"type": "add"},
+                 "diff": "+created by a patch\n"}],
+                "status": "completed" if accepted else "declined"}, turn)
+        else:
+            item_note("item/completed", {"type": "commandExecution", "id": item,
+                      "command": f"touch {name}", "cwd": os.getcwd(), "processId": None,
+                      "source": "agent", "status": "completed" if accepted else "declined",
+                      "commandActions": [], "aggregatedOutput": "", "exitCode": 0 if accepted else None,
+                      "durationMs": 1}, turn)
+        finish(turn, "DONE" if accepted else "DENIED")
+    elif method is not None and "id" in message:
+        out({"id": message["id"], "error": {"code": -32601, "message": "unknown method"}})
