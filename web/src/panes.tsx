@@ -160,7 +160,7 @@ export function PaneBox({ pane, meta, focused, host, onFocus, bare }: PaneBoxPro
       )}
       {meta?.agent ? (
         <div className="chat-box" onMouseDown={() => onFocus(pane)} onFocus={() => onFocus(pane)}>
-          <ChatView meta={meta} host={host.agents} permissions={host.permissions} />
+          <ChatView key={meta.id} meta={meta} host={host.agents} permissions={host.permissions} />
         </div>
       ) : (
         <TermView pane={pane} host={host} focused={focused} onFocus={onFocus} />

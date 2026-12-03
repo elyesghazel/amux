@@ -140,6 +140,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
   ctrlRef.current = ctrl;
   const [status, setStatus] = useState<Status>({ kind: "connecting" });
   const [env, setEnv] = useState("");
+  const [files, setFiles] = useState(false);
   const [workspaces, setWorkspaces] = useState<WorkspaceMeta[]>([]);
   const [panes, setPanes] = useState<Map<PaneId, PaneMeta>>(new Map());
   const [wsId, setWsId] = useState<number | null>(null);
@@ -287,6 +288,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
         switch (message.t) {
           case "welcome":
             setEnv(message.env);
+            setFiles(message.features?.includes("files") === true);
             // Older daemons don't know the message; they would drop us.
             if (message.features?.includes("schedules")) conn.current?.send({ t: "schedule_subscribe" });
             else setSchedules(null);
@@ -500,6 +502,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     () => ({
       logs: agentLogs,
       live,
+      files,
       subscribe: (id) =>
         conn.current?.send({ t: "agent_subscribe", panes: [{ id, ...agentLogs.cursor(id) }] }),
       unsubscribe: (id) => conn.current?.send({ t: "agent_unsubscribe", panes: [id] }),
@@ -509,7 +512,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       handoff: (pane, provider) => command({ op: "agent_handoff", pane, provider }),
       resume: (pane) => command({ op: "agent_resume", pane }),
     }),
-    [agentLogs, live, command],
+    [agentLogs, live, files, command],
   );
 
   const host: PaneHost = useMemo(

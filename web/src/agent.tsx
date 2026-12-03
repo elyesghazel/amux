@@ -2,7 +2,20 @@
 // Everything an agent sends is untrusted. It is only ever rendered as React
 // text (never as HTML), and JSON inputs are shown with JSON.stringify.
 
-import { type FormEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  type ClipboardEvent,
+  type DragEvent,
+  type FormEvent,
+  type KeyboardEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { AttachmentList, FileLinks, useAttachments, withAttachments } from "./attachments";
+import { carriesFiles, inFolder } from "./files";
+import { Icon } from "./icons";
 import type { AgentDecision, AgentEvent, AgentLimit, PaneId, PaneMeta, PendingPermission, ReplyResult } from "./protocol";
 
 const KEEP_EVENTS = 2000;
@@ -48,6 +61,8 @@ export class AgentLogs {
 export interface AgentHost {
   logs: AgentLogs;
   live: boolean;
+  /** The daemon takes uploads and serves downloads (`/files/<pane>`). */
+  files: boolean;
   subscribe(pane: PaneId): void;
   unsubscribe(pane: PaneId): void;
   prompt(pane: PaneId, text: string): Promise<ReplyResult>;
@@ -92,7 +107,7 @@ export function visible(text: string): string {
   return text.replace(INVISIBLE, (c) => `<U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}>`);
 }
 
-type Change = { path: string; kind: string; diff: string };
+type Change = { path: string; kind: string; diff: string; movedTo: string };
 
 /** The changes of a Codex file change (`apply_patch`), or null for anything else. */
 function codexChanges(tool: string, input: unknown): Change[] | null {
@@ -103,13 +118,24 @@ function codexChanges(tool: string, input: unknown): Change[] | null {
     const o = (c && typeof c === "object" ? c : {}) as Record<string, unknown>;
     const k = (o.kind && typeof o.kind === "object" ? o.kind : {}) as Record<string, unknown>;
     const kind = (str(k.type) || str(o.kind)) + (str(k.move_path) ? ` (move to ${str(k.move_path)})` : "");
-    return { path: str(o.path), kind, diff: str(o.diff) };
+    return { path: str(o.path), kind, diff: str(o.diff), movedTo: str(k.move_path) };
   });
 }
 
 /** The files a Codex file change touches, or null for other inputs. */
 function changedPaths(tool: string, input: unknown): string[] | null {
   return codexChanges(tool, input)?.map((c) => c.path).filter(Boolean) ?? null;
+}
+
+/** The files a tool call read, wrote or changed that are still there to
+ * download, relative to the agent's folder. */
+function touchedFiles(tool: string, input: unknown, folder: string | null): string[] {
+  const changes = codexChanges(tool, input);
+  const o = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+  const paths = changes
+    ? changes.filter((c) => !c.kind.startsWith("delete")).map((c) => c.movedTo || c.path)
+    : [str(o.file_path) || str(o.notebook_path)];
+  return [...new Set(paths.flatMap((p) => (p ? (inFolder(p, folder) ?? []) : [])))];
 }
 
 const SUMMARY_KEYS = ["command", "file_path", "path", "pattern", "url", "description"];
@@ -280,6 +306,10 @@ export function ChatView({
   const hostRef = useRef(host);
   hostRef.current = host;
   const agent = meta.agent!;
+  const attached = useAttachments(pane);
+  const picker = useRef<HTMLInputElement>(null);
+  const [dropping, setDropping] = useState(false);
+  const canAttach = host.files && host.live;
 
   // Events from the last cursor on; again after every reconnect.
   const live = host.live;
@@ -296,15 +326,45 @@ export function ChatView({
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [items]);
 
+  // Every attachment has to be through, or removed: none is dropped silently.
+  const waiting = attached.list.some((a) => !a.path);
+  const sendable = !waiting && (text.trim() !== "" || attached.list.length > 0);
+
   async function send(event?: FormEvent) {
     event?.preventDefault();
-    if (!text.trim() || sending) return;
+    if (!sendable || sending) return;
+    const files = attached.list;
     setSending(true);
     setError(null);
-    const failed = failure(await host.prompt(pane, text));
+    const failed = failure(await host.prompt(pane, withAttachments(text, files)));
     setSending(false);
     if (failed) setError(failed);
-    else setText("");
+    else {
+      setText("");
+      attached.remove(files.map((a) => a.key));
+    }
+  }
+
+  function dragOver(event: DragEvent) {
+    if (!canAttach || !carriesFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    setDropping(true);
+  }
+
+  function drop(event: DragEvent) {
+    if (!canAttach || !carriesFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    setDropping(false);
+    attached.add(Array.from(event.dataTransfer.files));
+  }
+
+  // A pasted screenshot or file becomes an attachment; text pastes as text.
+  function paste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const { files } = event.clipboardData;
+    if (!canAttach || !files.length || event.clipboardData.getData("text/plain").trim()) return;
+    event.preventDefault();
+    attached.add(Array.from(files));
   }
 
   function key(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -356,7 +416,16 @@ export function ChatView({
   );
 
   return (
-    <div className="chat" data-agent={agent.id}>
+    <div
+      className={`chat${dropping ? " dropping" : ""}`}
+      data-agent={agent.id}
+      onDragEnter={dragOver}
+      onDragOver={dragOver}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false);
+      }}
+      onDrop={drop}
+    >
       {agent.untrusted === true && (
         <div className="trust-banner" role="status">
           <span>
@@ -383,6 +452,11 @@ export function ChatView({
             key={item.id}
             item={item}
             parked={item.type === "limit" && agent.limit?.event === item.id ? agent.limit : undefined}
+            files={
+              host.files && item.type === "tool" && item.result && !item.result.error
+                ? { pane, paths: touchedFiles(item.name, item.input, meta.cwd) }
+                : undefined
+            }
             open={item.type === "permission" && open.has(str(item.event.request_id))}
             answer={
               item.type === "permission" && open.has(str(item.event.request_id))
@@ -417,8 +491,34 @@ export function ChatView({
         </div>
       )}
       <form className="composer" onSubmit={send}>
+        <AttachmentList list={attached.list} onRemove={(key) => attached.remove([key])} />
+        {host.files && (
+          <>
+            <button
+              type="button"
+              className="icon-btn attach"
+              aria-label="Attach files"
+              title="Attach files (or drop or paste them)"
+              disabled={!canAttach}
+              onClick={() => picker.current?.click()}
+            >
+              <Icon name="paperclip" />
+            </button>
+            <input
+              ref={picker}
+              type="file"
+              multiple
+              hidden
+              onChange={(e) => {
+                attached.add(Array.from(e.target.files ?? []));
+                e.target.value = "";
+              }}
+            />
+          </>
+        )}
         <textarea
           value={text}
+          onPaste={paste}
           rows={Math.min(6, Math.max(1, text.split("\n").length))}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={key}
@@ -431,11 +531,16 @@ export function ChatView({
             Stop
           </button>
         )}
-        <button type="submit" className="button primary" disabled={!host.live || sending || !text.trim()}>
+        <button type="submit" className="button primary" disabled={!host.live || sending || !sendable}>
           Send
         </button>
       </form>
       {error && <p className="error chat-error">{error}</p>}
+      {dropping && (
+        <div className="drop-hint" aria-hidden="true">
+          Drop to attach
+        </div>
+      )}
     </div>
   );
 }
@@ -445,12 +550,14 @@ function ChatItem({
   open,
   answer,
   parked,
+  files,
 }: {
   item: Item;
   open: boolean;
   answer: React.ReactNode;
   /** The pane's current parking, shown under its own `limit` event. */
   parked?: AgentLimit;
+  files?: { pane: PaneId; paths: string[] };
 }) {
   switch (item.type) {
     case "user":
@@ -459,8 +566,8 @@ function ChatItem({
       return <div className="msg assistant" data-event={item.id}>{visible(item.text)}</div>;
     case "reasoning":
       return <div className="msg reasoning muted" data-event={item.id}>{visible(item.text)}</div>;
-    case "tool":
-      return (
+    case "tool": {
+      const card = (
         <details className={`tool${item.result?.error ? " failed" : ""}`} data-event={item.id}>
           <summary>
             <span className="tool-name">{visible(item.name)}</span>
@@ -471,6 +578,14 @@ function ChatItem({
           {item.result && <pre className="tool-output">{visible(item.result.text) || "(no output)"}</pre>}
         </details>
       );
+      if (!files?.paths.length) return card;
+      return (
+        <div className="tool-with-files">
+          {card}
+          <FileLinks pane={files.pane} paths={files.paths} />
+        </div>
+      );
+    }
     case "permission":
       return <PermissionCard event={item.event} decision={item.decision} open={open} answer={answer} />;
     case "turn": {
