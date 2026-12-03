@@ -21,6 +21,7 @@ import {
   type ScheduleMeta,
   type ScheduleSpec,
   type WorkspaceMeta,
+  type WorktreeSpec,
   inputFrame,
   leaves,
 } from "./protocol";
@@ -28,6 +29,7 @@ import { usePrefs } from "./prefs";
 import { Icon, Logo } from "./icons";
 import { type DeskView, Sidebar, shortPath } from "./sidebar";
 import { type TermEvents, Terminals } from "./terminal";
+import { CloseWorkspace, NewWorktree } from "./worktree";
 
 export function App() {
   const [code, setCode] = useState(takePairCode);
@@ -127,7 +129,8 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
   const [deskView, setDeskView] = useState<DeskView>("panes");
   const [schedules, setSchedules] = useState<ScheduleMeta[] | null>(null);
   const [newSchedule, setNewSchedule] = useState(0);
-  const [dialog, setDialog] = useState<"palette" | "settings" | null>(null);
+  const [dialog, setDialog] = useState<"palette" | "settings" | "worktree" | "close-ws" | null>(null);
+  const [features, setFeatures] = useState<string[]>([]);
   const [presets, setPresets] = useState<Presets | null>(null);
   const [pendingOpen, setPendingOpen] = useState<PaneId | null>(null);
   const expectSpawn = useRef(false);
@@ -289,6 +292,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
           case "welcome":
             setEnv(message.env);
             setFiles(message.features?.includes("files") === true);
+            setFeatures(message.features ?? []);
             // Older daemons don't know the message; they would drop us.
             if (message.features?.includes("schedules")) conn.current?.send({ t: "schedule_subscribe" });
             else setSchedules(null);
@@ -580,6 +584,23 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     }
   }
 
+  /** A workspace in a new worktree of the focused pane's repository. */
+  async function newWorktree(preset: string, spec: WorktreeSpec): Promise<string | null> {
+    expectSpawn.current = true;
+    const result = await command({ op: "new_workspace", preset, cwd_from: focused, area: newArea(), worktree: spec });
+    if ("Err" in result) {
+      expectSpawn.current = false;
+      return result.Err;
+    }
+    return null;
+  }
+
+  async function closeWorkspace(remove: boolean, force: boolean): Promise<string | null> {
+    if (!workspace) return null;
+    const result = await command({ op: "close_workspace", ws: workspace.id, remove_worktree: remove, force });
+    return "Err" in result ? result.Err : null;
+  }
+
   async function newAgent(provider: "claude" | "codex") {
     expectSpawn.current = true;
     const result = await command({ op: "new_agent", provider, cwd_from: focused, area: newArea() });
@@ -641,6 +662,30 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       opens: true,
       run: () => void newAgent("codex"),
     },
+    ...(features.includes("worktrees") && current?.project
+      ? [
+          {
+            id: "new-worktree",
+            group: "New",
+            label: "New worktree workspace",
+            hint: `branch of ${current.project.split("/").pop()}`,
+            opens: true,
+            run: () => setDialog("worktree"),
+          },
+        ]
+      : []),
+    ...(workspace
+      ? [
+          {
+            id: "close-ws",
+            group: "Workspace",
+            label: workspace.worktree ? "Close workspace and worktree" : "Close workspace",
+            hint: workspace.worktree ? `keep or remove ${workspace.worktree.branch}` : wsLabel,
+            opens: true,
+            run: () => setDialog("close-ws"),
+          },
+        ]
+      : []),
     ...(presets?.presets ?? [])
       .filter((p) => p.name !== defaultPreset)
       .map((p) => ({
@@ -709,6 +754,23 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
   const dialogs = (
     <>
       {dialog === "palette" && <Palette items={paletteItems} onClose={() => setDialog(null)} />}
+      {dialog === "worktree" && current?.project && (
+        <NewWorktree
+          repo={current.project}
+          presets={(presets?.presets ?? []).map((p) => p.name)}
+          defaultPreset={defaultPreset}
+          onCreate={newWorktree}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "close-ws" && workspace && (
+        <CloseWorkspace
+          ws={workspace}
+          label={wsLabel ?? "workspace"}
+          onCloseWorkspace={closeWorkspace}
+          onClose={() => setDialog(null)}
+        />
+      )}
       {dialog === "settings" && (
         <Settings
           prefs={prefs}
@@ -896,6 +958,11 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
                 <span className="wsbar-i">
                   <Icon name="branch" />
                   <span className="mono">{current.branch}</span>
+                </span>
+              )}
+              {workspace?.worktree && (
+                <span className="wsbar-i faint" title={`worktree ${workspace.worktree.path} of ${workspace.worktree.repo}`}>
+                  worktree
                 </span>
               )}
               {current.cwd && (

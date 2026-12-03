@@ -21,7 +21,7 @@ function matches(item: PaletteItem, words: string[]): boolean {
   return words.every((w) => text.includes(w));
 }
 
-function Dialog({ label, onClose, children, className, restore }: {
+export function Dialog({ label, onClose, children, className, restore }: {
   label: string;
   onClose(): void;
   children: ReactNode;

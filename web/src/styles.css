@@ -1553,6 +1553,98 @@ kbd {
   margin-top: 0.75rem;
 }
 
+/* ------------------------------------------------------------------ worktree workspaces */
+
+.wt-dialog form,
+.wt-dialog > div {
+  padding: 1rem 1.25rem;
+  overflow-y: auto;
+}
+.wt-dialog .dialog-actions {
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.wt-repo {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  margin: 0.5rem 0;
+}
+.wt-repo .mono {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.field {
+  display: grid;
+  grid-template-columns: 4.5rem 1fr;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 3rem;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--fs-s);
+  color: var(--text-2);
+}
+.field input,
+.field select {
+  min-width: 0;
+  height: 2rem;
+  padding: 0 0.625rem;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--canvas);
+  color: var(--text);
+  font-family: var(--f-mono);
+  font-size: var(--fs-s);
+}
+.field input:focus-visible,
+.field select:focus-visible {
+  outline: 1.5px solid var(--text-2);
+  outline-offset: 0;
+}
+.field input[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+.wt-error {
+  margin: 0.75rem 0 0;
+  color: var(--bad);
+  overflow-wrap: anywhere;
+}
+.button.danger {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--bad) 18%, transparent);
+  color: var(--bad);
+}
+.wt-name.wt-branch .icon {
+  width: 0.75rem;
+  height: 0.75rem;
+  margin-right: 0.3125rem;
+  vertical-align: -0.0625rem;
+  color: var(--text-3);
+}
+.wt-tree {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+  max-width: 50%;
+  flex-shrink: 1;
+  color: var(--text-3);
+  font-family: var(--f-mono);
+  font-size: 0.6875rem;
+}
+.wt-tree .icon {
+  flex-shrink: 0;
+  width: 0.75rem;
+  height: 0.75rem;
+}
+.wt-tree span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* ------------------------------------------------------------------ agent panes: chat */
 
 .chat-box {

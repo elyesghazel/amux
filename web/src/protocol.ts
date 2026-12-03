@@ -108,6 +108,23 @@ export interface WorkspaceMeta {
   name: string | null;
   root: Node;
   focus: PaneId;
+  /** The git worktree perch created for this workspace (#40). */
+  worktree?: WorktreeMeta;
+}
+
+export interface WorktreeMeta {
+  path: string;
+  branch: string;
+  /** The main repository's working tree. */
+  repo: string;
+  /** The commit it branched from. */
+  base: string;
+}
+
+export interface WorktreeSpec {
+  branch: string;
+  base?: string;
+  path?: string;
 }
 
 export type ServerMsg =
@@ -129,7 +146,9 @@ export type Command =
       preset: string;
       cwd_from: PaneId | null;
       area: { width: number; height: number };
+      worktree?: WorktreeSpec;
     }
+  | { op: "close_workspace"; ws: number; remove_worktree?: boolean; force?: boolean }
   | { op: "set_ratio"; ws: number; path: string; ratio: number }
   | { op: "close"; pane: PaneId }
   | { op: "rename"; ws: number; name: string | null }

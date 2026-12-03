@@ -154,10 +154,24 @@ export function AgentTree({ projects, selectedWs, focused, onWorkspace, onPane }
                     className={`wt-h ${w.activity}`}
                     aria-current={selected ? "true" : undefined}
                     onClick={() => onWorkspace(w.ws.id)}
-                    title={w.label}
+                    title={w.ws.worktree ? `${w.label} · worktree ${w.ws.worktree.branch} at ${w.ws.worktree.path}` : w.label}
                   >
                     <span className="sd" aria-hidden="true" />
-                    <span className="wt-name">{w.label}</span>
+                    {w.ws.worktree && !w.ws.name ? (
+                      // Unnamed worktree workspaces go by their branch.
+                      <span className="wt-name wt-branch">
+                        <Icon name="branch" />
+                        {w.ws.worktree.branch}
+                      </span>
+                    ) : (
+                      <span className="wt-name">{w.label}</span>
+                    )}
+                    {w.ws.worktree && w.ws.name && (
+                      <span className="wt-tree" title={`worktree ${w.ws.worktree.path}`}>
+                        <Icon name="branch" />
+                        <span>{w.ws.worktree.branch}</span>
+                      </span>
+                    )}
                     <span className="wt-meta">
                       {w.agents.length === 1 ? activityLabel[w.activity] : `${w.agents.length} panes`}
                     </span>
