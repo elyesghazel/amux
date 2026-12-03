@@ -8,10 +8,11 @@ import {
   useRef,
   useState,
 } from "react";
-import { type AgentHost, ChatView, type PermissionActions } from "./agent";
+import { type AgentHost, ChatView, type PermissionActions, visible } from "./agent";
 import { Icon } from "./icons";
 import { type Activity, activity, activityLabel } from "./model";
 import { Meters } from "./meters";
+import { Avatar } from "./sidebar";
 import type { Node, PaneId, PaneMeta } from "./protocol";
 import { PaneTerminal, type TermEvents, type Terminals } from "./terminal";
 
@@ -138,6 +139,25 @@ interface PaneBoxProps {
   bare?: boolean;
 }
 
+/** The provider's permission mode as the composer's mode chip names it. */
+function modeLabel(mode: string): string {
+  switch (mode) {
+    case "default":
+    case "untrusted":
+    case "on-request":
+      return "Ask";
+    case "acceptEdits":
+      return "Accept edits";
+    case "plan":
+      return "Plan";
+    case "bypassPermissions":
+    case "never":
+      return "Bypass";
+    default:
+      return mode || "Ask";
+  }
+}
+
 export function PaneBox({ pane, meta, focused, host, onFocus, bare }: PaneBoxProps) {
   const state: Activity = meta ? activity(meta) : "idle";
   return (
@@ -145,10 +165,16 @@ export function PaneBox({ pane, meta, focused, host, onFocus, bare }: PaneBoxPro
       {!bare && (
         <div className={`pane-head ${state}`} onMouseDown={() => onFocus(pane)}>
           <span className="pane-tab">
-            <Icon name={meta?.agent ? "chat" : "term"} />
+            {meta?.agent ? <Avatar pane={meta} state={state} /> : <Icon name="term" />}
             <span className="title">{meta?.title ?? `pane ${pane}`}</span>
             {meta?.agent ? (
-              <span className="faint">{meta.agent.provider}</span>
+              <>
+                <span className="mode-chip" title="Permission mode">
+                  <Icon name="shield" />
+                  {modeLabel(meta.agent.permission_mode)}
+                </span>
+                {meta.agent.model && <span className="faint pane-model">{visible(meta.agent.model)}</span>}
+              </>
             ) : (
               meta?.fg && meta.fg !== meta.title && <span className="faint mono">{meta.fg}</span>
             )}
