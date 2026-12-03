@@ -69,12 +69,21 @@ pub fn uid() -> libc::uid_t {
 }
 
 pub fn ensure_socket_dir(path: &Path) -> Result<()> {
-    let dir = path.parent().context("missing socket directory")?;
-    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    ensure_private_dir(path.parent().context("missing socket directory")?)
+}
+
+/// Create `dir` (and missing parents) as 0700, or tighten an existing one to
+/// 0700. It must be a real directory, not a symlink, owned by this user.
+pub fn ensure_private_dir(dir: &Path) -> Result<()> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .with_context(|| format!("creating {}", dir.display()))?;
     let meta = fs::symlink_metadata(dir)?;
     ensure!(
         meta.is_dir() && meta.uid() == uid(),
-        "socket directory is not a directory owned by this user: {}",
+        "not a directory owned by this user: {}",
         dir.display()
     );
     if meta.mode() & 0o7777 != 0o700 {
@@ -129,6 +138,29 @@ pub fn state_dir() -> Result<PathBuf> {
         .join("perch"))
 }
 
+/// The state dir, created or tightened to 0700: it holds device tokens, the
+/// paired-device store and daemon logs.
+pub fn private_state_dir() -> Result<PathBuf> {
+    let dir = state_dir()?;
+    ensure_private_dir(&dir)?;
+    Ok(dir)
+}
+
+/// Open a daemon log for appending, created 0600 or tightened to 0600.
+fn open_log(path: &Path) -> Result<File> {
+    let log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    if log.metadata()?.mode() & 0o7777 != 0o600 {
+        log.set_permissions(Permissions::from_mode(0o600))?;
+    }
+    Ok(log)
+}
+
 pub fn connect_or_start(env: &str) -> Result<UnixStream> {
     let path = socket_path(env);
     if let Some(stream) = connect(&path)? {
@@ -140,15 +172,8 @@ pub fn connect_or_start(env: &str) -> Result<UnixStream> {
         return Ok(stream);
     }
 
-    let state_dir = state_dir()?;
-    fs::create_dir_all(&state_dir)?;
-    let log_path = state_dir.join(format!("{env}.log"));
-    let log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(&log_path)
-        .with_context(|| format!("opening {}", log_path.display()))?;
+    let log_path = private_state_dir()?.join(format!("{env}.log"));
+    let log = open_log(&log_path)?;
 
     let mut child = Command::new(std::env::current_exe()?);
     // An auto-started daemon never opens the TCP listener, even if configured.
@@ -341,4 +366,46 @@ fn last_reply(path: &Path) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mode(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o7777
+    }
+
+    #[test]
+    fn private_dir_is_created_0700_and_an_existing_0755_one_tightened() {
+        let root = tempfile::tempdir().unwrap();
+        let fresh = root.path().join("state/perch");
+        ensure_private_dir(&fresh).unwrap();
+        assert_eq!(mode(&fresh), 0o700);
+
+        let loose = root.path().join("loose");
+        fs::create_dir(&loose).unwrap();
+        fs::set_permissions(&loose, Permissions::from_mode(0o755)).unwrap();
+        ensure_private_dir(&loose).unwrap();
+        assert_eq!(mode(&loose), 0o700);
+
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&loose, &link).unwrap();
+        assert!(ensure_private_dir(&link).is_err(), "a symlink is refused");
+    }
+
+    #[test]
+    fn daemon_log_is_created_0600_and_an_existing_0644_one_tightened() {
+        let root = tempfile::tempdir().unwrap();
+        let fresh = root.path().join("pc.log");
+        open_log(&fresh).unwrap();
+        assert_eq!(mode(&fresh), 0o600);
+
+        let loose = root.path().join("old.log");
+        fs::write(&loose, "kept\n").unwrap();
+        fs::set_permissions(&loose, Permissions::from_mode(0o644)).unwrap();
+        writeln!(open_log(&loose).unwrap(), "appended").unwrap();
+        assert_eq!(mode(&loose), 0o600);
+        assert_eq!(fs::read_to_string(&loose).unwrap(), "kept\nappended\n");
+    }
 }

@@ -264,10 +264,7 @@ fn write_token(path: &Path, key: &str, token: &str) -> Result<()> {
     let mut tokens = read_tokens(path)?;
     tokens.tokens.insert(key.to_owned(), token.to_owned());
     let dir = path.parent().context("token path has no parent")?;
-    if !dir.exists() {
-        fs::create_dir_all(dir)?;
-        fs::set_permissions(dir, Permissions::from_mode(0o700))?;
-    }
+    ipc::ensure_private_dir(dir)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.as_file()
         .set_permissions(Permissions::from_mode(0o600))?;
@@ -306,7 +303,7 @@ fn legacy_hint(path: &Path, legacy: &Path) {
         path.display()
     );
     if let Some(dir) = marker.parent()
-        && fs::create_dir_all(dir).is_ok()
+        && ipc::ensure_private_dir(dir).is_ok()
     {
         let _ = fs::write(&marker, "");
     }
