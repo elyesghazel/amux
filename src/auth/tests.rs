@@ -76,36 +76,66 @@ fn issuing_a_code_replaces_the_pending_code_and_sets_scope() {
     assert_eq!(store.verify(&token).unwrap().scope, Scope::View);
 }
 
+fn redeem_error(store: &mut PairingStore<TestClock>, code: &str) -> String {
+    store.redeem(code, "guess").unwrap_err().to_string()
+}
+
 #[test]
-fn five_recent_failures_lock_redemption_for_a_minute() {
-    let (_dir, clock, mut store) = store();
+fn five_wrong_guesses_burn_the_code_until_a_new_one_is_issued() {
+    let (_dir, _clock, mut store) = store();
     let code = store.issue(Scope::Full).unwrap();
     for _ in 0..4 {
-        assert!(store.redeem("00000000", "guess").is_err());
-        clock.advance(Duration::from_secs(10));
+        assert_eq!(redeem_error(&mut store, "00000000"), ERR_BAD_CODE);
     }
-    assert!(store.redeem("00000000", "fifth").is_err());
-    clock.advance(Duration::from_secs(59));
-    assert_eq!(
-        store.redeem(&code, "desk").unwrap_err().to_string(),
-        "pairing rate limit exceeded"
-    );
+    assert_eq!(redeem_error(&mut store, "00000000"), ERR_BURNED);
+    // The right code no longer works either, and the user is told why.
+    assert_eq!(redeem_error(&mut store, &code), ERR_BURNED);
+    assert_eq!(store.list().count(), 0);
+
     let code = store.issue(Scope::Full).unwrap();
-    assert!(store.redeem(&code, "desk").is_err());
-    clock.advance(Duration::from_secs(1));
     assert!(store.redeem(&code, "desk").is_ok());
 }
 
 #[test]
-fn older_failures_do_not_count_toward_the_limit() {
-    let (_dir, clock, mut store) = store();
-    let code = store.issue(Scope::Full).unwrap();
-    assert!(store.redeem("00000000", "old guess").is_err());
-    clock.advance(Duration::from_secs(60));
+fn misses_count_per_code() {
+    let (_dir, _clock, mut store) = store();
+    store.issue(Scope::Full).unwrap();
     for _ in 0..4 {
-        assert!(store.redeem("00000000", "recent guess").is_err());
+        assert_eq!(redeem_error(&mut store, "00000000"), ERR_BAD_CODE);
+    }
+    // A reissued code starts with a clean slate.
+    let code = store.issue(Scope::Full).unwrap();
+    for _ in 0..4 {
+        assert_eq!(redeem_error(&mut store, "00000000"), ERR_BAD_CODE);
     }
     assert!(store.redeem(&code, "desk").is_ok());
+}
+
+#[test]
+fn correct_code_works_after_unrelated_junk_attempts() {
+    let (_dir, _clock, mut store) = store();
+    // Junk while no code is outstanding fills the global backstop.
+    for _ in 0..MAX_FAILURES {
+        assert_eq!(redeem_error(&mut store, "00000000"), ERR_BAD_CODE);
+    }
+    assert_eq!(redeem_error(&mut store, "00000000"), ERR_RATE_LIMIT);
+    let code = store.issue(Scope::Full).unwrap();
+    assert_eq!(redeem_error(&mut store, "00000000"), ERR_RATE_LIMIT);
+    // The backstop only limits misses: the correct code still pairs.
+    let token = store.redeem(&code, "desk").unwrap();
+    assert!(store.verify(&token).is_some());
+}
+
+#[test]
+fn older_failures_leave_the_backstop_window() {
+    let (_dir, clock, mut store) = store();
+    for _ in 0..MAX_FAILURES {
+        assert_eq!(redeem_error(&mut store, "00000000"), ERR_BAD_CODE);
+    }
+    clock.advance(Duration::from_secs(59));
+    assert_eq!(redeem_error(&mut store, "00000000"), ERR_RATE_LIMIT);
+    clock.advance(Duration::from_secs(1));
+    assert_eq!(redeem_error(&mut store, "00000000"), ERR_BAD_CODE);
 }
 
 #[test]

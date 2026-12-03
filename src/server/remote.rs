@@ -238,15 +238,18 @@ impl Remote {
                 let device = devices.store.list().last().cloned().ok_or(Redeem::Failed)?;
                 Ok((token, device))
             }
-            Err(error) if error.to_string().contains("rate limit") => Err(Redeem::RateLimited),
-            Err(error) if error.to_string().contains("invalid or expired") => Err(Redeem::BadCode),
-            Err(_) => Err(Redeem::Failed),
+            Err(error) => Err(match error.to_string().as_str() {
+                auth::ERR_RATE_LIMIT => Redeem::RateLimited,
+                auth::ERR_BAD_CODE => Redeem::BadCode,
+                auth::ERR_BURNED => Redeem::Burned,
+                _ => Redeem::Failed,
+            }),
         }
     }
 
     /// `POST /pair` with `{"code": "...", "label": "..."}`. Unauthenticated, but
-    /// Host and Origin are checked, codes are single use, and failures are rate
-    /// limited by the store.
+    /// Host and Origin are checked, codes are single use, and the store burns a
+    /// code after repeated wrong guesses and rate-limits misses overall.
     pub fn pair_http(&self, stream: &TcpStream) -> Result<()> {
         let mut reader = BufReader::new(stream.take(MAX_HEAD + MAX_BODY as u64));
         let mut line = String::new();
@@ -325,6 +328,12 @@ impl Remote {
                 401,
                 &json!({"error": "invalid or expired pairing code"}),
             ),
+            Err(Redeem::Burned) => respond(
+                stream,
+                401,
+                &json!({"error": "pairing code invalidated after too many wrong attempts; \
+                                  issue a new one with `perch pair`"}),
+            ),
             Err(Redeem::Failed) => respond(stream, 500, &json!({"error": "pairing failed"})),
         }
     }
@@ -333,6 +342,7 @@ impl Remote {
 enum Redeem {
     RateLimited,
     BadCode,
+    Burned,
     Failed,
 }
 

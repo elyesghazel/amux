@@ -1033,7 +1033,7 @@ mod tcp {
     }
 
     #[test]
-    fn pairing_code_is_single_use_host_checked_and_rate_limited() {
+    fn pairing_code_is_single_use_host_checked_and_burned_after_misses() {
         let daemon = TestDaemon::start_tcp();
         let (code, authority) = issue(&daemon, "phone", "view");
         assert_eq!(redeem(&authority, "evil.test", &code).0, 403);
@@ -1054,12 +1054,31 @@ mod tcp {
         assert_eq!(listed["devices"][0]["label"], "phone");
         assert!(!listed.to_string().contains("token"));
 
-        // The single-use failure above counts; four more lock pairing for a minute.
-        for _ in 0..4 {
+        // Junk while no code is outstanding does not block the next code.
+        for _ in 0..10 {
             assert_eq!(redeem(&authority, &authority, "WRONGCOD").0, 401);
         }
         let (code, _) = issue(&daemon, "late", "full");
-        assert_eq!(redeem(&authority, &authority, &code).0, 429);
+        for _ in 0..4 {
+            assert_eq!(redeem(&authority, &authority, "WRONGCOD").0, 401);
+        }
+        assert_eq!(redeem(&authority, &authority, &code).0, 200);
+
+        // Five wrong guesses at one code invalidate it, with a clear message.
+        let (code, _) = issue(&daemon, "late", "full");
+        for _ in 0..4 {
+            assert_eq!(redeem(&authority, &authority, "WRONGCOD").0, 401);
+        }
+        for guess in ["WRONGCOD", code.as_str()] {
+            let (status, reply) = redeem(&authority, &authority, guess);
+            assert_eq!(status, 401);
+            assert!(
+                reply["error"].as_str().unwrap().contains("issue a new one"),
+                "{reply}"
+            );
+        }
+        let (code, _) = issue(&daemon, "late", "full");
+        assert_eq!(redeem(&authority, &authority, &code).0, 200);
     }
 
     #[test]

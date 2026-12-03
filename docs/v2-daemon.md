@@ -120,7 +120,7 @@ The daemon is a remote shell. One auth or Origin bug means remote code execution
 - **Unix socket:** 0700 directory plus an `SO_PEERCRED` uid check, no token needed.
 - **TCP is off by default.** It is enabled with `[server] listen = "127.0.0.1:7878"`. The recommended remote path is `tailscale serve --bg --https=<port> 7878`: real TLS (iOS needs a secure context for notifications and the clipboard), and it stays inside the tailnet. No TLS in the daemon for v2.0; rustls is optional later.
 - **Pairing:**
-  - `perch pair` prints a one-time code and a QR code for `https://host/#pair=CODE` (5 minutes, single use, rate-limited).
+  - `perch pair` prints a one-time code and a QR code for `https://host/#pair=CODE` (5 minutes, single use, invalidated after 5 wrong guesses; misses are also rate-limited overall).
   - The client exchanges it for a 256-bit device token, stored hashed in `~/.local/state/perch/devices.toml`, managed with `perch devices ls|revoke`.
   - The token goes in `hello`, or in an HttpOnly, SameSite=Strict cookie for the served web app. Never in a URL query.
   - Scopes: `full` and `view`.

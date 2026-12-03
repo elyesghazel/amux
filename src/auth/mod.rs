@@ -18,8 +18,16 @@ use tempfile::NamedTempFile;
 const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_LENGTH: usize = 8;
 const CODE_TTL: Duration = Duration::from_secs(5 * 60);
-const MAX_FAILURES: usize = 5;
+/// Wrong guesses that invalidate the outstanding code.
+const MAX_CODE_MISSES: u32 = 5;
+/// A brute-force backstop across codes. It only limits misses: a correct code
+/// is always accepted.
+const MAX_FAILURES: usize = 30;
 const FAILURE_WINDOW: Duration = Duration::from_secs(60);
+pub const ERR_RATE_LIMIT: &str = "pairing rate limit exceeded";
+pub const ERR_BAD_CODE: &str = "invalid or expired pairing code";
+pub const ERR_BURNED: &str =
+    "pairing code invalidated after too many wrong attempts; issue a new one";
 const TOKEN_BYTES: usize = 32;
 const TOKEN_LENGTH: usize = 43;
 
@@ -100,6 +108,8 @@ struct Pairing {
     code: [u8; CODE_LENGTH],
     expires: Instant,
     scope: Scope,
+    /// Wrong guesses while this code was outstanding.
+    misses: u32,
 }
 
 /// A daemon-owned store. Route all operations for a file through a single instance.
@@ -150,17 +160,16 @@ impl<C: Clock> PairingStore<C> {
             code,
             expires: self.clock.monotonic() + CODE_TTL,
             scope,
+            misses: 0,
         });
         Ok(String::from_utf8(code.to_vec()).expect("pairing alphabet is ASCII"))
     }
 
+    /// Redeem the outstanding code. Each code allows `MAX_CODE_MISSES` wrong
+    /// guesses, then stays invalid until a new one is issued, so junk requests
+    /// cost one reissue rather than locking pairing out.
     pub fn redeem(&mut self, code: &str, label: &str) -> Result<String> {
         let now = self.clock.monotonic();
-        if self.failures.len() == MAX_FAILURES
-            && now - self.failures[MAX_FAILURES - 1] < FAILURE_WINDOW
-        {
-            anyhow::bail!("pairing rate limit exceeded");
-        }
         while self
             .failures
             .front()
@@ -168,12 +177,37 @@ impl<C: Clock> PairingStore<C> {
         {
             self.failures.pop_front();
         }
-        let Some(pairing) = self.pending.as_ref().filter(|pairing| {
-            now < pairing.expires && bool::from(code.as_bytes().ct_eq(&pairing.code))
-        }) else {
+        let live = self
+            .pending
+            .as_mut()
+            .filter(|pairing| now < pairing.expires);
+        let burned = live
+            .as_ref()
+            .is_some_and(|pairing| pairing.misses >= MAX_CODE_MISSES);
+        let matches = live
+            .as_ref()
+            .is_some_and(|pairing| bool::from(code.as_bytes().ct_eq(&pairing.code)));
+        if burned {
+            anyhow::bail!(ERR_BURNED);
+        }
+        let Some(pairing) = live.filter(|_| matches) else {
+            if self.failures.len() >= MAX_FAILURES {
+                anyhow::bail!(ERR_RATE_LIMIT);
+            }
             self.failures.push_back(now);
-            anyhow::bail!("invalid or expired pairing code");
+            if let Some(pairing) = self
+                .pending
+                .as_mut()
+                .filter(|pairing| now < pairing.expires)
+            {
+                pairing.misses += 1;
+                if pairing.misses >= MAX_CODE_MISSES {
+                    anyhow::bail!(ERR_BURNED);
+                }
+            }
+            anyhow::bail!(ERR_BAD_CODE);
         };
+        let scope = pairing.scope;
 
         let token = URL_SAFE_NO_PAD.encode(random_bytes::<TOKEN_BYTES>()?);
         let id = URL_SAFE_NO_PAD.encode(random_bytes::<16>()?);
@@ -182,7 +216,7 @@ impl<C: Clock> PairingStore<C> {
             device: Device {
                 id,
                 label: label.to_owned(),
-                scope: pairing.scope,
+                scope,
                 created: self.clock.unix_seconds(),
                 last_used: None,
             },
