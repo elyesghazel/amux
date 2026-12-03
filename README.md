@@ -260,8 +260,14 @@ cd desktop && cargo build --release
 ./target/release/perch-desktop --url http://127.0.0.1:7878   # a local daemon with [server] listen
 ```
 
+A `#pair=CODE` on the command line shows up in `ps` and the shell history, so
+pair right after launching: the code works only once and expires after 5
+minutes.
+
 Without arguments it opens the `default` environment. URLs follow the CLI's
 rules: `https://` (or `wss://`) to any host, plain `http://` only to loopback.
+`http://[::1]:PORT` works only with `[server] listen = "[::1]:PORT"`: the
+daemon's `Host` allowlist holds its listen address and `localhost:PORT`.
 Installers (`.deb`, AppImage, MSI) come from `cargo install tauri-cli` and
 `cargo tauri build` in `desktop/`.
 
