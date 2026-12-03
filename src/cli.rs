@@ -249,6 +249,181 @@ fn absolute(path: String) -> Result<PathBuf> {
     })
 }
 
+const SEARCH_USAGE: &str = "usage: perch search [--fts] [--provider P] [--agent ID] [--pane N] \
+[--workspace W] [--since WHEN] [--until WHEN] [--limit N] [--after CURSOR] [--json] WORDS...";
+
+/// `perch search WORDS...`: full-text search over the stored agent history
+/// (#29), newest first.
+pub fn search(args: &[String]) -> Result<()> {
+    let mut req = crate::proto::SearchReq::default();
+    let mut words: Vec<&str> = Vec::new();
+    let mut json_out = false;
+    let mut it = args.iter();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    while let Some(a) = it.next() {
+        let mut value = || {
+            it.next()
+                .with_context(|| format!("{a} needs a value\n{SEARCH_USAGE}"))
+        };
+        match a.as_str() {
+            "--fts" => req.mode = Some("fts".into()),
+            "--json" => json_out = true,
+            "--provider" => req.provider = Some(value()?.clone()),
+            "--agent" => req.agent = Some(value()?.clone()),
+            "--pane" => req.pane = Some(pane_id(Some(value()?))?),
+            "--workspace" | "-w" => req.workspace = Some(value()?.clone()),
+            "--since" => req.since = Some(when(value()?, now_ms, false)?),
+            "--until" => req.until = Some(when(value()?, now_ms, true)?),
+            "--limit" => req.limit = Some(value()?.parse().context("--limit needs a number")?),
+            "--after" => req.cursor = Some(value()?.clone()),
+            "-h" | "--help" => {
+                println!("{SEARCH_USAGE}");
+                return Ok(());
+            }
+            "--" => words.extend(it.by_ref().map(String::as_str)),
+            flag if flag.starts_with("--") => bail!("unknown option {flag}\n{SEARCH_USAGE}"),
+            word => words.push(word),
+        }
+    }
+    if words.is_empty() {
+        bail!("{SEARCH_USAGE}");
+    }
+    req.query = words.join(" ");
+    let v = ipc::request(&Request::Search(req))?;
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&v)?);
+        return Ok(());
+    }
+    if v["ok"] != true {
+        bail!("{}", v["error"].as_str().unwrap_or("search failed"));
+    }
+    let results = v["results"].as_array().cloned().unwrap_or_default();
+    if results.is_empty() {
+        println!("no matches");
+    }
+    let tty = std::io::IsTerminal::is_terminal(&std::io::stdout());
+    for r in &results {
+        let s = |k: &str| crate::server::visible(r[k].as_str().unwrap_or(""));
+        let place = match (r["workspace"]["name"].as_str(), r["pane"].as_u64()) {
+            (Some(ws), Some(pane)) => format!("{} (pane {pane})", crate::server::visible(ws)),
+            _ if r["closed"] == true => "closed".to_string(),
+            _ => "not open".to_string(),
+        };
+        println!(
+            "{}  {}  {}  {}  {}  event {}",
+            local_time(r["ts"].as_u64().unwrap_or(0)),
+            s("provider"),
+            s("label"),
+            place,
+            s("kind"),
+            r["event"]
+        );
+        println!(
+            "    {}",
+            marked(r["snippet"].as_str().unwrap_or(""), &r["marks"], tty)
+        );
+    }
+    if let Some(next) = v["next"].as_str() {
+        println!("more: perch search --after {next} ...");
+    }
+    Ok(())
+}
+
+/// A snippet with its UTF-16 `marks` shown as bold (on a terminal) or in
+/// brackets, every other control or invisible character as `<U+XXXX>`.
+fn marked(snippet: &str, marks: &Value, tty: bool) -> String {
+    let ranges: Vec<(u64, u64)> = marks
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|m| Some((m[0].as_u64()?, m[1].as_u64()?)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let (open, close) = if tty {
+        ("\x1b[1;4m", "\x1b[0m")
+    } else {
+        ("[", "]")
+    };
+    let mut out = String::new();
+    let mut at = 0u64;
+    let mut on = false;
+    for c in snippet.chars() {
+        let hit = ranges.iter().any(|&(s, e)| at >= s && at < e);
+        if hit != on {
+            out.push_str(if hit { open } else { close });
+            on = hit;
+        }
+        out.push_str(&crate::server::visible(&c.to_string()));
+        at += c.len_utf16() as u64;
+    }
+    if on {
+        out.push_str(close);
+    }
+    out
+}
+
+/// Milliseconds since the epoch as local `YYYY-MM-DD HH:MM`.
+fn local_time(ms: u64) -> String {
+    let t = (ms / 1000) as libc::time_t;
+    // SAFETY: localtime_r writes only into `tm`, which outlives the call.
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        tm
+    };
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min
+    )
+}
+
+/// `--since` / `--until`: `YYYY-MM-DD` (local midnight; `--until` takes the
+/// whole day) or a time back from now, `30m`, `12h`, `7d`.
+fn when(value: &str, now_ms: u64, until: bool) -> Result<u64> {
+    let bad = || anyhow::anyhow!("{value:?}: use YYYY-MM-DD or a span like 30m, 12h, 7d");
+    if let Some(unit) = value.chars().last().filter(|c| "mhd".contains(*c)) {
+        let n: u64 = value[..value.len() - 1].parse().map_err(|_| bad())?;
+        let ms = n
+            .checked_mul(match unit {
+                'm' => 60_000,
+                'h' => 3_600_000,
+                _ => 86_400_000,
+            })
+            .ok_or_else(bad)?;
+        return Ok(now_ms.saturating_sub(ms));
+    }
+    let parts: Vec<&str> = value.split('-').collect();
+    let [y, m, d] = parts.as_slice() else {
+        return Err(bad());
+    };
+    let (y, m, d): (i32, i32, i32) = (
+        y.parse().map_err(|_| bad())?,
+        m.parse().map_err(|_| bad())?,
+        d.parse().map_err(|_| bad())?,
+    );
+    if !(1970..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return Err(bad());
+    }
+    // SAFETY: mktime reads and normalizes `tm`, a plain struct we own.
+    let secs = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        tm.tm_year = y - 1900;
+        tm.tm_mon = m - 1;
+        tm.tm_mday = d + i32::from(until);
+        tm.tm_isdst = -1;
+        libc::mktime(&mut tm)
+    };
+    u64::try_from(secs).map(|s| s * 1000).map_err(|_| bad())
+}
+
 pub fn run(cmd: &str, args: &[String]) -> Result<()> {
     let from = ipc::own_pane();
     let token = ipc::own_token();
@@ -385,22 +560,6 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
         _ => bail!("unknown command {cmd}"),
     }
     Ok(())
-}
-
-/// Unix ms as local `YYYY-MM-DD HH:MM`.
-fn local_time(ms: u64) -> String {
-    let t = (ms / 1000) as libc::time_t;
-    // SAFETY: localtime_r only writes the tm we pass.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&t, &mut tm) };
-    format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}",
-        tm.tm_year + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        tm.tm_hour,
-        tm.tm_min
-    )
 }
 
 /// `--daily HH:MM` / `--weekdays HH:MM` as a cron expression.
@@ -557,4 +716,42 @@ pub fn schedule(args: &[String]) -> Result<()> {
         _ => bail!(SCHEDULE_USAGE),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_snippets_print_marks_and_no_control_characters() {
+        let marks = json!([[4, 9], [13, 14]]);
+        assert_eq!(
+            marked("run cargo 😀 x\x1b[2J", &marks, false),
+            "run [cargo] 😀 [x]<U+001B>[2J"
+        );
+        assert_eq!(marked("ab", &json!([[0, 2]]), true), "\x1b[1;4mab\x1b[0m");
+        assert_eq!(marked("a\u{202e}b", &json!([]), false), "a<U+202E>b");
+    }
+
+    #[test]
+    fn search_dates_and_spans() {
+        let now = 10 * 86_400_000;
+        assert_eq!(when("7d", now, false).unwrap(), 3 * 86_400_000);
+        assert_eq!(when("30m", now, false).unwrap(), now - 1_800_000);
+        assert!(when("99999999999999999d", now, false).is_err(), "overflow");
+        let day = when("2026-12-03", now, false).unwrap();
+        assert_eq!(when("2026-12-03", now, true).unwrap() - day, 86_400_000);
+        assert!(local_time(day).starts_with("2026-12-03 00:00"));
+        for bad in [
+            "",
+            "d",
+            "x7d",
+            "2026-13-01",
+            "2026-12",
+            "12/03/2026",
+            "1969-01-01",
+        ] {
+            assert!(when(bad, now, false).is_err(), "{bad}");
+        }
+    }
 }

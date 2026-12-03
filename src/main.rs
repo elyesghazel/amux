@@ -120,6 +120,11 @@ agents:
   perch schedule ls|add|rm|run-now
                              agents started on a cron schedule, with run
                              history (perch schedule for the options)
+  perch search [OPTS] WORDS   search every agent's stored history, newest
+                             first (prompts, replies, tool calls and output)
+      --provider P  --agent ID  --pane N  -w WORKSPACE
+      --since WHEN  --until WHEN (YYYY-MM-DD or 30m/12h/7d)
+      --limit N  --after CURSOR  --fts (FTS5 syntax)  --json
   perch mcp                   MCP server with these as tools (Claude panes get
                              it automatically)
 
@@ -282,6 +287,10 @@ fn real_main() -> Result<()> {
         Some("worktree") => {
             attach_only("worktree")?;
             return cli::worktree(&args[1..]);
+        }
+        Some("search") => {
+            attach_only("search")?;
+            return cli::search(&args[1..]);
         }
         Some(c @ ("spawn" | "ls" | "list" | "read" | "send" | "wait" | "close")) => {
             attach_only(c)?;
