@@ -5,8 +5,10 @@ name: release
 on:
   push:
     tags: ["v*"]
+# Read-only by default: only the release job, which runs no third-party code,
+# gets a token that can write.
 permissions:
-  contents: write
+  contents: read
 jobs:
   build:
     strategy:
@@ -17,6 +19,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       # The web client is embedded into the binary (rust-embed), so build it
       # first; without web/dist the binary carries a placeholder page.
       - uses: actions/setup-node@v4
@@ -24,7 +28,8 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - run: npm ci && npm run build
+      # No install scripts: dependencies only run inside the build itself.
+      - run: npm ci --ignore-scripts && npm run build
         working-directory: web
       - run: test -f web/dist/index.html
       - run: rustup target add ${{ matrix.arch }}-unknown-linux-musl
@@ -44,6 +49,8 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
