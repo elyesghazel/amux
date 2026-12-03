@@ -121,10 +121,14 @@ only that agent.
 
 - Trusted folders: `claude -p` skips Claude Code's own trust dialog, so perch keeps its own list,
   `trusted-folders.json` in the 0700 state dir (written 0600, shared by every environment, read again before
-  each agent start). An agent whose folder (its `cwd`, else home; compared after resolving symlinks, exactly,
+  each agent start). An agent whose folder (its `cwd`; compared after resolving symlinks, exactly,
   so a subfolder needs its own entry) is not on it starts with `--setting-sources user --strict-mcp-config`:
   the folder's `.claude/settings.json` / `settings.local.json` (hooks, permission rules) and `.mcp.json` are
-  not loaded, the pane opens with a notice saying so, and `AgentMeta.untrusted` is set. `cmd{op:"trust_folder",
+  not loaded, the pane opens with a one-line notice saying so (the web client shows a banner), and
+  `AgentMeta.untrusted` is set.
+- Folder: an agent pane (Claude or Codex) runs in the folder it was given, else in the focused (or calling)
+  pane's folder, never in the daemon's own folder or home by default. No folder, or a `cwd` that is not a
+  folder, makes the start fail with an error saying so. `cmd{op:"trust_folder",
   pane}` (full scope, never from inside a pane) or `/trust` typed into the agent pane trusts the agent's folder;
   the web client shows a "Trust folder" button. An idle agent restarts at once (resuming its session) to load
   the settings, a busy one on its next start, and every agent started there afterwards loads them. `/` can't be
@@ -140,22 +144,43 @@ only that agent.
   `permission_mode` is `default` (`on-request` + `workspace-write`), `untrusted` (`untrusted` +
   `workspace-write`) or `read-only` (`on-request` + `read-only`); approval policy `never`, sandbox
   `danger-full-access` and other reviewers are never sent, and these explicit thread settings win over the
-  user's and the project's Codex config. Events: `item/completed` agentMessage -> `text`, reasoning summary ->
+  user's and the project's Codex config. The sandbox is always `read-only` in a folder not trusted in perch
+  (trusting it allows `workspace-write`) and in a protected folder whatever the mode: home, `/`, or a folder
+  that holds or is inside perch's config dir, its state dir or Codex's home (`$CODEX_HOME`, else
+  `~/.codex`), so Codex can't rewrite perch's trusted folders or presets or its own config without asking;
+  the pane says so in a notice. The `thread/start` / `thread/resume` answer is checked: its
+  `approvalPolicy`, `sandbox.type` (`readOnly` / `workspaceWrite`) and `approvalsReviewer` (`user`) must be
+  what perch sent, otherwise perch stops the process with an error notice and sends no prompt.
+  One turn at a time: a prompt while a turn runs (or while the thread opens) waits, up to 4, and goes out
+  when `turn/completed` arrives; only `turn/completed` ends a turn (a refused `turn/start` while a turn runs
+  is a notice and leaves the pane busy). Ctrl+C before the turn's id is known is remembered and sent as
+  `turn/interrupt` once the id arrives. Events: `item/completed` agentMessage -> `text`, reasoning summary ->
   `reasoning{text}`; `item/started` commandExecution / fileChange / mcpToolCall / dynamicToolCall ->
   `tool_use` (names `shell`, `apply_patch`, `mcp__server__tool`, the tool) and their `item/completed` ->
   `tool_result`; `turn/completed` -> `turn_end{subtype: status, error_info?}` (`error_info` is Codex's
   `codexErrorInfo`, e.g. a usage limit); `error`, `warning`, `configWarning` -> `notice`. Deltas are not
   forwarded, so a message appears when it is complete, like a Claude pane's.
   - Approvals: `item/commandExecution/requestApproval` (input `{command, cwd, kind?, network?}`, `reason` as
-    the description) and `item/fileChange/requestApproval` (input `{changes:[{path, kind, diff}], grant_root?}`
-    from the file-change item Codex announced first) become the same `permission` events and pending requests
-    as Claude's, keyed by the JSON-RPC id, and go through the same `agent_answer` checks (Command scope, never
-    from inside a pane, only an open id of that pane, first answer wins, `needs_review` / `full_view`, 256 KiB
-    limit, at most 16 open). Allow answers `{decision:"accept"}`, Deny `"decline"` (Codex takes no reason; the
-    `decision` event keeps it), Always `"acceptForSession"`, offered as the one suggestion
-    `{type:"acceptForSession"}` except for a file change with a `grantRoot` (write access under a root for the
-    session is more than the change shown). Execpolicy and network amendments are never offered (they persist).
-    A file-change approval whose changes perch never saw is declined at once. Every other server request
+    the description) and `item/fileChange/requestApproval` (input `{changes:[{path, kind, diff}]}` from the
+    file-change item Codex announced first) become the same `permission` events and pending requests as
+    Claude's, keyed by the JSON-RPC id (a number in decimal, a string as `s:<id>`, so `7` and `"7"` never
+    alias), and go through the same `agent_answer` checks (Command scope, never from inside a pane, only an
+    open id of that pane, first answer wins, `needs_review` / `full_view`, 256 KiB limit, at most 16 open).
+    A request with the id of one still open gets a JSON-RPC error, and the open one is closed as `lost` (an
+    answer could no longer tell them apart); the same goes for a Claude control request. Allow answers
+    `{decision:"accept"}`, Deny `"decline"` (Codex takes no reason; the `decision` event keeps it), Always
+    `"acceptForSession"`, offered as the one suggestion `{type:"acceptForSession"}` (for a command: this
+    command again until the Codex session ends; for a file change: later changes to the same files).
+    Execpolicy and network amendments are never offered (they persist). Declined at once, with a notice: a
+    file change whose changes perch never saw or whose changes are over 256 KiB (they are not kept), a file
+    change carrying a `grantRoot` (write access under a root for the session), a command approval whose
+    `command` is not a non-empty string, and one with a non-null field outside `threadId`, `turnId`,
+    `itemId`, `approvalId`, `startedAtMs`, `environmentId`, `reason`, `command`, `cwd`, `kind`,
+    `networkApprovalContext`, `commandActions`, `availableDecisions`, `proposedExecpolicyAmendment`,
+    `proposedNetworkPolicyAmendments` (Codex 0.166's schema). A file change always `needs_review` (its
+    summary names files, not the diff), and so does a command whose `cwd` is not the agent's folder or that
+    has `networkApprovalContext` or a `kind` other than `command`; the web client shows the diff as text and
+    the command's folder and network access in the card. Every other server request
     (`item/permissions/requestApproval`, `item/tool/requestUserInput`, MCP elicitations, dynamic tool calls,
     auth refresh, the v1 `execCommandApproval`/`applyPatchApproval`) gets a JSON-RPC error and a notice.
     `serverRequest/resolved` for a request still open (the turn ended) closes it as `decision{behavior:"lost"}`.
@@ -181,8 +206,11 @@ only that agent.
   last_event, untrusted?, busy, running, pending:[{request_id, number, tool_use_id, tool_name, description, input, blocked_path,
   suggestions, event, truncated?, needs_review?}]}`. `number` counts the agent's requests from 1 (the
   terminal view answers by it). `truncated`: `input` here is clipped to 16 KiB (the `permission` event has it
-  whole). `needs_review`: the input is truncated, longer than 1 KiB or has a string with a line break, so a
-  one-line summary can hide part of it (see `agent_answer`). `description` is written by the agent, not by
+  whole). `needs_review`: the input is truncated, longer than 1 KiB, has a string with a line break, or has
+  more than the one-line summary shows (only a `description`, and a Codex command's `cwd`, may be left out;
+  a Codex `apply_patch` summary lists files and never counts as whole), or the provider asked for review (a
+  Codex file change, see above), so a one-line summary can hide part of it (see `agent_answer`). The web
+  inbox and overview offer a quick Allow only for requests without it. `description` is written by the agent, not by
   perch or Claude Code, and clients label it so. `id` is stable for the agent; event cursors belong to it.
 - `welcome.features` lists optional features (`["agents"]`); older daemons leave it out, so a client only
   offers agent panes when it is there.
