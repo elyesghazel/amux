@@ -1,5 +1,6 @@
 # Push a tag like v0.2.0: builds static perch binaries (musl) for x86_64 and
-# aarch64 and attaches them to a release, which get.sh downloads.
+# aarch64, with the web client embedded, and attaches them to a release, which
+# get.sh downloads.
 name: release
 on:
   push:
@@ -16,6 +17,16 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+      # The web client is embedded into the binary (rust-embed), so build it
+      # first; without web/dist the binary carries a placeholder page.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci && npm run build
+        working-directory: web
+      - run: test -f web/dist/index.html
       - run: rustup target add ${{ matrix.arch }}-unknown-linux-musl
       - run: cargo test --locked --release
       - run: cargo build --locked --release --bin perch --target ${{ matrix.arch }}-unknown-linux-musl

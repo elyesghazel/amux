@@ -164,6 +164,12 @@ impl Remote {
         Ok(())
     }
 
+    /// A static GET of the web client carries no credentials and needs none,
+    /// but gets the same Host and Origin checks as an upgrade.
+    pub fn check_static(&self, head: &Head) -> Result<(), Reject> {
+        self.check_host_origin(head)
+    }
+
     /// Check a WebSocket upgrade. Host and Origin first (403), then credentials
     /// (401). The query string is never read. Native clients (no Origin) must
     /// send `Authorization: Bearer`; a checked browser origin may instead send the

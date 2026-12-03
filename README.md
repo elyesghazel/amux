@@ -211,6 +211,24 @@ The client verifies the certificate against the webpki roots; there is no
 insecure flag. Plain `http://` / `ws://` URLs are accepted for 127.0.0.1, ::1
 and localhost only, so a device token never crosses the network unencrypted.
 
+### Web client
+
+With `[server] listen` set, the daemon also serves a browser client at `/`.
+Open the link or scan the QR code that `perch pair` prints on the phone, pick a
+device name, and the page pairs itself: the token lands in an HttpOnly cookie
+that no script can read. Pages without a cookie show how to pair.
+
+Release binaries carry the web client. A `cargo build` embeds `web/dist` if it
+exists and a placeholder page otherwise, so node is only needed for the web
+client itself:
+
+```sh
+cd web && npm ci && npm run build && cd ..
+cargo build --release
+```
+
+`npm run build` type-checks, bundles with Vite and gzips the assets.
+
 ## Config
 
 `~/.config/perch/config.toml`. Every key is optional, `perch config default` prints all of them. Most can be changed live in the settings (`ctrl+b s`) and saved with `s`.

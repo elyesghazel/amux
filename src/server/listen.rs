@@ -28,6 +28,7 @@ use crate::transport::{self, HANDSHAKE_TIMEOUT, Stream};
 
 use super::client::{CLIENT_TIMEOUT, Client};
 use super::remote::{self, Auth, Head, Remote};
+use super::web::{self, Peeked};
 use super::{ClientId, ServerEvent};
 
 const SOCKET_POLL: Duration = Duration::from_millis(2);
@@ -431,6 +432,15 @@ fn serve_tcp(
     }
     if byte[0] == b'P' {
         return remote.pair_http(&stream, || ticket.head_read());
+    }
+    // Plain GETs fetch the web client; upgrades go to the handshake untouched.
+    match web::peek(&stream, HEAD_DEADLINE)? {
+        Peeked::Closed => return Ok(()),
+        Peeked::Static(len) => {
+            ticket.head_read();
+            return Ok(web::serve(&stream, remote, len)?);
+        }
+        Peeked::Upgrade => {}
     }
     let mut auth = None;
     let mut ticket = Some(ticket);

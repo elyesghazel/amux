@@ -2156,4 +2156,170 @@ with open(sys.argv[2], "w") as out:
         assert!(body.get("token").is_none());
         assert_eq!(set_cookie(&head), None);
     }
+
+    /// A plain GET with the given target, Host and extra header lines.
+    fn get(authority: &str, method: &str, target: &str, host: &str, extra: &str) -> (u16, String) {
+        http(
+            authority,
+            &format!("{method} {target} HTTP/1.1\r\nHost: {host}\r\n{extra}\r\n"),
+        )
+    }
+
+    /// The value of a response header, matched case-insensitively.
+    fn header<'a>(response: &'a str, name: &str) -> Option<&'a str> {
+        let (head, _) = response.split_once("\r\n\r\n")?;
+        head.split("\r\n").skip(1).find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case(name).then(|| value.trim())
+        })
+    }
+
+    #[test]
+    fn static_get_serves_the_web_client_with_security_headers() {
+        let daemon = TestDaemon::start_tcp();
+        let (_, authority) = issue(&daemon, "phone", "full");
+        let port = authority.rsplit(':').next().unwrap();
+        for (target, host) in [
+            ("/", authority.clone()),
+            ("/index.html", authority.clone()),
+            ("/?from=qr", format!("localhost:{port}")),
+        ] {
+            let (status, response) = get(&authority, "GET", target, &host, "");
+            assert_eq!(status, 200, "{target}: {response}");
+            assert_eq!(
+                header(&response, "content-type"),
+                Some("text/html; charset=utf-8")
+            );
+            let csp = header(&response, "content-security-policy").unwrap();
+            for directive in [
+                "default-src 'none'",
+                "script-src 'self';",
+                "frame-ancestors 'none'",
+                "base-uri 'none'",
+                &format!("connect-src 'self' ws://{host} wss://{host};"),
+            ] {
+                assert!(csp.contains(directive), "{directive} missing from {csp}");
+            }
+            assert!(!csp.contains("unsafe-eval"), "{csp}");
+            assert_eq!(header(&response, "x-content-type-options"), Some("nosniff"));
+            assert_eq!(header(&response, "referrer-policy"), Some("no-referrer"));
+            assert_eq!(header(&response, "x-frame-options"), Some("DENY"));
+            // No credentials are needed, and none are handed out.
+            assert_eq!(header(&response, "set-cookie"), None);
+            let (_, body) = response.split_once("\r\n\r\n").unwrap();
+            assert!(body.contains("<title>perch</title>"), "{body}");
+            assert_eq!(
+                header(&response, "content-length").unwrap(),
+                body.len().to_string()
+            );
+        }
+
+        // The served app's own origin may fetch; HEAD sends no body.
+        let origin = format!("Origin: http://{authority}\r\n");
+        assert_eq!(get(&authority, "GET", "/", &authority, &origin).0, 200);
+        let (status, response) = get(&authority, "HEAD", "/", &authority, "");
+        assert_eq!(status, 200);
+        assert!(response.ends_with("\r\n\r\n"), "{response}");
+        assert_ne!(header(&response, "content-length"), Some("0"));
+    }
+
+    #[test]
+    fn static_get_checks_host_origin_and_paths() {
+        let daemon = TestDaemon::start_tcp();
+        let (code, authority) = issue(&daemon, "phone", "full");
+        let port = authority.rsplit(':').next().unwrap();
+
+        // Same Host and Origin rules as the upgrade, with security headers.
+        let (status, response) = get(&authority, "GET", "/", "evil.test", "");
+        assert_eq!(status, 403);
+        assert!(header(&response, "content-security-policy").is_some());
+        assert_eq!(header(&response, "x-content-type-options"), Some("nosniff"));
+        assert_eq!(
+            get(&authority, "GET", "/", &format!("evil.test:{port}"), "").0,
+            403,
+            "DNS rebinding Host"
+        );
+        assert_eq!(
+            http(&authority, "GET / HTTP/1.1\r\n\r\n").0,
+            403,
+            "missing Host"
+        );
+        assert_eq!(
+            get(
+                &authority,
+                "GET",
+                "/",
+                &authority,
+                "Origin: https://evil.test\r\n"
+            )
+            .0,
+            403
+        );
+
+        for target in [
+            "/../Cargo.toml",
+            "/../../../../etc/passwd",
+            "/assets/../../Cargo.toml",
+            "/%2e%2e/",
+            "/%2e%2e/Cargo.toml",
+            "/..%2fCargo.toml",
+            "/.%2e/Cargo.toml",
+            "/..\\Cargo.toml",
+            "//etc/passwd",
+            "/.gitignore",
+            "http://evil.test/",
+        ] {
+            let (status, response) = get(&authority, "GET", target, &authority, "");
+            assert!(matches!(status, 400 | 404), "{target}: {status}");
+            assert!(!response.contains("[package]"), "{target} leaked a file");
+        }
+        for target in ["/nope.js", "/assets/nope.js", "/src/main.rs", "/Cargo.toml"] {
+            assert_eq!(
+                get(&authority, "GET", target, &authority, "").0,
+                404,
+                "{target}"
+            );
+        }
+        assert_eq!(get(&authority, "DELETE", "/", &authority, "").0, 405);
+        // Every other method that starts with P still reaches /pair's handler.
+        assert_eq!(get(&authority, "PUT", "/", &authority, "").0, 404);
+
+        // Static traffic leaves the upgrade and pairing as they were.
+        assert_eq!(upgrade(&authority, "/", &authority, ""), 401);
+        assert_eq!(
+            upgrade(&authority, "/", &authority, "Origin: https://evil.test\r\n"),
+            403
+        );
+        let (status, reply) = redeem(&authority, &authority, &code);
+        assert_eq!(status, 200, "{reply}");
+        let token = reply["token"].as_str().unwrap();
+        let bearer = format!("Authorization: Bearer {token}\r\n");
+        assert_eq!(upgrade(&authority, "/", &authority, &bearer), 101);
+        // A token never turns a static GET into anything else.
+        let (status, response) = get(&authority, "GET", "/", &authority, &bearer);
+        assert_eq!(status, 200);
+        assert!(!response.contains(token));
+    }
+
+    #[test]
+    fn static_get_sends_gzip_only_when_accepted() {
+        let daemon = TestDaemon::start_tcp();
+        let (_, authority) = issue(&daemon, "phone", "full");
+        let (status, plain) = get(&authority, "GET", "/", &authority, "");
+        assert_eq!(status, 200);
+        assert_eq!(header(&plain, "content-encoding"), None);
+        let (status, gzip) = get(
+            &authority,
+            "GET",
+            "/",
+            &authority,
+            "Accept-Encoding: gzip, br\r\n",
+        );
+        assert_eq!(status, 200);
+        // The placeholder has no .gz; a built bundle does.
+        if let Some(encoding) = header(&gzip, "content-encoding") {
+            assert_eq!(encoding, "gzip");
+            assert_eq!(header(&gzip, "vary"), Some("Accept-Encoding"));
+        }
+    }
 }

@@ -7,6 +7,7 @@ mod listen;
 mod remote;
 mod session;
 mod state;
+mod web;
 
 use std::net::TcpListener;
 use std::path::PathBuf;
