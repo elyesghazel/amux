@@ -30,7 +30,8 @@ impl Server {
             | Request::ScheduleList
             | Request::ScheduleSave { .. }
             | Request::ScheduleDelete { .. }
-            | Request::ScheduleRun { .. } => (None, None),
+            | Request::ScheduleRun { .. }
+            | Request::ScheduleEnable { .. } => (None, None),
         };
         if let Err(e) = self.verify_caller(from, token) {
             return err(e);
@@ -57,14 +58,20 @@ impl Server {
                 Ok(schedule) => json!({ "ok": true, "schedule": schedule }),
                 Err(e) => err(e),
             },
-            Request::ScheduleDelete { id } => match self.schedule_delete(id) {
+            Request::ScheduleDelete { id, rev } => match self.schedule_delete(id, rev) {
                 Ok(()) => json!({ "ok": true }),
                 Err(e) => err(e),
             },
-            Request::ScheduleRun { id } => match self.schedule_run_now(id) {
+            Request::ScheduleRun { id, rev } => match self.schedule_run_now(id, rev) {
                 Ok(run) => json!({ "ok": true, "run": run }),
                 Err(e) => err(e),
             },
+            Request::ScheduleEnable { id, enabled, rev } => {
+                match self.schedule_enable(id, enabled, rev) {
+                    Ok(schedule) => json!({ "ok": true, "schedule": schedule }),
+                    Err(e) => err(e),
+                }
+            }
             Request::AgentsPurge { pane, all } => match (pane, all) {
                 (Some(pane), false) => self.agents_purge(Some(pane)).unwrap_or_else(err),
                 (None, true) => self.agents_purge(None).unwrap_or_else(err),

@@ -166,8 +166,9 @@ export type Request =
   | { op: "send"; pane: PaneId; text: string; enter: boolean }
   | { op: "presets" }
   | { op: "schedule_save"; schedule: ScheduleSpec }
-  | { op: "schedule_delete"; id: number }
-  | { op: "schedule_run"; id: number };
+  | { op: "schedule_delete"; id: number; rev?: number }
+  | { op: "schedule_run"; id: number; rev?: number }
+  | { op: "schedule_enable"; id: number; enabled: boolean; rev: number };
 
 /** A schedule as created or edited (#26): an agent preset, a prompt and a
  * folder, on a five-field cron expression in the daemon's local time. */
@@ -179,6 +180,9 @@ export interface ScheduleSpec {
   prompt: string;
   cwd: string;
   enabled: boolean;
+  /** The daemon bumps it on every change; edits carry the one they started
+   * from, and a stale one is refused. */
+  rev?: number;
 }
 
 export type RunStatus = "running" | "needs_you" | "done" | "failed" | "limit" | "skipped";

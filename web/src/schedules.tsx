@@ -11,8 +11,11 @@ import type { PaneId, RunMeta, RunStatus, ScheduleMeta, ScheduleSpec } from "./p
 export interface ScheduleActions {
   /** Create or edit; resolves to an error message or null. */
   save(spec: ScheduleSpec): Promise<string | null>;
-  remove(id: number): Promise<string | null>;
-  runNow(id: number): Promise<string | null>;
+  /** `rev`: the revision shown; the daemon refuses a stale one. */
+  remove(id: number, rev?: number): Promise<string | null>;
+  runNow(id: number, rev?: number): Promise<string | null>;
+  /** Switch on or off only, so a toggle never resends an old copy. */
+  enable(id: number, enabled: boolean, rev: number): Promise<string | null>;
   open(pane: PaneId): void;
 }
 
@@ -160,7 +163,7 @@ function ScheduleCard({
     setError(null);
     setError(await p);
   }
-  const { runs, next_run, ...spec } = s;
+  const { runs, next_run } = s;
   const shown = all ? runs : runs.slice(0, 5);
   return (
     <li className={`sched-card${s.enabled ? "" : " off"}`} data-schedule={s.id}>
@@ -172,7 +175,7 @@ function ScheduleCard({
             type="checkbox"
             checked={s.enabled}
             disabled={!live}
-            onChange={(e) => void act(actions.save({ ...spec, enabled: e.target.checked }))}
+            onChange={(e) => void act(actions.enable(s.id, e.target.checked, s.rev ?? 0))}
           />
           <span>{s.enabled ? "On" : "Off"}</span>
         </label>
@@ -189,14 +192,14 @@ function ScheduleCard({
       </p>
       <p className="sched-prompt">{visible(s.prompt)}</p>
       <div className="actions">
-        <button type="button" className="button quiet" disabled={!live} onClick={() => void act(actions.runNow(s.id))}>
+        <button type="button" className="button quiet" disabled={!live} onClick={() => void act(actions.runNow(s.id, s.rev))}>
           Run now
         </button>
         <button type="button" className="button quiet" disabled={!live} onClick={onEdit}>
           Edit
         </button>
         {confirm ? (
-          <button type="button" className="button deny" disabled={!live} onClick={() => void act(actions.remove(s.id))}>
+          <button type="button" className="button deny" disabled={!live} onClick={() => void act(actions.remove(s.id, s.rev))}>
             Delete with history
           </button>
         ) : (
@@ -278,7 +281,16 @@ function ScheduleForm({
     e.preventDefault();
     setBusy(true);
     setError(
-      await onSave({ id: initial.id, name, cron: buildCron(when, time, cron), preset, prompt, cwd, enabled }),
+      await onSave({
+        id: initial.id,
+        rev: initial.rev,
+        name,
+        cron: buildCron(when, time, cron),
+        preset,
+        prompt,
+        cwd,
+        enabled,
+      }),
     );
     setBusy(false);
   }

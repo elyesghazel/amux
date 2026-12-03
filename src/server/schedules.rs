@@ -54,6 +54,9 @@ pub struct Schedules {
     pub watchers: HashSet<ClientId>,
     /// The wall-clock second last checked.
     last_check: i64,
+    /// The next schedule id: ids are never reused, so a client holding an
+    /// old id can't act on a newer schedule (kept in the store's `meta`).
+    next_id: u64,
 }
 
 fn id_of(spec: &ScheduleSpec) -> u64 {
@@ -77,6 +80,7 @@ impl Server {
             .iter()
             .filter_map(|body| serde_json::from_str(body).ok())
             .collect();
+        self.schedules.next_id = store.next_schedule_id().unwrap_or(1);
         let now = self.wall_ms();
         let mut ended = Vec::new();
         for run in runs.iter_mut().filter(|r| r.status.active()) {
@@ -256,6 +260,8 @@ impl Server {
                     .iter_mut()
                     .find(|s| s.spec.id == Some(id))
                     .ok_or_else(|| format!("no schedule {id}"))?;
+                Self::check_rev(&old.spec, Some(spec.rev))?;
+                spec.rev = old.spec.rev + 1;
                 // A new time or a schedule switched on starts from now: no
                 // runs for slots from before the change.
                 if old.spec.cron != spec.cron || (spec.enabled && !old.spec.enabled) {
@@ -268,16 +274,9 @@ impl Server {
                 if self.schedules.list.len() >= MAX_SCHEDULES {
                     return Err(format!("at most {MAX_SCHEDULES} schedules"));
                 }
-                let id = self
-                    .schedules
-                    .list
-                    .iter()
-                    .map(|s| id_of(&s.spec))
-                    .chain(self.schedules.runs.iter().map(|r| r.schedule))
-                    .max()
-                    .unwrap_or(0)
-                    + 1;
+                let id = self.new_schedule_id();
                 spec.id = Some(id);
+                spec.rev = 1;
                 let schedule = Schedule { spec, checked: now };
                 self.schedules.list.push(schedule.clone());
                 schedule
@@ -293,13 +292,82 @@ impl Server {
             .unwrap())
     }
 
-    /// Delete a schedule and its history. A run still going keeps its pane.
-    pub fn schedule_delete(&mut self, id: u64) -> Result<(), String> {
-        let before = self.schedules.list.len();
-        self.schedules.list.retain(|s| s.spec.id != Some(id));
-        if self.schedules.list.len() == before {
-            return Err(format!("no schedule {id}"));
+    /// A fresh schedule id, above every id handed out before.
+    fn new_schedule_id(&mut self) -> u64 {
+        let floor = self
+            .schedules
+            .list
+            .iter()
+            .map(|s| id_of(&s.spec))
+            .chain(self.schedules.runs.iter().map(|r| r.schedule))
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let id = self.schedules.next_id.max(floor);
+        self.schedules.next_id = id + 1;
+        if let Some(store) = self.store.as_mut() {
+            store.set_next_schedule_id(id + 1);
         }
+        id
+    }
+
+    /// Refuse a change made from an older copy of the schedule.
+    fn check_rev(spec: &ScheduleSpec, rev: Option<u64>) -> Result<(), String> {
+        match rev {
+            Some(rev) if rev != spec.rev => Err(format!(
+                "schedule {} changed since it was loaded (revision {rev}, now {}); reload and try again",
+                id_of(spec),
+                spec.rev
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    fn schedule_spec(&self, id: u64) -> Result<&ScheduleSpec, String> {
+        self.schedules
+            .list
+            .iter()
+            .find(|s| s.spec.id == Some(id))
+            .map(|s| &s.spec)
+            .ok_or_else(|| format!("no schedule {id}"))
+    }
+
+    /// Switch a schedule on or off, nothing else (the web toggle).
+    pub fn schedule_enable(
+        &mut self,
+        id: u64,
+        enabled: bool,
+        rev: u64,
+    ) -> Result<ScheduleMeta, String> {
+        Self::check_rev(self.schedule_spec(id)?, Some(rev))?;
+        let now = (self.wall_ms() / 1000) as i64;
+        let schedule = self
+            .schedules
+            .list
+            .iter_mut()
+            .find(|s| s.spec.id == Some(id))
+            .unwrap();
+        if enabled && !schedule.spec.enabled {
+            schedule.checked = now;
+        }
+        if schedule.spec.enabled != enabled {
+            schedule.spec.enabled = enabled;
+            schedule.spec.rev += 1;
+        }
+        let schedule = schedule.clone();
+        self.save_schedule(&schedule);
+        self.publish_schedules();
+        Ok(self
+            .schedule_metas()
+            .into_iter()
+            .find(|m| m.spec.id == Some(id))
+            .unwrap())
+    }
+
+    /// Delete a schedule and its history. A run still going keeps its pane.
+    pub fn schedule_delete(&mut self, id: u64, rev: Option<u64>) -> Result<(), String> {
+        Self::check_rev(self.schedule_spec(id)?, rev)?;
+        self.schedules.list.retain(|s| s.spec.id != Some(id));
         self.schedules.runs.retain(|r| r.schedule != id);
         if let Some(store) = self.store.as_mut() {
             store.delete_schedule(id);
@@ -309,10 +377,8 @@ impl Server {
     }
 
     /// Start schedule `id` now, under the same rules as a timed run.
-    pub fn schedule_run_now(&mut self, id: u64) -> Result<RunMeta, String> {
-        if !self.schedules.list.iter().any(|s| s.spec.id == Some(id)) {
-            return Err(format!("no schedule {id}"));
-        }
+    pub fn schedule_run_now(&mut self, id: u64, rev: Option<u64>) -> Result<RunMeta, String> {
+        Self::check_rev(self.schedule_spec(id)?, rev)?;
         let now = self.wall_ms();
         Ok(self.start_run(id, now, true))
     }
@@ -683,6 +749,7 @@ mod tests {
             prompt: prompt.into(),
             cwd: h.dir.clone(),
             enabled: true,
+            rev: 0,
         }
     }
 
@@ -762,7 +829,7 @@ mod tests {
             second.reason.as_deref(),
             Some("the previous run is still going")
         );
-        let skipped = h.server.schedule_run_now(id).unwrap();
+        let skipped = h.server.schedule_run_now(id, None).unwrap();
         assert_eq!(skipped.status, RunStatus::Skipped);
         // Nothing approved it.
         assert!(!h.dir.join("made.txt").exists());
@@ -847,9 +914,59 @@ mod tests {
             }
         }
         assert_eq!(after, before);
-        h.server.schedule_delete(id).unwrap();
+        h.server.schedule_delete(id, None).unwrap();
         let h = h.restart();
         assert!(h.server.schedule_metas().is_empty());
+    }
+
+    #[test]
+    fn ids_are_never_reused_and_stale_revisions_are_refused() {
+        let mut h = harness("sched-ids", true);
+        let a = add(&mut h, "a", "0 8 * * *", "a");
+        let b = add(&mut h, "b", "0 8 * * *", "b");
+        h.server.schedule_delete(b, None).unwrap();
+        let c = add(&mut h, "c", "0 8 * * *", "c");
+        assert_eq!((a, b, c), (1, 2, 3));
+        // The newest id is gone too, and the daemon restarts.
+        h.server.schedule_delete(c, None).unwrap();
+        let mut h = h.restart();
+        h.server.zone = cron::utc;
+        let d = add(&mut h, "d", "0 8 * * *", "d");
+        assert_eq!(d, 4, "an id is never handed out twice");
+        // A client acting on an old copy of `a` is refused.
+        let loaded = h.server.schedule_metas()[0].spec.clone();
+        assert_eq!((loaded.id, loaded.rev), (Some(a), 1));
+        let mut edit = loaded.clone();
+        edit.prompt = "edited".into();
+        let saved = h.server.schedule_save(edit.clone()).unwrap().spec;
+        assert_eq!(saved.rev, 2);
+        let err = h.server.schedule_save(edit).unwrap_err();
+        assert!(err.contains("changed since it was loaded"), "{err}");
+        let err = h.server.schedule_run_now(a, Some(1)).unwrap_err();
+        assert!(err.contains("changed since"), "{err}");
+        let err = h.server.schedule_delete(a, Some(1)).unwrap_err();
+        assert!(err.contains("changed since"), "{err}");
+        let err = h.server.schedule_enable(a, false, 1).unwrap_err();
+        assert!(err.contains("changed since"), "{err}");
+        // The toggle changes `enabled` and nothing else.
+        let off = h.server.schedule_enable(a, false, 2).unwrap().spec;
+        assert_eq!(
+            off,
+            ScheduleSpec {
+                enabled: false,
+                rev: 3,
+                ..saved
+            }
+        );
+        let reply = h.server.request(Request::ScheduleEnable {
+            id: a,
+            enabled: true,
+            rev: 3,
+        });
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["schedule"]["enabled"], true);
+        assert_eq!(reply["schedule"]["prompt"], "edited");
+        h.server.schedule_delete(a, Some(4)).unwrap();
     }
 
     #[test]
@@ -889,7 +1006,7 @@ mod tests {
         s.cwd = gone.clone();
         let id = h.server.schedule_save(s).unwrap().spec.id.unwrap();
         std::fs::remove_dir(&gone).unwrap();
-        let run = h.server.schedule_run_now(id).unwrap();
+        let run = h.server.schedule_run_now(id, None).unwrap();
         assert_eq!(run.status, RunStatus::Failed);
         assert!(run.reason.unwrap().contains("not a folder"));
         assert!(h.server.panes.is_empty());
@@ -898,8 +1015,16 @@ mod tests {
             schedule: spec(&h, "x", "0 8 * * *", "p"),
         };
         assert!(save.refused_in_pane());
-        assert!(Request::ScheduleRun { id }.refused_in_pane());
-        assert!(Request::ScheduleDelete { id }.refused_in_pane());
+        assert!(Request::ScheduleRun { id, rev: None }.refused_in_pane());
+        assert!(Request::ScheduleDelete { id, rev: None }.refused_in_pane());
+        assert!(
+            Request::ScheduleEnable {
+                id,
+                enabled: false,
+                rev: 1
+            }
+            .refused_in_pane()
+        );
         assert!(!Request::ScheduleList.refused_in_pane());
         assert_eq!(
             super::super::remote::access(&ClientMsg::ScheduleSubscribe),
@@ -944,7 +1069,7 @@ mod tests {
         assert_eq!(h.server.panes.len(), 1);
         // Run now follows the same rule.
         assert_eq!(
-            h.server.schedule_run_now(id).unwrap().status,
+            h.server.schedule_run_now(id, None).unwrap().status,
             RunStatus::Skipped
         );
         // Closing the parked pane ends its run, and the next slot runs.

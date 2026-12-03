@@ -202,9 +202,10 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     };
     return {
       save: async (schedule) => outcome(await request({ op: "schedule_save", schedule })),
-      remove: async (id) => outcome(await request({ op: "schedule_delete", id })),
-      runNow: async (id) => {
-        const result = await request({ op: "schedule_run", id });
+      remove: async (id, rev) => outcome(await request({ op: "schedule_delete", id, rev })),
+      enable: async (id, enabled, rev) => outcome(await request({ op: "schedule_enable", id, enabled, rev })),
+      runNow: async (id, rev) => {
+        const result = await request({ op: "schedule_run", id, rev });
         const error = outcome(result);
         if (error || !("Ok" in result)) return error;
         const run = (result.Ok as { run?: { status?: string; reason?: string } }).run;
@@ -676,7 +677,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
             group: "Schedules",
             label: `Run ${s.name} now`,
             hint: s.cron,
-            run: () => void scheduleActions.runNow(s.id).then((e) => e && setNotice(e)),
+            run: () => void scheduleActions.runNow(s.id, s.rev).then((e) => e && setNotice(e)),
           })),
         ]
       : []),

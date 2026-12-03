@@ -488,12 +488,21 @@ mod tests {
             prompt: "x".into(),
             cwd: "/".into(),
             enabled: true,
+            rev: 0,
         };
         for request in [
             Request::ScheduleList,
             Request::ScheduleSave { schedule: spec },
-            Request::ScheduleDelete { id: 1 },
-            Request::ScheduleRun { id: 1 },
+            Request::ScheduleDelete { id: 1, rev: None },
+            Request::ScheduleRun {
+                id: 1,
+                rev: Some(1),
+            },
+            Request::ScheduleEnable {
+                id: 1,
+                enabled: false,
+                rev: 1,
+            },
         ] {
             let msg = ClientMsg::Request {
                 id: 1,

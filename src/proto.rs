@@ -655,13 +655,26 @@ pub enum Request {
         schedule: ScheduleSpec,
     },
     /// Delete a schedule and its run history. Refused from inside a pane.
+    /// With `rev`, only when the schedule is still at that revision.
     ScheduleDelete {
         id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<u64>,
     },
     /// Start a schedule's run now (same rules as a timed run). Refused from
-    /// inside a pane.
+    /// inside a pane. With `rev`, only when the schedule is still at that
+    /// revision.
     ScheduleRun {
         id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<u64>,
+    },
+    /// Switch a schedule on or off and change nothing else, when it is still
+    /// at revision `rev`. Refused from inside a pane.
+    ScheduleEnable {
+        id: u64,
+        enabled: bool,
+        rev: u64,
     },
 }
 
@@ -675,6 +688,7 @@ impl Request {
                 | Request::ScheduleSave { .. }
                 | Request::ScheduleDelete { .. }
                 | Request::ScheduleRun { .. }
+                | Request::ScheduleEnable { .. }
         )
     }
 }
@@ -696,6 +710,11 @@ pub struct ScheduleSpec {
     pub cwd: PathBuf,
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// Bumped by the daemon on every change. An edit, run or delete naming a
+    /// schedule must carry the revision it was made from; a stale one (the
+    /// schedule changed or was replaced meanwhile) is refused.
+    #[serde(default)]
+    pub rev: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

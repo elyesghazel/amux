@@ -400,6 +400,7 @@ pub fn schedule(args: &[String]) -> Result<()> {
                 prompt: prompt.join(" "),
                 cwd,
                 enabled,
+                rev: 0,
             };
             let v = ipc::request(&Request::ScheduleSave { schedule })?;
             let s = &v["schedule"];
@@ -414,12 +415,14 @@ pub fn schedule(args: &[String]) -> Result<()> {
         "rm" | "remove" => {
             ipc::request(&Request::ScheduleDelete {
                 id: id(rest.first())?,
+                rev: None,
             })?;
             println!("removed");
         }
         "run-now" => {
             let v = ipc::request(&Request::ScheduleRun {
                 id: id(rest.first())?,
+                rev: None,
             })?;
             let run = &v["run"];
             match run["reason"].as_str() {

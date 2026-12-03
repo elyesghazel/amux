@@ -66,7 +66,11 @@ CREATE TABLE IF NOT EXISTS runs (
     body TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS runs_by_schedule ON runs (schedule, id);
-PRAGMA user_version = 3;
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value INTEGER NOT NULL
+);
+PRAGMA user_version = 4;
 ";
 
 /// An agent that was open when the daemon stopped.
@@ -146,6 +150,15 @@ impl Store {
             db.execute_batch("ALTER TABLE agents ADD COLUMN parked_limit TEXT;")
                 .context("upgrading the agent store")?;
         }
+        // Version 4: schedule ids are never reused, so the next one is kept
+        // (from the highest id still known when upgrading).
+        db.execute(
+            "INSERT OR IGNORE INTO meta (key, value) SELECT 'next_schedule_id',
+                 1 + MAX(COALESCE((SELECT MAX(id) FROM schedules), 0),
+                         COALESCE((SELECT MAX(schedule) FROM runs), 0))",
+            [],
+        )
+        .context("upgrading the agent store")?;
         let store = Self {
             db,
             failed: false,
@@ -473,6 +486,25 @@ impl Store {
             params![id as i64, body],
         );
         self.check("saving a schedule", result);
+    }
+
+    /// The next unused schedule id (#26); ids are never handed out twice.
+    pub fn next_schedule_id(&mut self) -> Option<u64> {
+        let result = self.db.query_row(
+            "SELECT value FROM meta WHERE key = 'next_schedule_id'",
+            [],
+            |row| row.get::<_, i64>(0),
+        );
+        self.check("loading the next schedule id", result)
+            .map(|v| v.max(1) as u64)
+    }
+
+    pub fn set_next_schedule_id(&mut self, next: u64) {
+        let result = self.db.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('next_schedule_id', ?1)",
+            params![next as i64],
+        );
+        self.check("saving the next schedule id", result);
     }
 
     /// Delete a schedule and its runs.
