@@ -905,11 +905,11 @@ impl Server {
         if !refused.is_empty() {
             self.send_to(
                 client,
-                ServerMsg::Error {
-                    message: format!(
-                        "too many agent subscriptions that replay history; not subscribed to \
-                         pane(s) {refused:?}, try again in a few seconds"
-                    ),
+                ServerMsg::AgentRefused {
+                    panes: refused,
+                    message: "too many agent subscriptions that replay history, try again in a \
+                              few seconds"
+                        .into(),
                 },
             );
         }
@@ -1510,7 +1510,8 @@ pub(super) mod tests {
                 ready.store(true, Ordering::Release);
                 if let tungstenite::Message::Text(text) = packet.frame {
                     let v: Value = serde_json::from_str(text.as_str()).unwrap();
-                    if v["t"] == "error" {
+                    if v["t"] == "agent_refused" {
+                        assert_eq!(v["panes"], json!([pane]));
                         out.push(v["message"].as_str().unwrap().to_string());
                     }
                 }

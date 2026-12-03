@@ -364,6 +364,12 @@ pub enum ServerMsg {
         reset: bool,
         events: Vec<Box<RawValue>>,
     },
+    /// `agent_subscribe` was refused for these panes (too many history
+    /// replays): they are not subscribed. Only to clients that sent it.
+    AgentRefused {
+        panes: Vec<PaneId>,
+        message: String,
+    },
 }
 
 /// What a structured agent pane is and what it waits for.

@@ -727,6 +727,7 @@ impl App {
             }
             ServerMsg::Welcome { .. }
             | ServerMsg::AgentEvents { .. }
+            | ServerMsg::AgentRefused { .. }
             | ServerMsg::Schedules { .. } => {}
             ServerMsg::Error { message } => self.flash(message, true),
             ServerMsg::Ring {
