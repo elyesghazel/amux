@@ -22,6 +22,8 @@ export type AgentState = "starting" | "working" | "done" | "needs_input" | "exit
 export interface Ring {
   kind: RingKind;
   message: string;
+  /** serde's SystemTime. */
+  at?: { secs_since_epoch: number; nanos_since_epoch: number };
 }
 
 export interface PaneMeta {

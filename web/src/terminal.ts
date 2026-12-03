@@ -151,6 +151,12 @@ export class PaneTerminal {
     this.position.epoch = epoch;
   }
 
+  /** An arrow key as the pane's cursor mode expects it, optionally with Ctrl. */
+  arrow(dir: "A" | "B" | "C" | "D", ctrl: boolean): string {
+    if (ctrl) return `\x1b[1;5${dir}`;
+    return this.term.modes.applicationCursorKeysMode ? `\x1bO${dir}` : `\x1b[${dir}`;
+  }
+
   setFontSize(size: number) {
     if (this.term.options.fontSize !== size) this.term.options.fontSize = size;
   }

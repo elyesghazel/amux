@@ -126,3 +126,27 @@ export function buildTree(workspaces: WorkspaceMeta[], panes: Map<PaneId, PaneMe
 export function workspaceOf(workspaces: WorkspaceMeta[], pane: PaneId): WorkspaceMeta | undefined {
   return workspaces.find((w) => leaves(w.root).includes(pane));
 }
+
+export interface InboxItem {
+  pane: PaneMeta;
+  ws: WorkspaceMeta;
+  wsLabel: string;
+}
+
+function ringTime(pane: PaneMeta): number {
+  const at = pane.ring?.at;
+  return at ? at.secs_since_epoch * 1000 + at.nanos_since_epoch / 1e6 : 0;
+}
+
+/** Agents blocked on you, newest ring first. */
+export function inboxItems(projects: ProjectView[]): InboxItem[] {
+  return projects
+    .flatMap((project) =>
+      project.workspaces.flatMap((w) =>
+        w.agents
+          .filter((a) => activity(a.pane) === "needs")
+          .map((a) => ({ pane: a.pane, ws: w.ws, wsLabel: w.label })),
+      ),
+    )
+    .sort((a, b) => ringTime(b.pane) - ringTime(a.pane));
+}

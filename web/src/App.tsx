@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Connection, type Status } from "./connection";
-import { buildTree, workspaceOf } from "./model";
+import { buildTree, inboxItems, workspaceOf } from "./model";
 import { PairForm, Unpaired, defaultLabel, takePairCode } from "./pair";
-import { Layout, PaneBox, type PaneHost } from "./panes";
+import { Layout, type PaneHost } from "./panes";
+import { type Key, Phone, type PhoneView, ctrlChar, keyBytes } from "./phone";
 import {
   OUTPUT,
   SNAPSHOT,
@@ -49,6 +50,19 @@ export function App() {
 const coarse = window.matchMedia("(pointer: coarse)").matches;
 const phoneQuery = window.matchMedia("(max-width: 720px)");
 
+/** iOS keeps the layout viewport when the keyboard opens: size the app to
+ * the visual viewport so the key bar stays above the keyboard. */
+function useVisualViewport() {
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const update = () => document.documentElement.style.setProperty("--vvh", `${vv.height}px`);
+    update();
+    vv.addEventListener("resize", update);
+    return () => vv.removeEventListener("resize", update);
+  }, []);
+}
+
 function usePhone(): boolean {
   const [phone, setPhone] = useState(phoneQuery.matches);
   useEffect(() => {
@@ -71,6 +85,11 @@ function notificationPermission(): NotificationPermission | "unsupported" {
 
 function Session({ name, onRetry }: { name: string; onRetry(): void }) {
   const phone = usePhone();
+  useVisualViewport();
+  const [phoneView, setPhoneView] = useState<PhoneView>("inbox");
+  const [ctrl, setCtrl] = useState(false);
+  const ctrlRef = useRef(false);
+  ctrlRef.current = ctrl;
   const [status, setStatus] = useState<Status>({ kind: "connecting" });
   const [env, setEnv] = useState("");
   const [workspaces, setWorkspaces] = useState<WorkspaceMeta[]>([]);
@@ -148,7 +167,16 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
 
   const events: TermEvents = useMemo(
     () => ({
-      input: (id, data) => conn.current?.sendBinary(inputFrame(id, data)),
+      input: (id, data) => {
+        // A sticky Ctrl from the phone key bar applies to the next typed key.
+        if (ctrlRef.current && typeof data === "string") {
+          const control = ctrlChar(data);
+          setCtrl(false);
+          ctrlRef.current = false;
+          if (control) data = control;
+        }
+        conn.current?.sendBinary(inputFrame(id, data));
+      },
       resync: (id) => conn.current?.send({ t: "subscribe", panes: [{ id }] }),
     }),
     [],
@@ -242,6 +270,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       if (!ws) return;
       setWsId(ws.id);
       setFocusByWs((m) => new Map(m).set(ws.id, pane));
+      setPhoneView("term");
       // An explicit pick on a phone counts as having seen the ring.
       if (coarse && panes.get(pane)?.ring) conn.current?.send({ t: "ack_ring", pane, dismiss: true });
     },
@@ -280,6 +309,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
   }, [live, focused, focusedRing]);
 
   const projects = useMemo(() => buildTree(workspaces, panes), [workspaces, panes]);
+  const items = useMemo(() => inboxItems(projects), [projects]);
 
   const rings = [...panes.values()].filter((p) => p.ring).length;
   useEffect(() => {
@@ -309,6 +339,14 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     if ("Err" in result) setNotice(result.Err);
   }
 
+  function pressKey(key: Key) {
+    const term = focused !== null ? terms.get(focused) : undefined;
+    if (!term) return;
+    const bytes = keyBytes(key, ctrl, (dir, withCtrl) => term.arrow(dir, withCtrl));
+    setCtrl(false);
+    conn.current?.sendBinary(inputFrame(term.pane, bytes));
+  }
+
   async function enableNotifications() {
     try {
       setPermission(await Notification.requestPermission());
@@ -324,6 +362,54 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
   const current = focused !== null ? panes.get(focused) : undefined;
   const wsLabel = projects.flatMap((p) => p.workspaces).find((w) => w.ws.id === wsId)?.label;
 
+  const banners = (
+    <>
+      {status.kind !== "live" && (
+        <div className="banner">
+          <StatusLine status={status} />
+        </div>
+      )}
+      {notice && (
+        <div className="banner error" onClick={() => setNotice(null)}>
+          {notice}
+        </div>
+      )}
+    </>
+  );
+  const footer = (
+    <>
+      {permission === "default" && (
+        <button type="button" className="link" onClick={enableNotifications}>
+          Enable notifications
+        </button>
+      )}
+      <StatusLine status={status} />
+    </>
+  );
+
+  if (phone) {
+    return (
+      <Phone
+        view={phoneView}
+        onView={setPhoneView}
+        env={env}
+        projects={projects}
+        items={items}
+        wsId={wsId}
+        focused={focused}
+        current={current}
+        host={host}
+        ctrl={ctrl}
+        onCtrl={setCtrl}
+        onKey={pressKey}
+        onOpen={openPane}
+        onWorkspace={(id) => setWsId(id)}
+        banners={banners}
+        footer={footer}
+      />
+    );
+  }
+
   return (
     <div className="app">
       <Sidebar
@@ -333,38 +419,8 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
         focused={focused}
         onWorkspace={(id) => setWsId(id)}
         onPane={(_, pane) => openPane(pane)}
-        footer={
-          <>
-            {permission === "default" && (
-              <button type="button" className="link" onClick={enableNotifications}>
-                Enable notifications
-              </button>
-            )}
-            <StatusLine status={status} />
-          </>
-        }
+        footer={footer}
       />
-
-      <header className="topbar">
-        <span className="brand">perch</span>
-        <select
-          aria-label="Pane"
-          value={focused ?? ""}
-          onChange={(event) => openPane(Number(event.target.value))}
-        >
-          {projects.flatMap((project) =>
-            project.workspaces.flatMap((w) =>
-              w.agents.map(({ pane }) => (
-                <option key={pane.id} value={pane.id}>
-                  {(pane.ring?.kind === "attention" ? "! " : pane.ring ? "* " : "") +
-                    `${w.label}: ${pane.title}`}
-                </option>
-              )),
-            ),
-          )}
-        </select>
-        {rings > 0 && <span className="badge">{rings}</span>}
-      </header>
 
       <section className="main">
         <div className="main-head">
@@ -376,16 +432,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
             </span>
           )}
         </div>
-        {status.kind !== "live" && (
-          <div className="banner">
-            <StatusLine status={status} />
-          </div>
-        )}
-        {notice && (
-          <div className="banner error" onClick={() => setNotice(null)}>
-            {notice}
-          </div>
-        )}
+        {banners}
         {current?.ring && (
           <div className={`banner ring ${current.ring.kind}`}>
             {current.ring.kind === "attention" ? "Needs you" : "Done"}
@@ -393,18 +440,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
           </div>
         )}
         <div className="layout" ref={layoutBox}>
-          {workspace && phone && focused !== null && (
-            <PaneBox
-              key={focused}
-              pane={focused}
-              meta={panes.get(focused)}
-              focused
-              host={host}
-              onFocus={focusPane}
-              bare
-            />
-          )}
-          {workspace && !phone && (
+          {workspace && (
             <Layout
               node={workspace.root}
               path=""
