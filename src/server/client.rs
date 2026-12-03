@@ -45,6 +45,9 @@ impl Packet {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FrameKind {
     Stream(PaneId),
+    /// A batch of agent events. Never evicted: at most one per pane is
+    /// queued, and the next batch is read from the agent's log when it left.
+    Agent(PaneId),
     State,
     Notice,
     Required,
@@ -73,6 +76,16 @@ pub(super) struct Client {
     queue: VecDeque<Queued>,
     queued_bytes: usize,
     subscriptions: HashMap<PaneId, Delivery>,
+    agents: HashMap<PaneId, AgentSub>,
+}
+
+/// How far a client got in an agent pane's events.
+#[derive(Clone, Copy)]
+struct AgentSub {
+    /// The newest event id queued for the client.
+    sent: u64,
+    /// The next batch tells the client to start over.
+    reset: bool,
 }
 
 impl Client {
@@ -90,7 +103,57 @@ impl Client {
             queue: VecDeque::new(),
             queued_bytes: 0,
             subscriptions: HashMap::new(),
+            agents: HashMap::new(),
         }
+    }
+
+    /// Deliver agent events after `sent` from now on.
+    pub fn agent_subscribe(&mut self, pane: PaneId, sent: u64, reset: bool) {
+        self.agent_unsubscribe(pane);
+        self.agents.insert(pane, AgentSub { sent, reset });
+    }
+
+    pub fn agent_unsubscribe(&mut self, pane: PaneId) {
+        self.agents.remove(&pane);
+        self.queue.retain(|entry| {
+            if entry.kind == FrameKind::Agent(pane) {
+                self.queued_bytes -= entry.frame.len();
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    /// Agent panes this client is behind on, given each pane's newest event:
+    /// (pane, last sent id, reset). Skips panes with a batch still queued.
+    pub fn agents_behind(&self, newest: impl Fn(PaneId) -> u64) -> Vec<(PaneId, u64, bool)> {
+        self.agents
+            .iter()
+            .filter(|(pane, sub)| {
+                (sub.reset || sub.sent < newest(**pane))
+                    && !self
+                        .queue
+                        .iter()
+                        .any(|entry| entry.kind == FrameKind::Agent(**pane))
+            })
+            .map(|(&pane, sub)| (pane, sub.sent, sub.reset))
+            .collect()
+    }
+
+    /// Queue a batch of agent events ending at `last`. False if it doesn't
+    /// fit now; the same events are read again on a later flush.
+    pub fn agent_batch(&mut self, pane: PaneId, frame: Message, last: u64) -> bool {
+        if !self.fits(&frame) {
+            return false;
+        }
+        let Some(sub) = self.agents.get_mut(&pane) else {
+            return false;
+        };
+        sub.sent = last;
+        sub.reset = false;
+        self.push(frame, FrameKind::Agent(pane), Instant::now(), None);
+        true
     }
 
     pub fn with_device(mut self, device: Option<String>) -> Self {
@@ -248,7 +311,7 @@ impl Client {
             && self
                 .queue
                 .iter()
-                .all(|entry| matches!(entry.kind, FrameKind::Stream(_)))
+                .all(|entry| matches!(entry.kind, FrameKind::Stream(_) | FrameKind::Agent(_)))
     }
 
     pub fn pending(&self, pane: PaneId) -> Option<Option<Resume>> {

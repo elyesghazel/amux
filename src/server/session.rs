@@ -12,6 +12,7 @@ use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system}
 use crate::proto::{AgentState, PaneMeta, PaneToken, Resume, Ring, RingKind, ServerMsg};
 
 use super::ServerEvent;
+use super::agent::AgentPane;
 use crate::layout::PaneId;
 
 const REPLAY_BYTES: usize = 1024 * 1024;
@@ -110,9 +111,10 @@ pub struct Session {
     pub epoch: u32,
     replay: VecDeque<u8>,
     epoch_base: Option<Vec<u8>>,
-    writer: Box<dyn Write + Send>,
-    master: Box<dyn MasterPty + Send>,
-    child: Box<dyn Child + Send + Sync>,
+    pty: Option<Pty>,
+    /// Set for a structured agent pane. Its screen is a text rendering of
+    /// the agent's events, written by the daemon instead of a PTY.
+    pub agent: Option<Box<AgentPane>>,
     pub size: (u16, u16),
     pub preset: String,
     pub osc_title: Option<String>,
@@ -141,6 +143,12 @@ pub struct Session {
     pub reply: Option<String>,
     /// This pane's PERCH_PANE_TOKEN. In memory only, gone with the pane.
     pub token: PaneToken,
+}
+
+struct Pty {
+    writer: Box<dyn Write + Send>,
+    master: Box<dyn MasterPty + Send>,
+    child: Box<dyn Child + Send + Sync>,
 }
 
 pub struct SpawnSpec<'a> {
@@ -225,14 +233,57 @@ impl Session {
             let _ = tx.send(ServerEvent::Exited(id));
         });
 
+        let mut session = Self::blank(id, preset, spec.cwd, rows, cols, scrollback, token);
+        session.pty = Some(Pty {
+            writer,
+            master: pair.master,
+            child,
+        });
+        Ok(session)
+    }
+
+    /// A structured agent pane: no PTY, the daemon writes its screen.
+    pub fn agent(
+        id: PaneId,
+        preset: &str,
+        agent: AgentPane,
+        rows: u16,
+        cols: u16,
+        scrollback: usize,
+        token: PaneToken,
+    ) -> Self {
+        let cwd = agent.spec.cwd.clone();
+        let mut session = Self::blank(
+            id,
+            preset,
+            cwd.as_deref(),
+            rows.max(2),
+            cols.max(2),
+            scrollback,
+            token,
+        );
+        session.fg = agent.spec.provider.clone();
+        session.hooked = true;
+        session.agent = Some(Box::new(agent));
+        session
+    }
+
+    fn blank(
+        id: PaneId,
+        preset: &str,
+        cwd: Option<&Path>,
+        rows: u16,
+        cols: u16,
+        scrollback: usize,
+        token: PaneToken,
+    ) -> Self {
         let parser = vt100::Parser::new_with_callbacks(
             rows.try_into().unwrap(),
             cols.try_into().unwrap(),
             scrollback,
             Callbacks::default(),
         );
-
-        Ok(Self {
+        Self {
             id,
             scrollback,
             parser,
@@ -240,13 +291,12 @@ impl Session {
             epoch: 0,
             replay: VecDeque::new(),
             epoch_base: Some(Vec::new()),
-            writer,
-            master: pair.master,
-            child,
+            pty: None,
+            agent: None,
             size: (rows, cols),
             preset: preset.to_string(),
             osc_title: None,
-            cwd: spec.cwd.map(Path::to_path_buf),
+            cwd: cwd.map(Path::to_path_buf),
             branch: None,
             project: None,
             fg: String::new(),
@@ -262,15 +312,17 @@ impl Session {
             state: AgentState::Starting,
             reply: None,
             token,
-        })
+        }
     }
 
     pub fn write(&mut self, bytes: &[u8]) {
         if self.exited.is_some() {
             return;
         }
-        let _ = self.writer.write_all(bytes);
-        let _ = self.writer.flush();
+        if let Some(pty) = &mut self.pty {
+            let _ = pty.writer.write_all(bytes);
+            let _ = pty.writer.flush();
+        }
     }
 
     pub fn resize(&mut self, rows: u16, cols: u16) -> bool {
@@ -279,7 +331,8 @@ impl Session {
             return false;
         }
         if self.exited.is_none()
-            && self
+            && let Some(pty) = &self.pty
+            && pty
                 .master
                 .resize(PtySize {
                     rows,
@@ -418,12 +471,15 @@ impl Session {
     }
 
     pub fn reap(&mut self) -> u32 {
-        let code = match self.child.try_wait() {
-            Ok(Some(st)) => st.exit_code(),
-            _ => match self.child.wait() {
-                Ok(st) => st.exit_code(),
-                Err(_) => 1,
+        let code = match &mut self.pty {
+            Some(pty) => match pty.child.try_wait() {
+                Ok(Some(st)) => st.exit_code(),
+                _ => match pty.child.wait() {
+                    Ok(st) => st.exit_code(),
+                    Err(_) => 1,
+                },
             },
+            None => 0,
         };
         self.exited = Some(code);
         self.working = false;
@@ -432,8 +488,13 @@ impl Session {
     }
 
     pub fn kill(&mut self) {
-        if self.exited.is_none() {
-            let _ = self.child.kill();
+        if let Some(agent) = &mut self.agent {
+            agent.kill();
+        }
+        if self.exited.is_none()
+            && let Some(pty) = &mut self.pty
+        {
+            let _ = pty.child.kill();
         }
     }
 
@@ -442,10 +503,11 @@ impl Session {
         if self.exited.is_some() {
             return;
         }
-        let pid = self
-            .master
-            .process_group_leader()
-            .or_else(|| self.child.process_id().map(|p| p as i32));
+        let pid = self.pty.as_ref().and_then(|pty| {
+            pty.master
+                .process_group_leader()
+                .or_else(|| pty.child.process_id().map(|p| p as i32))
+        });
         if let Some(pid) = pid {
             if let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm")) {
                 self.fg = comm.trim().to_string();
@@ -487,7 +549,10 @@ impl Session {
 
     /// The pid of the process the pane started (a session leader).
     pub fn pid(&self) -> Option<u32> {
-        self.child.process_id()
+        match &self.pty {
+            Some(pty) => pty.child.process_id(),
+            None => self.agent.as_ref().and_then(|a| a.pid()),
+        }
     }
 
     pub fn meta(&self) -> PaneMeta {
@@ -507,6 +572,7 @@ impl Session {
             state: self.state,
             size: self.size,
             scrollback: self.scrollback,
+            agent: self.agent.as_ref().map(|a| a.meta()),
         }
     }
 

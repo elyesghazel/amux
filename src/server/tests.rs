@@ -448,6 +448,7 @@ fn scripted_pty_output_matches_client_screen_across_resize_and_reattach() {
         ],
         claude_hooks: false,
         env: Default::default(),
+        ..Preset::default()
     });
     let daemon = TestDaemon::start(cfg);
     let mut client = daemon.connect();

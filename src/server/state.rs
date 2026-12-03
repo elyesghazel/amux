@@ -62,15 +62,15 @@ pub(super) struct Server {
     focused: Option<PaneId>,
     claude: ClaudeFiles,
     next_pane: PaneId,
-    events: SyncSender<ServerEvent>,
-    clients: HashMap<ClientId, Client>,
+    pub(super) events: SyncSender<ServerEvent>,
+    pub(super) clients: HashMap<ClientId, Client>,
     views: HashMap<ClientId, ClientView>,
     sizing: HashMap<PaneId, Sizing>,
     /// The client that most recently typed or focused its window.
     active_client: Option<ClientId>,
     pending_output: HashMap<PaneId, Vec<u8>>,
-    socket: PathBuf,
-    env: String,
+    pub(super) socket: PathBuf,
+    pub(super) env: String,
     instance: String,
     last_info: Instant,
     rev: u64,
@@ -110,6 +110,15 @@ impl Server {
             last_info: Instant::now() - Duration::from_secs(10),
             rev: 1,
         }
+    }
+
+    pub(super) fn next_pane(&self) -> PaneId {
+        self.next_pane
+    }
+
+    /// The id from `next_pane` is taken.
+    pub(super) fn claim_pane_id(&mut self, id: PaneId) {
+        self.next_pane = self.next_pane.max(id + 1);
     }
 
     pub(super) fn nominal(&self, workspace: usize) -> Rect {
@@ -185,6 +194,10 @@ impl Server {
     }
 
     pub fn input(&mut self, pane: PaneId, bytes: &[u8]) {
+        if self.panes.get(&pane).is_some_and(|p| p.agent.is_some()) {
+            self.agent_typed(pane, bytes);
+            return;
+        }
         let Some(p) = self.panes.get_mut(&pane) else {
             return;
         };
@@ -364,6 +377,7 @@ impl Server {
                         command: argv,
                         claude_hooks: false,
                         env: Default::default(),
+                        ..Preset::default()
                     };
                     self.spawn_preset(custom, cwd, rows, cols, None, None, None)?
                 } else {
@@ -400,6 +414,33 @@ impl Server {
                     self.publish_state();
                 }
             }
+            Command::NewAgent {
+                provider,
+                preset,
+                cwd,
+                cwd_from,
+                model,
+                prompt,
+                area,
+            } => {
+                let area = Rect::from(area);
+                let r = inner(area);
+                let cwd = cwd.or_else(|| self.focused_cwd(cwd_from));
+                let (name, spec) = self.resolve_agent(provider, preset, cwd, model)?;
+                let pane = self.spawn_structured(
+                    &name,
+                    spec,
+                    r.height.max(10),
+                    r.width.max(20),
+                    None,
+                    prompt.as_deref(),
+                )?;
+                let wi = self.add_workspace(pane, None, area);
+                self.own(client, pane);
+                self.spawned(pane, wi, true, false);
+            }
+            Command::AgentPrompt { pane, text } => self.agent_prompt(pane, &text)?,
+            Command::AgentInterrupt { pane } => self.agent_interrupt(pane)?,
             Command::SetRatio { ws, path, ratio } => {
                 let workspace = self
                     .workspaces
@@ -447,6 +488,7 @@ impl Server {
                 env: self.env.clone(),
                 client_id: id,
                 instance: self.instance.clone(),
+                features: vec!["agents".into()],
             },
         );
         self.send_to(id, self.state_message());
@@ -622,6 +664,12 @@ impl Server {
         command: Option<&str>,
         parent: Option<PaneId>,
     ) -> Result<PaneId, String> {
+        if let Some(provider) = preset.agent.clone()
+            && command.is_none()
+        {
+            let spec = self.agent_spec(&preset, provider, cwd, None);
+            return self.spawn_structured(&preset.name, spec, rows, cols, parent, task);
+        }
         let preset_name = &preset.name;
         let mut argv = match command {
             Some(c) => {
@@ -699,6 +747,7 @@ impl Server {
         }
         for client in self.clients.values_mut() {
             client.unsubscribe(id);
+            client.agent_unsubscribe(id);
         }
         if let Some(mut p) = self.panes.remove(&id) {
             p.kill();
@@ -848,6 +897,7 @@ impl Server {
             }
             client.dispatch();
         }
+        self.flush_agents();
     }
 
     pub fn exited(&mut self, id: PaneId) {
@@ -936,7 +986,7 @@ impl Server {
     }
 
     /// Run the daemon's notification command independently of attached clients.
-    fn fire(&mut self, id: PaneId) {
+    pub(super) fn fire(&mut self, id: PaneId) {
         let Some(wi) = self.ws_of(id) else { return };
         let Some(ring) = self.panes.get(&id).and_then(|p| p.ring.as_ref()) else {
             return;
@@ -986,6 +1036,10 @@ impl Server {
         let idle = Duration::from_secs(self.cfg.rings.idle_secs.max(1));
         let mut went_idle = vec![];
         for (id, p) in self.panes.iter_mut() {
+            // Agent panes report their state; their screen is not a signal.
+            if p.agent.is_some() {
+                continue;
+            }
             if p.working && p.last_output.is_some_and(|t| t.elapsed() >= idle) {
                 // Agents animate while busy, so silence means it stopped. Hooked
                 // panes get their ring from the hook; this only ends the spinner
@@ -1091,6 +1145,7 @@ mod tests {
             command: vec!["sleep".into(), "30".into()],
             claude_hooks: false,
             env: Default::default(),
+            ..Preset::default()
         };
         let pane = server
             .spawn_preset(preset, None, 10, 40, None, None, None)
@@ -1221,6 +1276,7 @@ mod tests {
             command: vec!["claude".into()],
             claude_hooks: true,
             env: Default::default(),
+            ..Preset::default()
         }];
         f.server.cfg.default_preset = "claude".into();
         let reply = f.server.request(crate::proto::Request::Presets);

@@ -167,7 +167,7 @@ pub struct Theme {
     pub border_style: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Preset {
     pub name: String,
     /// Empty = $SHELL.
@@ -179,6 +179,16 @@ pub struct Preset {
     pub claude_hooks: bool,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Run as a structured agent pane with this provider ("claude") instead
+    /// of a terminal; `command` is then the agent's program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// Agent panes: `--model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Agent panes: `--permission-mode` (default, acceptEdits or plan).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -280,18 +290,28 @@ impl Default for Config {
                     command: vec![],
                     claude_hooks: false,
                     env: BTreeMap::new(),
+                    ..Preset::default()
                 },
                 Preset {
                     name: "claude".into(),
                     command: vec!["claude".into()],
                     claude_hooks: true,
                     env: BTreeMap::new(),
+                    ..Preset::default()
                 },
                 Preset {
                     name: "codex".into(),
                     command: vec!["codex".into()],
                     claude_hooks: false,
                     env: BTreeMap::new(),
+                    ..Preset::default()
+                },
+                Preset {
+                    name: "claude-agent".into(),
+                    command: vec!["claude".into()],
+                    agent: Some("claude".into()),
+                    permission_mode: Some("default".into()),
+                    ..Preset::default()
                 },
             ],
             keys: Keys::default(),

@@ -921,3 +921,179 @@ kbd {
     padding: 0.4rem 0.45rem;
   }
 }
+
+/* Agent panes: chat with tool-call cards */
+.chat-box {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+}
+.chat {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+.chat-log {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0.8rem 16px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+.msg {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+  max-width: 46rem;
+}
+.msg.user {
+  align-self: flex-end;
+  padding: 0.45rem 0.75rem;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.msg.assistant {
+  align-self: flex-start;
+}
+.tool,
+.permission {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  max-width: 46rem;
+  min-width: 0;
+}
+.tool summary {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 0.4rem 0.65rem;
+  cursor: pointer;
+  list-style: none;
+  min-width: 0;
+}
+.tool summary::-webkit-details-marker {
+  display: none;
+}
+.tool.failed {
+  border-color: var(--err);
+}
+.tool-name {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.tool-what {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 0.85em;
+}
+.tool-state {
+  font-size: 0.8em;
+}
+.tool-input,
+.tool-output {
+  margin: 0;
+  padding: 0.45rem 0.65rem;
+  border-top: 1px solid var(--line);
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 0.8em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 18rem;
+  overflow: auto;
+}
+.tool.failed .tool-output {
+  color: var(--err);
+}
+.permission {
+  padding: 0.6rem 0.75rem;
+  display: grid;
+  gap: 0.4rem;
+}
+.permission.open {
+  border-color: var(--accent);
+  border-left-width: 3px;
+}
+.permission-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.permission p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.permission details summary {
+  cursor: pointer;
+  font-size: 0.85em;
+}
+.permission code {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 0.9em;
+}
+.permission-decision.allow,
+.permission-decision.always {
+  color: var(--ok);
+}
+.permission-decision.deny,
+.permission-decision.lost {
+  color: var(--err);
+}
+.permission-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+}
+.permission-actions input {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
+.permission-actions select {
+  min-width: 0;
+  max-width: 100%;
+}
+.turn,
+.notice {
+  font-size: 0.8em;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.turn.failed,
+.notice.error {
+  color: var(--err);
+}
+.composer {
+  display: flex;
+  gap: 0.4rem;
+  align-items: flex-end;
+  padding: 0.5rem 16px calc(0.5rem + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+.composer textarea {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  padding: 0.45rem 0.6rem;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+}
+.chat-error {
+  margin: 0;
+  padding: 0 16px 0.5rem;
+}

@@ -105,6 +105,50 @@ WebSocket everywhere: tokio-tungstenite over a `UnixStream` locally, axum on TCP
 
 **Rings:** `ack_ring` from a client whose focused pane is visible and whose window has focus clears the ring for everyone.
 
+**Agent panes** (phase 2b). A pane is either a terminal (PTY) or a structured agent. An agent pane runs
+Claude Code as `claude -p --input-format stream-json --output-format stream-json --verbose
+--permission-prompt-tool stdio --permission-mode <mode>` (`default`, `acceptEdits` or `plan`; `bypassPermissions`
+is refused, and the stdio prompt flag is always passed, because without it a stream-json session denies tools
+without asking). The daemon sends `control_request{subtype:"initialize"}` on start, turns the agent's messages
+into provider-neutral events and also renders them as plain text into the pane's vt100 screen, so the TUI and
+older clients show an agent pane like any terminal (typing a line and Enter sends it as a prompt, Ctrl+C
+interrupts). Agent output never reaches a terminal unfiltered: control characters and bidi overrides are
+stripped before rendering. A `can_use_tool` control request is held by `request_id` until answered; it blocks
+only that agent.
+
+- Config: a preset with `agent = "claude"` (plus optional `model`, `permission_mode`) starts an agent pane
+  wherever a preset is used (`new_workspace`, `split`, `perch spawn --preset`). The default config has
+  `claude-agent`.
+- `PaneMeta.agent` (left out for terminal panes): `{id, provider, session_id?, model?, permission_mode,
+  last_event, busy, running, pending:[{request_id, tool_use_id, tool_name, description, input, blocked_path,
+  suggestions, event}]}`. `id` is stable for the agent; event cursors belong to it.
+- `welcome.features` lists optional features (`["agents"]`); older daemons leave it out, so a client only
+  offers agent panes when it is there.
+- Client to daemon:
+  - `cmd{op:"new_agent", provider?, preset?, cwd?, cwd_from?, model?, prompt?, area}`: an agent pane in a new
+    workspace.
+  - `cmd{op:"agent_prompt", pane, text}` (at most 64 KiB), `cmd{op:"agent_interrupt", pane}`. A prompt to an
+    agent whose process ended starts it again with `--resume <session_id>`. `request{op:"send"}` with
+    `enter:true` to an agent pane is a prompt too.
+  - `agent_subscribe{panes:[{id, agent?, after?}]}` / `agent_unsubscribe{panes:[id]}`: read access (view
+    devices may watch). With `agent` equal to the pane's `AgentMeta.id` and `after` at most its `last_event`,
+    the daemon sends only events with a larger id; otherwise it starts over.
+- Daemon to client: `agent_events{pane, agent, reset, events:[{id, ts, kind, ...}]}`, only to subscribers,
+  in id order, at most 256 events or 512 KiB per frame. `reset:true` means drop what you have for that pane.
+  Delivery is pulled from the agent's log on each flush, so a slow client gets later batches instead of losing
+  events, and at most one batch per pane waits in its queue.
+- Event kinds: `user{text}`, `text{text}`, `tool_use{tool_use_id, name, input}`, `tool_result{tool_use_id,
+  is_error, text}`, `permission{request_id, tool_use_id, tool_name, description, input, blocked_path,
+  suggestions}`, `decision{request_id, behavior}`, `turn_end{subtype, is_error, text, duration_ms, cost_usd}`,
+  `session{session_id, model}`, `notice{level, text}`. They don't depend on Claude's wire format, so a Codex
+  driver (`codex app-server`) can emit the same kinds and a thread can later move between providers.
+- Limits: stdout lines over 4 MiB are dropped (a notice says so), texts are clipped to 32 KiB and tool inputs
+  to 16 KiB in events and metadata, at most 16 open permission requests per agent (more are denied), the
+  agent's stdin queue is bounded and never blocks the daemon, and each agent keeps its newest 1000 events in
+  memory.
+- Processes: each agent runs in its own process group, so closing the pane stops the tools it started.
+  Prompts and agent output are never written to the daemon log.
+
 ## 4. CLI, hooks, MCP
 
 - `cli.rs` and `mcp.rs` only call `ipc::request`, so they stay unchanged: `PERCH_SOCKET` now points at the daemon.

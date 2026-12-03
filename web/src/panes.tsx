@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { type AgentHost, ChatView, type PermissionActions } from "./agent";
 import { type Activity, activity, activityLabel } from "./model";
 import type { Node, PaneId, PaneMeta } from "./protocol";
 import { PaneTerminal, type TermEvents, type Terminals } from "./terminal";
@@ -19,6 +20,8 @@ export interface PaneHost {
   fontSize: number;
   subscribe(pane: PaneId): void;
   unsubscribe(pane: PaneId): void;
+  agents: AgentHost;
+  permissions?: PermissionActions;
 }
 
 interface LayoutProps {
@@ -144,7 +147,13 @@ export function PaneBox({ pane, meta, focused, host, onFocus, bare }: PaneBoxPro
           <span className="state">{activityLabel[state]}</span>
         </div>
       )}
-      <TermView pane={pane} host={host} focused={focused} onFocus={onFocus} />
+      {meta?.agent ? (
+        <div className="chat-box" onMouseDown={() => onFocus(pane)} onFocus={() => onFocus(pane)}>
+          <ChatView meta={meta} host={host.agents} permissions={host.permissions} />
+        </div>
+      ) : (
+        <TermView pane={pane} host={host} focused={focused} onFocus={onFocus} />
+      )}
     </div>
   );
 }

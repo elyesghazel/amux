@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type AgentHost, AgentLogs } from "./agent";
 import { Connection, type Status } from "./connection";
 import { Inbox, type InboxActions } from "./inbox";
 import { type Dismissal, activity, activityLabel, buildTree, dismissal, inboxItems, workspaceOf } from "./model";
@@ -144,6 +145,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
   const conn = useRef<Connection | null>(null);
   const layoutBox = useRef<HTMLDivElement>(null);
   const terms = useMemo(() => new Terminals(), []);
+  const agentLogs = useMemo(() => new AgentLogs(), []);
   const nextId = useRef(1);
   const pending = useRef(new Map<number, (result: ReplyResult) => void>());
 
@@ -265,6 +267,9 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
           case "ring":
             notify(message.pane, message.title, message.message);
             break;
+          case "agent_events":
+            agentLogs.apply(message.pane, message.agent, message.reset, message.events);
+            break;
           case "spawned":
             // The workspace this window just asked for: show it.
             if (message.activate && expectSpawn.current) {
@@ -323,7 +328,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       for (const resolve of pending.current.values()) resolve({ Err: "disconnected" });
       pending.current.clear();
     };
-  }, [name, terms, sendResize, sendFocus]);
+  }, [name, terms, agentLogs, sendResize, sendFocus]);
 
   const openPane = useCallback(
     (pane: PaneId) => {
@@ -435,6 +440,19 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     document.title = rings ? `(${rings}) perch` : "perch";
   }, [rings]);
 
+  const agents: AgentHost = useMemo(
+    () => ({
+      logs: agentLogs,
+      live,
+      subscribe: (id) =>
+        conn.current?.send({ t: "agent_subscribe", panes: [{ id, ...agentLogs.cursor(id) }] }),
+      unsubscribe: (id) => conn.current?.send({ t: "agent_unsubscribe", panes: [id] }),
+      prompt: (pane, text) => command({ op: "agent_prompt", pane, text }),
+      interrupt: (pane) => command({ op: "agent_interrupt", pane }),
+    }),
+    [agentLogs, live, command],
+  );
+
   const host: PaneHost = useMemo(
     () => ({
       terms,
@@ -443,8 +461,9 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       fontSize: Math.round((phone ? 12 : 13) * prefs.zoom),
       subscribe: (id) => conn.current?.send({ t: "subscribe", panes: [{ id }] }),
       unsubscribe: (id) => conn.current?.send({ t: "unsubscribe", panes: [id] }),
+      agents,
     }),
-    [terms, events, live, phone, prefs.zoom],
+    [terms, events, live, phone, prefs.zoom, agents],
   );
 
   function focusPane(pane: PaneId) {
@@ -490,6 +509,15 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     }
   }
 
+  async function newAgent() {
+    expectSpawn.current = true;
+    const result = await command({ op: "new_agent", provider: "claude", cwd_from: focused, area: newArea() });
+    if ("Err" in result) {
+      expectSpawn.current = false;
+      setNotice(result.Err);
+    }
+  }
+
   function show(next: DeskView) {
     setDeskView(next);
     if (phone) setPhoneView(next === "panes" ? "term" : next === "inbox" ? "inbox" : "overview");
@@ -525,6 +553,14 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       hint: defaultPreset,
       opens: true,
       run: () => void newWorkspace(defaultPreset),
+    },
+    {
+      id: "new-agent",
+      group: "New",
+      label: "New Claude agent",
+      hint: "chat with tool approvals",
+      opens: true,
+      run: () => void newAgent(),
     },
     ...(presets?.presets ?? [])
       .filter((p) => p.name !== defaultPreset)

@@ -1,5 +1,7 @@
 //! Single-owner session server. The listener feeds socket traffic into the actor.
 
+mod agent;
+mod agent_panes;
 mod agents;
 mod claude;
 mod client;
@@ -42,6 +44,10 @@ enum ServerEvent {
     Revoked(String),
     /// The pids of the processes the panes started.
     PanePids(Sender<Vec<u32>>),
+    /// One line from an agent pane's process (pane, process generation).
+    AgentLine(PaneId, u64, agent::Line),
+    /// An agent pane's process closed its output.
+    AgentExited(PaneId, u64),
 }
 
 /// `local` is the auto-started daemon, which never opens TCP.
@@ -190,6 +196,8 @@ fn run(
                     );
                 }
                 ClientMsg::ConfigSet { cfg } => server.update_config(*cfg),
+                ClientMsg::AgentSubscribe { panes } => server.agent_subscribe(id, panes),
+                ClientMsg::AgentUnsubscribe { panes } => server.agent_unsubscribe(id, panes),
                 ClientMsg::Hello { .. } => server.send_to(
                     id,
                     ServerMsg::Error {
@@ -200,6 +208,10 @@ fn run(
             Ok(ServerEvent::Client(..)) => {}
             Ok(ServerEvent::Output(pane, bytes)) => server.output(pane, bytes),
             Ok(ServerEvent::Exited(pane)) => server.exited(pane),
+            Ok(ServerEvent::AgentLine(pane, generation, line)) => {
+                server.agent_line(pane, generation, line)
+            }
+            Ok(ServerEvent::AgentExited(pane, generation)) => server.agent_exited(pane, generation),
             Ok(ServerEvent::Request(Request::KillServer, reply)) => {
                 return Some((reply, json!({"ok": true})));
             }

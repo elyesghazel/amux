@@ -1,0 +1,1072 @@
+//! Structured agent panes: Claude Code in stream-json mode, driven over stdio.
+//!
+//! The daemon starts `claude -p` with stream-json in and out and the control
+//! protocol for permission prompts (`--permission-prompt-tool stdio`), turns
+//! its messages into provider-neutral events, and renders the same events as
+//! plain text into the pane's screen so terminal clients can follow along.
+//!
+//! Everything that comes out of the agent is untrusted: strings are clipped,
+//! control characters never reach a terminal, and clients render them as text.
+
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use serde_json::{Value, json};
+
+use crate::layout::PaneId;
+use crate::proto::{AgentMeta, PendingPermission};
+
+use super::ServerEvent;
+
+/// Longest stdout line read from an agent; longer lines are dropped.
+pub const MAX_LINE: usize = 4 << 20;
+/// Longest text kept in one event (assistant text, tool output).
+pub const MAX_TEXT: usize = 32 << 10;
+/// Longest tool input (as JSON) kept in an event or the pane metadata.
+pub const MAX_INPUT_JSON: usize = 16 << 10;
+/// Longest prompt a client may send.
+pub const MAX_PROMPT: usize = 64 << 10;
+/// Open permission requests per agent; more are denied at once.
+pub const MAX_PENDING: usize = 16;
+/// Events each agent keeps in memory for fast replay.
+const MEMORY_EVENTS: usize = 1000;
+const STDIN_QUEUE: usize = 64;
+const STDERR_TAIL: usize = 2048;
+
+/// Permission modes an agent pane may run in. `bypassPermissions` is never
+/// one of them: an agent pane always asks through the control protocol.
+pub const PERMISSION_MODES: &[&str] = &["default", "acceptEdits", "plan"];
+
+/// One line of agent output, parsed on the reader thread.
+pub enum Line {
+    Json(Value),
+    Invalid,
+    Oversize,
+}
+
+/// How to start an agent: the provider and its command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentSpec {
+    /// "claude" today; "codex" (`codex app-server`) is a different driver later.
+    pub provider: String,
+    /// The program and any extra arguments, e.g. `["claude"]`.
+    pub program: Vec<String>,
+    pub cwd: Option<PathBuf>,
+    /// The preset's extra environment.
+    pub env: Vec<(String, String)>,
+    pub model: Option<String>,
+    pub permission_mode: String,
+}
+
+impl AgentSpec {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.provider != "claude" {
+            return Err(format!(
+                "agent provider '{}' is not supported yet (only claude)",
+                self.provider
+            ));
+        }
+        if self.program.first().is_none_or(|p| p.is_empty()) {
+            return Err("agent command is empty".into());
+        }
+        if self.permission_mode == "bypassPermissions" {
+            return Err("agent panes never run with bypassPermissions".into());
+        }
+        if !PERMISSION_MODES.contains(&self.permission_mode.as_str()) {
+            return Err(format!(
+                "permission mode '{}' is not one of {}",
+                self.permission_mode,
+                PERMISSION_MODES.join(", ")
+            ));
+        }
+        if let Some(model) = &self.model
+            && (model.is_empty()
+                || model.len() > 100
+                || !model
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-[]".contains(c)))
+        {
+            return Err("model names use letters, digits and . _ - [ ] only".into());
+        }
+        Ok(())
+    }
+
+    /// The full command line. `--permission-prompt-tool stdio` is always there:
+    /// without it a stream-json session denies tools without asking anyone.
+    pub fn argv(&self, resume: Option<&str>) -> Vec<String> {
+        let mut argv = self.program.clone();
+        argv.extend(
+            [
+                "-p",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--permission-prompt-tool",
+                "stdio",
+                "--permission-mode",
+            ]
+            .map(String::from),
+        );
+        argv.push(self.permission_mode.clone());
+        if let Some(model) = &self.model {
+            argv.push("--model".into());
+            argv.push(model.clone());
+        }
+        if let Some(session) = resume {
+            argv.push("--resume".into());
+            argv.push(session.into());
+        }
+        argv
+    }
+}
+
+/// A random id for an agent, stable across daemon restarts.
+pub fn new_agent_id() -> String {
+    let mut bytes = [0u8; 12];
+    let _ = getrandom::fill(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A permission request the agent is blocked on.
+#[allow(dead_code)]
+pub struct Pending {
+    pub meta: PendingPermission,
+    /// The tool input exactly as asked, echoed back as `updatedInput`.
+    pub input: Value,
+    /// `permission_suggestions` exactly as offered, for "always allow".
+    pub suggestions: Vec<Value>,
+}
+
+struct Proc {
+    child: Child,
+    stdin: SyncSender<Vec<u8>>,
+}
+
+pub struct AgentPane {
+    /// Stable id: event cursors and the store are keyed by it, not the pane.
+    pub id: String,
+    pub spec: AgentSpec,
+    pub session_id: Option<String>,
+    /// The model the agent reported.
+    pub model: Option<String>,
+    proc: Option<Proc>,
+    /// Bumped per process, so lines from an old process are ignored.
+    pub generation: u64,
+    pub busy: bool,
+    /// The newest events as JSON, oldest first.
+    tail: VecDeque<(u64, Arc<str>)>,
+    pub last_id: u64,
+    pub pending: Vec<Pending>,
+    pub editor: Editor,
+    next_request: u64,
+    stderr: Arc<Mutex<VecDeque<u8>>>,
+}
+
+impl AgentPane {
+    pub fn new(id: String, spec: AgentSpec) -> Self {
+        Self {
+            id,
+            spec,
+            session_id: None,
+            model: None,
+            proc: None,
+            generation: 0,
+            busy: false,
+            tail: VecDeque::new(),
+            last_id: 0,
+            pending: Vec::new(),
+            editor: Editor::default(),
+            next_request: 1,
+            stderr: Arc::default(),
+        }
+    }
+
+    pub fn running(&self) -> bool {
+        self.proc.is_some()
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.proc.as_ref().map(|p| p.child.id())
+    }
+
+    /// Start the agent process, resuming `session_id` when there is one, and
+    /// send the control protocol's `initialize`.
+    pub fn start(
+        &mut self,
+        pane: PaneId,
+        env: &[(String, String)],
+        events: SyncSender<ServerEvent>,
+    ) -> Result<(), String> {
+        self.kill();
+        let argv = self.spec.argv(self.session_id.as_deref());
+        let mut command = Command::new(&argv[0]);
+        command
+            .args(&argv[1..])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            // Its own process group, so closing the pane stops its tools too.
+            .process_group(0);
+        if let Some(cwd) = self.spec.cwd.as_ref().filter(|p| p.is_dir()) {
+            command.current_dir(cwd);
+        } else if let Ok(home) = std::env::var("HOME") {
+            command.current_dir(home);
+        }
+        for var in crate::compat::env_names("PARENT") {
+            command.env_remove(var);
+        }
+        for (key, value) in self.spec.env.iter().chain(env) {
+            command.env(key, value);
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("starting {}: {e}", argv[0]))?;
+        self.generation += 1;
+        let generation = self.generation;
+        let stdout = child.stdout.take().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stderr = child.stderr.take().unwrap();
+
+        let reader_events = events.clone();
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            while let Ok(Some(line)) = read_line(&mut reader) {
+                if reader_events
+                    .send(ServerEvent::AgentLine(pane, generation, line))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let _ = reader_events.send(ServerEvent::AgentExited(pane, generation));
+        });
+        let tail = Arc::clone(&self.stderr);
+        tail.lock().unwrap().clear();
+        thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = stderr.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let mut tail = tail.lock().unwrap();
+                tail.extend(&buf[..n]);
+                let extra = tail.len().saturating_sub(STDERR_TAIL);
+                tail.drain(..extra);
+            }
+        });
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(STDIN_QUEUE);
+        thread::spawn(move || {
+            for line in rx {
+                if stdin.write_all(&line).is_err() || stdin.flush().is_err() {
+                    break;
+                }
+            }
+        });
+        self.proc = Some(Proc { child, stdin: tx });
+        self.busy = false;
+        self.send(&json!({
+            "type": "control_request",
+            "request_id": "perch-init",
+            "request": {"subtype": "initialize", "hooks": null},
+        }))
+    }
+
+    /// Queue one JSON line for the agent's stdin. Never blocks the daemon.
+    fn send(&mut self, message: &Value) -> Result<(), String> {
+        let Some(proc) = &self.proc else {
+            return Err("the agent is not running".into());
+        };
+        let mut line = serde_json::to_vec(message).map_err(|e| e.to_string())?;
+        line.push(b'\n');
+        match proc.stdin.try_send(line) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => Err("the agent is not reading its input".into()),
+            Err(TrySendError::Disconnected(_)) => Err("the agent is not running".into()),
+        }
+    }
+
+    /// Send a user prompt. Returns the event to record.
+    pub fn prompt(&mut self, text: &str) -> Result<Value, String> {
+        let text = text.trim_end();
+        if text.trim().is_empty() {
+            return Err("empty prompt".into());
+        }
+        if text.len() > MAX_PROMPT {
+            return Err(format!("prompt longer than {MAX_PROMPT} bytes"));
+        }
+        self.send(&json!({
+            "type": "user",
+            "message": {"role": "user", "content": text},
+        }))?;
+        self.busy = true;
+        Ok(json!({"kind": "user", "text": text}))
+    }
+
+    /// Ask the agent to stop its current turn.
+    pub fn interrupt(&mut self) -> Result<(), String> {
+        let id = format!("perch-{}", self.next_request);
+        self.next_request += 1;
+        self.send(&json!({
+            "type": "control_request",
+            "request_id": id,
+            "request": {"subtype": "interrupt"},
+        }))
+    }
+
+    /// Answer a control request with an error, e.g. one perch doesn't support.
+    fn refuse(&mut self, request_id: &str, error: &str) {
+        let _ = self.send(&json!({
+            "type": "control_response",
+            "response": {"subtype": "error", "request_id": request_id, "error": error},
+        }));
+    }
+
+    /// Send a permission decision for `request_id`.
+    pub fn respond(&mut self, request_id: &str, response: Value) -> Result<(), String> {
+        self.send(&json!({
+            "type": "control_response",
+            "response": {"subtype": "success", "request_id": request_id, "response": response},
+        }))
+    }
+
+    /// Turn one message from the agent into events.
+    pub fn ingest(&mut self, message: Value) -> Vec<Value> {
+        let mut out = Vec::new();
+        let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "system" => match str_at(&message, "subtype") {
+                Some("init") => {
+                    if let Some(session) = str_at(&message, "session_id") {
+                        self.session_id = Some(clip(session, 200));
+                    }
+                    self.model = str_at(&message, "model").map(|m| clip(m, 100));
+                    out.push(json!({
+                        "kind": "session",
+                        "session_id": self.session_id,
+                        "model": self.model,
+                    }));
+                }
+                Some("permission_denied") => out.push(json!({
+                    "kind": "notice",
+                    "level": "warn",
+                    "text": clip(str_at(&message, "message").unwrap_or("permission denied"), MAX_TEXT),
+                })),
+                _ => {}
+            },
+            "assistant" => {
+                self.busy = true;
+                for block in content_blocks(&message) {
+                    match str_at(block, "type") {
+                        Some("text") => {
+                            let text = str_at(block, "text").unwrap_or("");
+                            if !text.is_empty() {
+                                out.push(json!({"kind": "text", "text": clip(text, MAX_TEXT)}));
+                            }
+                        }
+                        Some("tool_use") => out.push(json!({
+                            "kind": "tool_use",
+                            "tool_use_id": str_at(block, "id").map(|s| clip(s, 200)),
+                            "name": clip(str_at(block, "name").unwrap_or("tool"), 200),
+                            "input": clip_json(block.get("input").unwrap_or(&Value::Null), MAX_INPUT_JSON),
+                        })),
+                        _ => {}
+                    }
+                }
+            }
+            "user" => {
+                for block in content_blocks(&message) {
+                    if str_at(block, "type") == Some("tool_result") {
+                        out.push(json!({
+                            "kind": "tool_result",
+                            "tool_use_id": str_at(block, "tool_use_id").map(|s| clip(s, 200)),
+                            "is_error": block.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+                            "text": clip(&result_text(block.get("content")), MAX_TEXT),
+                        }));
+                    }
+                }
+            }
+            "result" => {
+                self.busy = false;
+                if let Some(session) = str_at(&message, "session_id") {
+                    self.session_id = Some(clip(session, 200));
+                }
+                out.push(json!({
+                    "kind": "turn_end",
+                    "subtype": str_at(&message, "subtype").map(|s| clip(s, 100)),
+                    "is_error": message.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+                    "text": str_at(&message, "result").map(|s| clip(s, MAX_TEXT)),
+                    "duration_ms": message.get("duration_ms").and_then(Value::as_u64),
+                    "cost_usd": message.get("total_cost_usd").and_then(Value::as_f64),
+                }));
+            }
+            "control_request" => {
+                let request_id = str_at(&message, "request_id").unwrap_or("");
+                let request = message.get("request").unwrap_or(&Value::Null);
+                if request_id.is_empty() || request_id.len() > 200 {
+                    return out;
+                }
+                if str_at(request, "subtype") != Some("can_use_tool") {
+                    let request_id = request_id.to_owned();
+                    self.refuse(&request_id, "not supported by perch");
+                    return out;
+                }
+                out.extend(self.permission(request_id.to_owned(), request));
+            }
+            "control_response" => {
+                let response = message.get("response").unwrap_or(&Value::Null);
+                if str_at(response, "subtype") == Some("error") {
+                    out.push(json!({
+                        "kind": "notice",
+                        "level": "error",
+                        "text": clip(str_at(response, "error").unwrap_or("control request failed"), MAX_TEXT),
+                    }));
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    fn permission(&mut self, request_id: String, request: &Value) -> Vec<Value> {
+        let tool_name = clip(str_at(request, "tool_name").unwrap_or("tool"), 200);
+        if self.pending.len() >= MAX_PENDING {
+            let message = "perch: too many open permission requests";
+            let _ = self.respond(&request_id, json!({"behavior": "deny", "message": message}));
+            return vec![
+                json!({"kind": "notice", "level": "warn", "text": format!("{message}, denied {tool_name}")}),
+            ];
+        }
+        if self.pending.iter().any(|p| p.meta.request_id == request_id) {
+            return Vec::new();
+        }
+        let input = request.get("input").cloned().unwrap_or(json!({}));
+        let suggestions: Vec<Value> = request
+            .get("permission_suggestions")
+            .and_then(Value::as_array)
+            .map(|s| s.iter().take(8).cloned().collect())
+            .unwrap_or_default();
+        let meta = PendingPermission {
+            request_id: request_id.clone(),
+            tool_use_id: str_at(request, "tool_use_id").map(|s| clip(s, 200)),
+            tool_name,
+            description: str_at(request, "description").map(|s| clip(s, MAX_TEXT)),
+            input: clip_json(&input, MAX_INPUT_JSON),
+            blocked_path: str_at(request, "blocked_path").map(|s| clip(s, 4096)),
+            suggestions: suggestions
+                .iter()
+                .map(|s| clip_json(s, MAX_INPUT_JSON))
+                .collect(),
+            event: 0,
+        };
+        let event = json!({
+            "kind": "permission",
+            "request_id": meta.request_id,
+            "tool_use_id": meta.tool_use_id,
+            "tool_name": meta.tool_name,
+            "description": meta.description,
+            "input": meta.input,
+            "blocked_path": meta.blocked_path,
+            "suggestions": meta.suggestions,
+        });
+        self.pending.push(Pending {
+            meta,
+            input,
+            suggestions,
+        });
+        vec![event]
+    }
+
+    /// The process exited (its stdout closed). Returns the exit code and the
+    /// end of its stderr, for a notice.
+    pub fn reap(&mut self) -> (Option<i32>, String) {
+        let code = self.proc.take().and_then(|mut p| {
+            match p.child.try_wait() {
+                Ok(Some(status)) => status.code(),
+                _ => {
+                    // stdout closed but the process lingers: stop it.
+                    let _ = p.child.kill();
+                    p.child.wait().ok().and_then(|s| s.code())
+                }
+            }
+        });
+        self.busy = false;
+        let tail = self.stderr.lock().unwrap();
+        let text = String::from_utf8_lossy(&tail.iter().copied().collect::<Vec<u8>>()).into_owned();
+        (code, clip(text.trim(), STDERR_TAIL))
+    }
+
+    /// Stop the process and every tool it started.
+    pub fn kill(&mut self) {
+        if let Some(mut proc) = self.proc.take() {
+            let pid = proc.child.id() as libc::pid_t;
+            unsafe { libc::killpg(pid, libc::SIGTERM) };
+            let _ = proc.child.kill();
+            thread::spawn(move || {
+                let _ = proc.child.wait();
+            });
+        }
+        self.busy = false;
+    }
+
+    /// Keep an event (already numbered) in the memory tail.
+    pub fn remember(&mut self, id: u64, json: Arc<str>) {
+        self.last_id = id;
+        self.tail.push_back((id, json));
+        if self.tail.len() > MEMORY_EVENTS {
+            self.tail.pop_front();
+        }
+    }
+
+    /// Events after `after` from memory, at most `limit`, or None when memory
+    /// no longer holds the event right after `after`.
+    pub fn in_memory(&self, after: u64, limit: usize) -> Option<Vec<(u64, Arc<str>)>> {
+        let oldest = self.tail.front().map_or(self.last_id + 1, |(id, _)| *id);
+        if after + 1 < oldest {
+            return None;
+        }
+        Some(
+            self.tail
+                .iter()
+                .filter(|(id, _)| *id > after)
+                .take(limit)
+                .cloned()
+                .collect(),
+        )
+    }
+
+    /// The oldest event id still in memory.
+    pub fn oldest_in_memory(&self) -> Option<u64> {
+        self.tail.front().map(|(id, _)| *id)
+    }
+
+    pub fn meta(&self) -> AgentMeta {
+        AgentMeta {
+            id: self.id.clone(),
+            provider: self.spec.provider.clone(),
+            session_id: self.session_id.clone(),
+            model: self.model.clone().or_else(|| self.spec.model.clone()),
+            permission_mode: self.spec.permission_mode.clone(),
+            last_event: self.last_id,
+            busy: self.busy,
+            running: self.running(),
+            pending: self.pending.iter().map(|p| p.meta.clone()).collect(),
+        }
+    }
+}
+
+impl Drop for AgentPane {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// Read one line of at most MAX_LINE bytes. `Ok(None)` at the end.
+fn read_line(reader: &mut impl BufRead) -> std::io::Result<Option<Line>> {
+    let mut buf = Vec::new();
+    let n = reader
+        .by_ref()
+        .take(MAX_LINE as u64 + 1)
+        .read_until(b'\n', &mut buf)?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.last() != Some(&b'\n') && buf.len() > MAX_LINE {
+        // Skip the rest of the oversized line without keeping it.
+        loop {
+            let available = reader.fill_buf()?;
+            if available.is_empty() {
+                break;
+            }
+            match available.iter().position(|&b| b == b'\n') {
+                Some(i) => {
+                    reader.consume(i + 1);
+                    break;
+                }
+                None => {
+                    let len = available.len();
+                    reader.consume(len);
+                }
+            }
+        }
+        return Ok(Some(Line::Oversize));
+    }
+    Ok(Some(match serde_json::from_slice::<Value>(&buf) {
+        Ok(value) if value.is_object() => Line::Json(value),
+        _ => Line::Invalid,
+    }))
+}
+
+fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+fn content_blocks(message: &Value) -> impl Iterator<Item = &Value> {
+    message
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+}
+
+fn result_text(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|p| str_at(p, "text"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// At most `max` bytes of `s`, cut on a character boundary.
+pub fn clip(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_owned();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}... [{} more bytes]", &s[..end], s.len() - end)
+}
+
+/// The value itself when its JSON fits in `max` bytes, else a stand-in.
+pub fn clip_json(value: &Value, max: usize) -> Value {
+    let text = value.to_string();
+    if text.len() <= max {
+        value.clone()
+    } else {
+        json!({"perch_truncated": clip(&text, max)})
+    }
+}
+
+/// Text safe to write into a terminal: no control characters except newlines.
+pub fn plain(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\n' => out.push_str("\r\n"),
+            '\t' => out.push_str("    "),
+            c if c.is_control() => {}
+            // Bidi overrides can disguise what a command does.
+            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// A one-line summary of a tool input for the terminal view.
+pub fn summary(input: &Value) -> String {
+    for key in [
+        "command",
+        "file_path",
+        "path",
+        "pattern",
+        "url",
+        "description",
+    ] {
+        if let Some(s) = input.get(key).and_then(Value::as_str) {
+            return clip(s.lines().next().unwrap_or(""), 200);
+        }
+    }
+    clip(&input.to_string(), 200)
+}
+
+const DIM: &str = "\x1b[2m";
+const RESET: &str = "\x1b[0m";
+
+/// The terminal rendering of one event, ending without a newline.
+pub fn render(event: &Value) -> String {
+    let text = |key: &str| plain(str_at(event, key).unwrap_or(""));
+    match str_at(event, "kind").unwrap_or("") {
+        "user" => format!("\x1b[1;36m> {RESET}{}", text("text")),
+        "text" => text("text"),
+        "tool_use" => format!(
+            "\x1b[33m* {}{RESET} {}",
+            text("name"),
+            plain(&summary(event.get("input").unwrap_or(&Value::Null)))
+        ),
+        "tool_result" => {
+            let body = str_at(event, "text").unwrap_or("");
+            let mut lines: Vec<&str> = body.lines().take(6).collect();
+            if body.lines().count() > 6 {
+                lines.push("...");
+            }
+            let color = if event["is_error"] == true {
+                "\x1b[31m"
+            } else {
+                DIM
+            };
+            let body = lines
+                .iter()
+                .map(|l| format!("  | {}", plain(&clip(l, 300))))
+                .collect::<Vec<_>>()
+                .join("\r\n");
+            if body.is_empty() {
+                format!("{color}  | (no output){RESET}")
+            } else {
+                format!("{color}{body}{RESET}")
+            }
+        }
+        "permission" => {
+            let mut out = format!(
+                "\x1b[1;35m? {} wants to run: {}{RESET}",
+                text("tool_name"),
+                plain(&summary(event.get("input").unwrap_or(&Value::Null)))
+            );
+            if let Some(d) = str_at(event, "description") {
+                out.push_str(&format!("\r\n  {}", plain(d)));
+            }
+            if let Some(p) = str_at(event, "blocked_path") {
+                out.push_str(&format!("\r\n  {DIM}path: {}{RESET}", plain(p)));
+            }
+            if let Some(suggestions) = event["suggestions"].as_array() {
+                for (i, s) in suggestions.iter().enumerate() {
+                    out.push_str(&format!(
+                        "\r\n  {DIM}{}) {}{RESET}",
+                        i + 1,
+                        plain(&suggestion_label(s))
+                    ));
+                }
+            }
+            out
+        }
+        "decision" => {
+            let behavior = str_at(event, "behavior").unwrap_or("");
+            let (color, word) = match behavior {
+                "allow" => ("\x1b[32m", "allowed"),
+                "always" => ("\x1b[32m", "always allowed"),
+                "deny" => ("\x1b[31m", "denied"),
+                _ => ("\x1b[31m", "lost (the daemon restarted while it was open)"),
+            };
+            format!("{color}  -> {word}{RESET}")
+        }
+        "turn_end" => {
+            let mut parts = vec![if event["is_error"] == true {
+                "turn failed".to_string()
+            } else {
+                "done".to_string()
+            }];
+            if let Some(ms) = event["duration_ms"].as_u64() {
+                parts.push(format!("{:.1}s", ms as f64 / 1000.0));
+            }
+            if let Some(cost) = event["cost_usd"].as_f64() {
+                parts.push(format!("${cost:.4}"));
+            }
+            format!("{DIM}-- {}{RESET}", parts.join(", "))
+        }
+        "session" => format!(
+            "{DIM}session {} {}{RESET}",
+            text("session_id"),
+            text("model")
+        ),
+        "notice" => format!("{DIM}[perch] {}{RESET}", text("text")),
+        _ => String::new(),
+    }
+}
+
+/// A short label for a `permission_suggestions` entry.
+pub fn suggestion_label(s: &Value) -> String {
+    let destination = str_at(s, "destination").unwrap_or("session");
+    match str_at(s, "type").unwrap_or("") {
+        "addRules" | "replaceRules" => {
+            let rules: Vec<String> = s["rules"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|r| match str_at(r, "ruleContent") {
+                    Some(c) => format!("{}({c})", str_at(r, "toolName").unwrap_or("?")),
+                    None => str_at(r, "toolName").unwrap_or("?").to_string(),
+                })
+                .collect();
+            format!(
+                "{} {} ({destination})",
+                str_at(s, "behavior").unwrap_or("allow"),
+                rules.join(", ")
+            )
+        }
+        "addDirectories" => format!(
+            "add directory {} ({destination})",
+            s["directories"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        "setMode" => format!(
+            "switch to {} mode ({destination})",
+            str_at(s, "mode").unwrap_or("?")
+        ),
+        other => format!("{other} ({destination})"),
+    }
+}
+
+/// What a line typed into the pane asks for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Typed {
+    Prompt(String),
+    Interrupt,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum Esc {
+    #[default]
+    None,
+    Start,
+    Csi(Vec<u8>),
+    Osc,
+    OscEnd,
+}
+
+/// A one-line editor for typing prompts into an agent pane from a terminal.
+#[derive(Default)]
+pub struct Editor {
+    pub buf: String,
+    esc: Esc,
+    paste: bool,
+    utf8: Vec<u8>,
+}
+
+impl Editor {
+    /// Feed typed bytes; returns completed lines and interrupts.
+    pub fn feed(&mut self, bytes: &[u8]) -> Vec<Typed> {
+        let mut out = Vec::new();
+        for &b in bytes {
+            match std::mem::take(&mut self.esc) {
+                Esc::None => {}
+                Esc::Start => {
+                    self.esc = match b {
+                        b'[' => Esc::Csi(Vec::new()),
+                        b']' => Esc::Osc,
+                        _ => Esc::None,
+                    };
+                    continue;
+                }
+                Esc::Csi(mut params) => {
+                    if (0x40..=0x7e).contains(&b) {
+                        if b == b'~' && params == b"200" {
+                            self.paste = true;
+                        } else if b == b'~' && params == b"201" {
+                            self.paste = false;
+                        }
+                    } else if params.len() < 16 {
+                        params.push(b);
+                        self.esc = Esc::Csi(params);
+                    } else {
+                        self.esc = Esc::Csi(params);
+                    }
+                    continue;
+                }
+                Esc::Osc => {
+                    self.esc = match b {
+                        0x07 => Esc::None,
+                        0x1b => Esc::OscEnd,
+                        _ => Esc::Osc,
+                    };
+                    continue;
+                }
+                Esc::OscEnd => {
+                    self.esc = if b == b'\\' { Esc::None } else { Esc::Osc };
+                    continue;
+                }
+            }
+            match b {
+                0x1b => self.esc = Esc::Start,
+                b'\r' | b'\n' if self.paste => self.push_char('\n'),
+                b'\r' => {
+                    let line = std::mem::take(&mut self.buf);
+                    if !line.trim().is_empty() {
+                        out.push(Typed::Prompt(line));
+                    }
+                }
+                b'\n' => {}
+                0x03 => {
+                    self.buf.clear();
+                    out.push(Typed::Interrupt);
+                }
+                0x15 => self.buf.clear(),
+                0x7f | 0x08 => {
+                    self.buf.pop();
+                }
+                b if b < 0x20 => {}
+                b if b < 0x80 => self.push_char(b as char),
+                b => {
+                    self.utf8.push(b);
+                    match std::str::from_utf8(&self.utf8) {
+                        Ok(s) => {
+                            let s = s.to_owned();
+                            self.utf8.clear();
+                            s.chars().for_each(|c| self.push_char(c));
+                        }
+                        Err(e) if e.error_len().is_some() || self.utf8.len() >= 4 => {
+                            self.utf8.clear()
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn push_char(&mut self, c: char) {
+        if self.buf.len() < MAX_PROMPT {
+            self.buf.push(c);
+        }
+    }
+
+    /// The prompt line as the pane shows it: the end of the buffer that fits.
+    pub fn line(&self, cols: u16) -> String {
+        let width = (cols as usize).saturating_sub(3).max(1);
+        let shown: String = self.buf.replace('\n', " ");
+        let chars: Vec<char> = shown.chars().collect();
+        let start = chars.len().saturating_sub(width);
+        let visible: String = chars[start..].iter().collect();
+        format!("\r\x1b[2K\x1b[1;36m> {RESET}{}", plain(&visible))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn argv_always_asks_over_stdio_with_an_explicit_mode() {
+        let spec = AgentSpec {
+            provider: "claude".into(),
+            program: vec!["claude".into()],
+            cwd: None,
+            env: Vec::new(),
+            model: Some("haiku".into()),
+            permission_mode: "default".into(),
+        };
+        let argv = spec.argv(Some("abc"));
+        let joined = argv.join(" ");
+        assert!(
+            joined.contains("--permission-prompt-tool stdio"),
+            "{joined}"
+        );
+        assert!(joined.contains("--permission-mode default"), "{joined}");
+        assert!(joined.ends_with("--model haiku --resume abc"), "{joined}");
+        assert!(!joined.contains("bypass"));
+        let mut bad = spec.clone();
+        bad.permission_mode = "bypassPermissions".into();
+        assert!(bad.validate().unwrap_err().contains("never"));
+        bad.permission_mode = "dontAsk".into();
+        assert!(bad.validate().is_err());
+        bad.permission_mode = "default".into();
+        bad.model = Some("haiku; rm -rf /".into());
+        assert!(bad.validate().is_err());
+        bad.model = None;
+        bad.provider = "codex".into();
+        assert!(bad.validate().is_err());
+        assert!(spec.validate().is_ok());
+    }
+
+    #[test]
+    fn plain_text_never_carries_terminal_controls() {
+        let evil = "ok\x1b]0;pwned\x07\x1b[2J\u{9b}31m\u{202e}txt.exe\nnext";
+        let out = plain(evil);
+        assert!(!out.contains('\x1b'));
+        assert!(!out.contains('\x07'));
+        assert!(!out.contains('\u{9b}'));
+        assert!(!out.contains('\u{202e}'));
+        assert!(out.contains("ok]0;pwned[2J31mtxt.exe\r\nnext"));
+        let event = json!({"kind": "text", "text": "\x1b[31mred"});
+        assert!(!render(&event).contains("\x1b[31m"));
+    }
+
+    #[test]
+    fn editor_turns_keys_into_prompts() {
+        let mut e = Editor::default();
+        assert!(e.feed(b"helo\x7flo").is_empty());
+        assert_eq!(e.buf, "hello");
+        assert_eq!(
+            e.feed(b"\x1b[A w\xc3\xb6rld\r"),
+            vec![Typed::Prompt("hello wörld".into())]
+        );
+        // A pasted newline stays in the prompt instead of sending it.
+        assert_eq!(
+            e.feed(b"\x1b[200~a\rb\x1b[201~\r"),
+            vec![Typed::Prompt("a\nb".into())]
+        );
+        assert_eq!(e.feed(b"x\x03"), vec![Typed::Interrupt]);
+        assert!(e.buf.is_empty());
+        assert!(e.feed(b"   \r").is_empty());
+    }
+
+    #[test]
+    fn long_lines_are_dropped_not_buffered() {
+        let mut data = vec![b'x'; MAX_LINE + 10];
+        data.push(b'\n');
+        data.extend_from_slice(b"{\"type\":\"result\"}\n");
+        let mut reader = BufReader::new(&data[..]);
+        assert!(matches!(
+            read_line(&mut reader).unwrap(),
+            Some(Line::Oversize)
+        ));
+        assert!(matches!(
+            read_line(&mut reader).unwrap(),
+            Some(Line::Json(_))
+        ));
+        assert!(read_line(&mut reader).unwrap().is_none());
+    }
+
+    #[test]
+    fn can_use_tool_becomes_a_pending_request() {
+        let spec = AgentSpec {
+            provider: "claude".into(),
+            program: vec!["claude".into()],
+            cwd: None,
+            env: Vec::new(),
+            model: None,
+            permission_mode: "default".into(),
+        };
+        let mut agent = AgentPane::new("a".into(), spec);
+        let events = agent.ingest(json!({
+            "type": "control_request",
+            "request_id": "r1",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "Bash",
+                "input": {"command": "touch ok.txt"},
+                "description": "Create ok.txt",
+                "tool_use_id": "toolu_1",
+                "blocked_path": "/w/ok.txt",
+                "permission_suggestions": [{"type": "setMode", "mode": "acceptEdits", "destination": "session"}],
+            },
+        }));
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["kind"], "permission");
+        assert_eq!(events[0]["blocked_path"], "/w/ok.txt");
+        assert_eq!(agent.pending.len(), 1);
+        assert_eq!(
+            agent.pending[0].meta.tool_use_id.as_deref(),
+            Some("toolu_1")
+        );
+        // The same request again doesn't duplicate it.
+        let again = agent.ingest(json!({
+            "type": "control_request", "request_id": "r1",
+            "request": {"subtype": "can_use_tool", "tool_name": "Bash"},
+        }));
+        assert!(again.is_empty());
+        assert_eq!(agent.pending.len(), 1);
+        assert!(
+            render(&events[0]).contains("1) allow") || render(&events[0]).contains("1) switch")
+        );
+    }
+}

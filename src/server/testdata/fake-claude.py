@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+# A stand-in for `claude -p` in stream-json mode with the stdio control
+# protocol, for tests. "touch NAME" asks for Bash permission and creates
+# NAME when allowed; "hang" asks and never finishes; anything else is echoed.
+import json, os, sys, uuid
+
+args = sys.argv[1:]
+def arg(flag):
+    return args[args.index(flag) + 1] if flag in args else None
+
+log = os.environ.get("FAKE_CLAUDE_LOG")
+def record(entry):
+    if log:
+        with open(log, "a") as f:
+            f.write(json.dumps(entry) + "\n")
+
+record({"argv": args})
+session = arg("--resume") or str(uuid.uuid4())
+
+def out(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+def finish(text):
+    out({"type": "assistant", "session_id": session,
+         "message": {"content": [{"type": "text", "text": text}]}})
+    out({"type": "result", "subtype": "success", "is_error": False, "result": text,
+         "session_id": session, "duration_ms": 5, "total_cost_usd": 0.0})
+
+pending = {}
+count = 0
+for line in sys.stdin:
+    message = json.loads(line)
+    kind = message.get("type")
+    if kind == "control_request":
+        request = message["request"]
+        if request["subtype"] == "initialize":
+            out({"type": "control_response", "response": {"subtype": "success",
+                 "request_id": message["request_id"], "response": {}}})
+            out({"type": "system", "subtype": "init", "session_id": session,
+                 "model": "fake-model", "permissionMode": arg("--permission-mode")})
+        elif request["subtype"] == "interrupt":
+            out({"type": "control_response", "response": {"subtype": "success",
+                 "request_id": message["request_id"], "response": {}}})
+    elif kind == "user":
+        text = message["message"]["content"]
+        record({"prompt": text})
+        if text.startswith("touch ") or text == "hang":
+            count += 1
+            name = text.split()[1] if text != "hang" else "never"
+            tool_use = f"toolu_{count}"
+            command = {"command": f"touch {name}", "description": f"Create {name}"}
+            out({"type": "assistant", "session_id": session, "message": {"content": [
+                {"type": "tool_use", "id": tool_use, "name": "Bash", "input": command}]}})
+            request_id = f"req-{uuid.uuid4()}"
+            pending[request_id] = (tool_use, name)
+            out({"type": "control_request", "request_id": request_id, "request": {
+                "subtype": "can_use_tool", "tool_name": "Bash", "input": command,
+                "description": f"Create {name}", "tool_use_id": tool_use,
+                "blocked_path": os.path.join(os.getcwd(), name),
+                "permission_suggestions": [
+                    {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": f"touch {name}"}],
+                     "behavior": "allow", "destination": "localSettings"},
+                    {"type": "setMode", "mode": "acceptEdits", "destination": "session"}]}})
+        else:
+            finish("echo: " + text)
+    elif kind == "control_response":
+        response = message["response"]
+        record({"answer": response})
+        tool_use, name = pending.pop(response["request_id"])
+        decision = response["response"]
+        if decision["behavior"] == "allow":
+            open(decision["updatedInput"]["command"].split()[1], "w").close()
+            out({"type": "user", "session_id": session, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": tool_use, "content": "", "is_error": False}]}})
+            finish("DONE")
+        else:
+            out({"type": "user", "session_id": session, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": tool_use,
+                 "content": decision.get("message", "denied"), "is_error": True}]}})
+            finish("DENIED")

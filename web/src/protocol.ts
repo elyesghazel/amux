@@ -42,6 +42,41 @@ export interface PaneMeta {
   parent: PaneId | null;
   state: AgentState;
   size: [number, number];
+  /** Set for structured agent panes (a chat, not a terminal). */
+  agent?: AgentMeta | null;
+}
+
+/** A tool call an agent waits on you for. Every string is the agent's:
+ * untrusted, render as text only. */
+export interface PendingPermission {
+  request_id: string;
+  tool_use_id: string | null;
+  tool_name: string;
+  description: string | null;
+  input: unknown;
+  blocked_path: string | null;
+  suggestions: unknown[];
+  event: number;
+}
+
+export interface AgentMeta {
+  id: string;
+  provider: string;
+  session_id?: string;
+  model?: string;
+  permission_mode: string;
+  last_event: number;
+  busy: boolean;
+  running: boolean;
+  pending: PendingPermission[];
+}
+
+/** One structured agent event; `kind` picks the other fields. */
+export interface AgentEvent {
+  id: number;
+  ts: number;
+  kind: string;
+  [field: string]: unknown;
 }
 
 export interface WorkspaceMeta {
@@ -52,7 +87,7 @@ export interface WorkspaceMeta {
 }
 
 export type ServerMsg =
-  | { t: "welcome"; proto: number; version: string; env: string; client_id: number }
+  | { t: "welcome"; proto: number; version: string; env: string; client_id: number; features?: string[] }
   | { t: "state"; rev: number; workspaces: WorkspaceMeta[]; panes: PaneMeta[] }
   | { t: "snapshot_begin"; pane: PaneId; epoch: number; offset: number; rows: number; cols: number }
   | { t: "size"; pane: PaneId; rows: number; cols: number; epoch: number; owner: number | null }
@@ -60,7 +95,8 @@ export type ServerMsg =
   | { t: "ring"; pane: PaneId; kind: RingKind; title: string; message: string }
   | { t: "reply"; id: number; result: ReplyResult }
   | { t: "spawned"; pane: PaneId; activate: boolean; agent: boolean }
-  | { t: "exited"; pane: PaneId; code: number };
+  | { t: "exited"; pane: PaneId; code: number }
+  | { t: "agent_events"; pane: PaneId; agent: string; reset: boolean; events: AgentEvent[] };
 
 export type Command =
   | {
@@ -71,7 +107,17 @@ export type Command =
     }
   | { op: "set_ratio"; ws: number; path: string; ratio: number }
   | { op: "close"; pane: PaneId }
-  | { op: "rename"; ws: number; name: string | null };
+  | { op: "rename"; ws: number; name: string | null }
+  | {
+      op: "new_agent";
+      provider?: string;
+      preset?: string;
+      cwd_from: PaneId | null;
+      prompt?: string;
+      area: { width: number; height: number };
+    }
+  | { op: "agent_prompt"; pane: PaneId; text: string }
+  | { op: "agent_interrupt"; pane: PaneId };
 
 /** The control requests a browser uses (`proto::Request`), always as the user. */
 export type Request =
@@ -101,7 +147,9 @@ export type ClientMsg =
   | { t: "focus"; pane: PaneId; window_focused: boolean }
   | { t: "ack_ring"; pane: PaneId; dismiss?: boolean }
   | ({ t: "cmd"; id: number } & Command)
-  | { t: "request"; id: number; req: Request };
+  | { t: "request"; id: number; req: Request }
+  | { t: "agent_subscribe"; panes: { id: PaneId; agent?: string; after?: number }[] }
+  | { t: "agent_unsubscribe"; panes: PaneId[] };
 
 export interface Frame {
   kind: number;

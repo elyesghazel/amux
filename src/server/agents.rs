@@ -98,6 +98,16 @@ impl Server {
                 if let Err(e) = self.may_control(from, pane) {
                     return err(e);
                 }
+                if self.panes[&pane].agent.is_some() {
+                    // An agent pane takes the text as a prompt.
+                    if !enter {
+                        return err("agent panes take whole prompts (enter: true)");
+                    }
+                    return match self.agent_prompt(pane, &text) {
+                        Ok(()) => json!({ "ok": true }),
+                        Err(e) => err(e),
+                    };
+                }
                 let p = self.panes.get_mut(&pane).unwrap();
                 if p.exited.is_some() {
                     return err(format!("pane {pane} has exited"));

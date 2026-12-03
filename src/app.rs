@@ -723,7 +723,7 @@ impl App {
                     p.resize(epoch, rows, cols);
                 }
             }
-            ServerMsg::Welcome { .. } => {}
+            ServerMsg::Welcome { .. } | ServerMsg::AgentEvents { .. } => {}
             ServerMsg::Error { message } => self.flash(message, true),
             ServerMsg::Ring {
                 pane,
@@ -1590,6 +1590,7 @@ mod tests {
                 state: AgentState::Starting,
                 size: (12, 24),
                 scrollback: 20,
+                agent: None,
             })
             .collect();
         app.handle_message(ServerMsg::State {

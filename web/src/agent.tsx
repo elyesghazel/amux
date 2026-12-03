@@ -1,0 +1,334 @@
+// Structured agent panes: the agent's events as a chat with tool-call cards.
+// Everything an agent sends is untrusted. It is only ever rendered as React
+// text (never as HTML), and JSON inputs are shown with JSON.stringify.
+
+import { type FormEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { AgentEvent, PaneId, PaneMeta, ReplyResult } from "./protocol";
+
+const KEEP_EVENTS = 2000;
+
+interface Log {
+  agent: string;
+  events: AgentEvent[];
+}
+
+/** Every agent pane's events this page has seen, with the cursor to resume
+ * from after a reconnect: (agent id, last event id). */
+export class AgentLogs {
+  private logs = new Map<PaneId, Log>();
+  private listeners = new Set<() => void>();
+
+  apply(pane: PaneId, agent: string, reset: boolean, events: AgentEvent[]) {
+    const old = this.logs.get(pane);
+    const base = reset || !old || old.agent !== agent ? [] : old.events;
+    const last = base.length ? base[base.length - 1].id : 0;
+    const fresh = events.filter((e) => typeof e.id === "number" && e.id > last);
+    const merged = base.concat(fresh);
+    this.logs.set(pane, { agent, events: merged.slice(-KEEP_EVENTS) });
+    this.listeners.forEach((l) => l());
+  }
+
+  get(pane: PaneId): Log | undefined {
+    return this.logs.get(pane);
+  }
+
+  cursor(pane: PaneId): { agent?: string; after?: number } {
+    const log = this.logs.get(pane);
+    if (!log) return {};
+    const last = log.events[log.events.length - 1];
+    return { agent: log.agent, after: last ? last.id : 0 };
+  }
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+}
+
+export interface AgentHost {
+  logs: AgentLogs;
+  live: boolean;
+  subscribe(pane: PaneId): void;
+  unsubscribe(pane: PaneId): void;
+  prompt(pane: PaneId, text: string): Promise<ReplyResult>;
+  interrupt(pane: PaneId): Promise<ReplyResult>;
+}
+
+function useLog(logs: AgentLogs, pane: PaneId): Log | undefined {
+  return useSyncExternalStore(logs.subscribe, () => logs.get(pane));
+}
+
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+
+/** A one-line summary of a tool input, like the terminal view's. */
+export function inputSummary(input: unknown): string {
+  if (input && typeof input === "object") {
+    const o = input as Record<string, unknown>;
+    for (const key of ["command", "file_path", "path", "pattern", "url", "description"]) {
+      if (typeof o[key] === "string") return (o[key] as string).split("\n")[0];
+    }
+  }
+  const text = JSON.stringify(input) ?? "";
+  return text.length > 200 ? text.slice(0, 200) + "..." : text;
+}
+
+export function prettyJson(value: unknown): string {
+  try {
+    return JSON.stringify(value, null, 2) ?? "";
+  } catch {
+    return String(value);
+  }
+}
+
+type Item =
+  | { type: "user"; id: number; text: string }
+  | { type: "text"; id: number; text: string }
+  | { type: "tool"; id: number; name: string; input: unknown; result?: { text: string; error: boolean }; useId: string | null }
+  | { type: "permission"; id: number; event: AgentEvent; decision?: string }
+  | { type: "turn"; id: number; event: AgentEvent }
+  | { type: "notice"; id: number; text: string; level: string }
+  | { type: "session"; id: number; session: string; model: string };
+
+/** Pair tool calls with their results and permission requests with answers. */
+function toItems(events: AgentEvent[]): Item[] {
+  const items: Item[] = [];
+  const tools = new Map<string, Extract<Item, { type: "tool" }>>();
+  const asks = new Map<string, Extract<Item, { type: "permission" }>>();
+  for (const e of events) {
+    switch (e.kind) {
+      case "user":
+        items.push({ type: "user", id: e.id, text: str(e.text) });
+        break;
+      case "text":
+        items.push({ type: "text", id: e.id, text: str(e.text) });
+        break;
+      case "tool_use": {
+        const item = { type: "tool" as const, id: e.id, name: str(e.name), input: e.input, useId: str(e.tool_use_id) || null };
+        if (item.useId) tools.set(item.useId, item);
+        items.push(item);
+        break;
+      }
+      case "tool_result": {
+        const tool = tools.get(str(e.tool_use_id));
+        const result = { text: str(e.text), error: e.is_error === true };
+        if (tool) tool.result = result;
+        else items.push({ type: "notice", id: e.id, text: result.text, level: result.error ? "error" : "info" });
+        break;
+      }
+      case "permission": {
+        const item = { type: "permission" as const, id: e.id, event: e };
+        asks.set(str(e.request_id), item);
+        items.push(item);
+        break;
+      }
+      case "decision": {
+        const ask = asks.get(str(e.request_id));
+        if (ask) ask.decision = str(e.behavior);
+        break;
+      }
+      case "turn_end":
+        items.push({ type: "turn", id: e.id, event: e });
+        break;
+      case "notice":
+        items.push({ type: "notice", id: e.id, text: str(e.text), level: str(e.level) });
+        break;
+      case "session":
+        items.push({ type: "session", id: e.id, session: str(e.session_id), model: str(e.model) });
+        break;
+    }
+  }
+  return items;
+}
+
+function failure(result: ReplyResult): string | null {
+  return "Err" in result ? result.Err : null;
+}
+
+export interface PermissionActions {
+  /** Renders the answer buttons for an open request; absent when the client can't answer. */
+  render?(pane: PaneMeta, requestId: string): React.ReactNode;
+}
+
+export function ChatView({
+  meta,
+  host,
+  permissions,
+}: {
+  meta: PaneMeta;
+  host: AgentHost;
+  permissions?: PermissionActions;
+}) {
+  const pane = meta.id;
+  const log = useLog(host.logs, pane);
+  const items = useMemo(() => toItems(log?.events ?? []), [log]);
+  const list = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const hostRef = useRef(host);
+  hostRef.current = host;
+  const agent = meta.agent!;
+
+  // Events from the last cursor on; again after every reconnect.
+  const live = host.live;
+  useEffect(() => {
+    if (!live) return;
+    const h = hostRef.current;
+    h.subscribe(pane);
+    return () => h.unsubscribe(pane);
+  }, [live, pane]);
+
+  // Follow new output unless the reader scrolled up.
+  useEffect(() => {
+    const el = list.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [items]);
+
+  async function send(event?: FormEvent) {
+    event?.preventDefault();
+    if (!text.trim() || sending) return;
+    setSending(true);
+    setError(null);
+    const failed = failure(await host.prompt(pane, text));
+    setSending(false);
+    if (failed) setError(failed);
+    else setText("");
+  }
+
+  function key(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      void send();
+    }
+  }
+
+  const open = new Set(agent.pending.map((p) => p.request_id));
+
+  return (
+    <div className="chat" data-agent={agent.id}>
+      <div
+        className="chat-log"
+        ref={list}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+        }}
+      >
+        {items.length === 0 && <p className="empty muted">Ask {agent.provider} something.</p>}
+        {items.map((item) => (
+          <ChatItem
+            key={item.id}
+            item={item}
+            open={item.type === "permission" && open.has(str(item.event.request_id))}
+            answer={
+              item.type === "permission" && open.has(str(item.event.request_id))
+                ? permissions?.render?.(meta, str(item.event.request_id))
+                : null
+            }
+          />
+        ))}
+      </div>
+      <form className="composer" onSubmit={send}>
+        <textarea
+          value={text}
+          rows={Math.min(6, Math.max(1, text.split("\n").length))}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={key}
+          placeholder={agent.running ? `Message ${agent.provider}` : `Message ${agent.provider} (restarts it)`}
+          aria-label={`Prompt for ${meta.title}`}
+          enterKeyHint="send"
+        />
+        {agent.busy && (
+          <button type="button" className="button" disabled={!host.live} onClick={() => void host.interrupt(pane)}>
+            Stop
+          </button>
+        )}
+        <button type="submit" className="button primary" disabled={!host.live || sending || !text.trim()}>
+          Send
+        </button>
+      </form>
+      {error && <p className="error chat-error">{error}</p>}
+    </div>
+  );
+}
+
+function ChatItem({ item, open, answer }: { item: Item; open: boolean; answer: React.ReactNode }) {
+  switch (item.type) {
+    case "user":
+      return <div className="msg user" data-event={item.id}>{item.text}</div>;
+    case "text":
+      return <div className="msg assistant" data-event={item.id}>{item.text}</div>;
+    case "tool":
+      return (
+        <details className={`tool${item.result?.error ? " failed" : ""}`} data-event={item.id}>
+          <summary>
+            <span className="tool-name">{item.name}</span>
+            <span className="tool-what">{inputSummary(item.input)}</span>
+            <span className="tool-state muted">{item.result ? (item.result.error ? "error" : "done") : "running"}</span>
+          </summary>
+          <pre className="tool-input">{prettyJson(item.input)}</pre>
+          {item.result && <pre className="tool-output">{item.result.text || "(no output)"}</pre>}
+        </details>
+      );
+    case "permission":
+      return <PermissionCard event={item.event} decision={item.decision} open={open} answer={answer} />;
+    case "turn": {
+      const e = item.event;
+      const parts = [e.is_error === true ? "turn failed" : "done"];
+      if (typeof e.duration_ms === "number") parts.push(`${(e.duration_ms / 1000).toFixed(1)} s`);
+      if (typeof e.cost_usd === "number") parts.push(`$${e.cost_usd.toFixed(4)}`);
+      return <div className={`turn${e.is_error === true ? " failed" : ""}`} data-event={item.id}>{parts.join(" · ")}</div>;
+    }
+    case "notice":
+      return <div className={`notice ${item.level}`} data-event={item.id}>{item.text}</div>;
+    case "session":
+      return (
+        <div className="notice info" data-event={item.id}>
+          session {item.session}
+          {item.model ? ` · ${item.model}` : ""}
+        </div>
+      );
+  }
+}
+
+const decisionLabel: Record<string, string> = {
+  allow: "Allowed",
+  always: "Always allowed",
+  deny: "Denied",
+  lost: "Lost: the daemon restarted while this was open",
+};
+
+export function PermissionCard({
+  event,
+  decision,
+  open,
+  answer,
+}: {
+  event: AgentEvent;
+  decision?: string;
+  open: boolean;
+  answer?: React.ReactNode;
+}) {
+  return (
+    <div className={`permission${open ? " open" : ""}`} data-event={event.id} data-request={str(event.request_id)}>
+      <div className="permission-head">
+        <span className="tool-name">{str(event.tool_name)}</span>
+        <span className="tool-what">{inputSummary(event.input)}</span>
+      </div>
+      {str(event.description) && <p className="permission-desc">{str(event.description)}</p>}
+      {str(event.blocked_path) && (
+        <p className="permission-path muted">
+          path <code>{str(event.blocked_path)}</code>
+        </p>
+      )}
+      <details>
+        <summary className="muted">input</summary>
+        <pre className="tool-input">{prettyJson(event.input)}</pre>
+      </details>
+      {open ? (answer ?? <p className="muted">Waiting for approval.</p>) : (
+        <p className={`permission-decision ${decision ?? "pending"}`}>{decisionLabel[decision ?? ""] ?? "Answered"}</p>
+      )}
+    </div>
+  );
+}

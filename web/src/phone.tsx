@@ -119,6 +119,7 @@ export function Phone(props: PhoneProps) {
                 onFocus={() => {}}
                 bare
               />
+              {!current.agent && (
               <div className="keybar" role="toolbar" aria-label="Terminal keys">
                 <button
                   type="button"
@@ -142,6 +143,7 @@ export function Phone(props: PhoneProps) {
                   </button>
                 ))}
               </div>
+              )}
             </>
           ) : (
             <p className="empty muted">Pick an agent first.</p>

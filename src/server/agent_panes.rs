@@ -1,0 +1,758 @@
+//! The daemon side of structured agent panes: spawning, events, prompts and
+//! per-client event delivery. The agent protocol itself is in `agent.rs`.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::value::RawValue;
+use serde_json::{Value, json};
+
+use crate::config::Preset;
+use crate::layout::PaneId;
+use crate::proto::{AgentCursor, AgentState, PaneToken, RingKind, ServerMsg};
+use crate::transport;
+
+use super::ClientId;
+use super::agent::{self, AgentPane, AgentSpec, Line, Typed};
+use super::session::Session;
+use super::state::Server;
+
+/// Events per `agent_events` frame, and their size.
+const BATCH_EVENTS: usize = 256;
+const BATCH_BYTES: usize = 512 * 1024;
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+impl Server {
+    /// The agent spec for a preset, with `cwd` and an optional model override.
+    pub(super) fn agent_spec(
+        &self,
+        preset: &Preset,
+        provider: String,
+        cwd: Option<PathBuf>,
+        model: Option<String>,
+    ) -> AgentSpec {
+        AgentSpec {
+            provider,
+            program: if preset.command.is_empty() {
+                vec!["claude".into()]
+            } else {
+                preset.command.clone()
+            },
+            cwd,
+            env: preset.env.clone().into_iter().collect(),
+            model: model.or_else(|| preset.model.clone()),
+            permission_mode: preset
+                .permission_mode
+                .clone()
+                .unwrap_or_else(|| "default".into()),
+        }
+    }
+
+    /// The preset a `new_agent` command means: the named one, else the first
+    /// agent preset of the provider, else plain `claude` in default mode.
+    pub(super) fn resolve_agent(
+        &self,
+        provider: Option<String>,
+        preset: Option<String>,
+        cwd: Option<PathBuf>,
+        model: Option<String>,
+    ) -> Result<(String, AgentSpec), String> {
+        let provider = provider.unwrap_or_else(|| "claude".into());
+        let chosen = match &preset {
+            Some(name) => {
+                let found = self
+                    .cfg
+                    .preset(name)
+                    .ok_or_else(|| format!("no preset named '{name}'"))?;
+                if found.agent.as_deref() != Some(provider.as_str()) {
+                    return Err(format!("preset '{name}' is not a {provider} agent preset"));
+                }
+                found.clone()
+            }
+            None => self
+                .cfg
+                .presets
+                .iter()
+                .find(|p| p.agent.as_deref() == Some(provider.as_str()))
+                .cloned()
+                .unwrap_or_else(|| Preset {
+                    name: format!("{provider}-agent"),
+                    command: vec![provider.clone()],
+                    agent: Some(provider.clone()),
+                    ..Preset::default()
+                }),
+        };
+        let spec = self.agent_spec(&chosen, provider, cwd, model);
+        Ok((chosen.name, spec))
+    }
+
+    fn agent_env(
+        &self,
+        pane: PaneId,
+        token: &PaneToken,
+        parent: Option<PaneId>,
+    ) -> Vec<(String, String)> {
+        let mut env = vec![
+            ("PERCH_SOCKET".into(), self.socket.display().to_string()),
+            ("PERCH_ENV".into(), self.env.clone()),
+            ("PERCH".into(), "1".into()),
+            ("PERCH_PANE".into(), pane.to_string()),
+            ("PERCH_PANE_TOKEN".into(), token.expose().to_string()),
+        ];
+        if let Some(parent) = parent {
+            env.push(("PERCH_PARENT".into(), parent.to_string()));
+        }
+        env
+    }
+
+    /// Start a structured agent pane. `task` becomes its first prompt.
+    pub(super) fn spawn_structured(
+        &mut self,
+        label: &str,
+        spec: AgentSpec,
+        rows: u16,
+        cols: u16,
+        parent: Option<PaneId>,
+        task: Option<&str>,
+    ) -> Result<PaneId, String> {
+        spec.validate()?;
+        let id = self.next_pane();
+        let token = PaneToken::generate().map_err(|e| format!("pane token: {e}"))?;
+        let mut agent = AgentPane::new(agent::new_agent_id(), spec);
+        agent.start(id, &self.agent_env(id, &token, parent), self.events.clone())?;
+        let mut session = Session::agent(id, label, agent, rows, cols, self.cfg.scrollback, token);
+        session.parent = parent;
+        self.claim_pane_id(id);
+        self.panes.insert(id, session);
+        self.agent_emit(id, Vec::new());
+        if let Some(task) = task.filter(|t| !t.trim().is_empty()) {
+            self.agent_prompt(id, task)?;
+        }
+        Ok(id)
+    }
+
+    fn agent_mut(&mut self, pane: PaneId) -> Result<&mut AgentPane, String> {
+        self.panes
+            .get_mut(&pane)
+            .ok_or_else(|| format!("no pane {pane}"))?
+            .agent
+            .as_deref_mut()
+            .ok_or_else(|| format!("pane {pane} is not an agent pane"))
+    }
+
+    /// Start the agent again if its process is gone, resuming its session.
+    fn ensure_running(&mut self, pane: PaneId) -> Result<(), String> {
+        let p = &self.panes[&pane];
+        let agent = p.agent.as_deref().unwrap();
+        if agent.running() {
+            return Ok(());
+        }
+        let env = self.agent_env(pane, &p.token, p.parent);
+        let events = self.events.clone();
+        let agent = self.agent_mut(pane)?;
+        let resumed = agent.session_id.clone();
+        agent.start(pane, &env, events)?;
+        let text = match resumed {
+            Some(session) => format!("restarted, resuming session {session}"),
+            None => "restarted".into(),
+        };
+        self.agent_emit(
+            pane,
+            vec![json!({"kind": "notice", "level": "info", "text": text})],
+        );
+        Ok(())
+    }
+
+    pub fn agent_prompt(&mut self, pane: PaneId, text: &str) -> Result<(), String> {
+        self.agent_mut(pane)?;
+        self.ensure_running(pane)?;
+        let event = self.agent_mut(pane)?.prompt(text)?;
+        let p = self.panes.get_mut(&pane).unwrap();
+        p.ring = None;
+        p.state = AgentState::Working;
+        p.working = true;
+        self.agent_emit(pane, vec![event]);
+        self.publish_state();
+        Ok(())
+    }
+
+    pub fn agent_interrupt(&mut self, pane: PaneId) -> Result<(), String> {
+        self.agent_mut(pane)?.interrupt()
+    }
+
+    /// Keys typed into an agent pane from a terminal client.
+    pub(super) fn agent_typed(&mut self, pane: PaneId, bytes: &[u8]) {
+        let Ok(agent) = self.agent_mut(pane) else {
+            return;
+        };
+        for typed in agent.editor.feed(bytes) {
+            let result = match typed {
+                Typed::Prompt(text) => self.agent_prompt(pane, &text),
+                Typed::Interrupt => self.agent_interrupt(pane),
+            };
+            if let Err(error) = result {
+                self.agent_emit(
+                    pane,
+                    vec![json!({"kind": "notice", "level": "error", "text": error})],
+                );
+            }
+        }
+        self.agent_emit(pane, Vec::new());
+    }
+
+    /// Number, keep and render events, then redraw the prompt line.
+    pub(super) fn agent_emit(&mut self, pane: PaneId, events: Vec<Value>) {
+        let Some(p) = self.panes.get_mut(&pane) else {
+            return;
+        };
+        let cols = p.size.1;
+        let Some(agent) = p.agent.as_deref_mut() else {
+            return;
+        };
+        let mut screen = String::new();
+        for mut event in events {
+            let id = agent.last_id + 1;
+            if let Some(object) = event.as_object_mut() {
+                object.insert("id".into(), id.into());
+                object.insert("ts".into(), now_ms().into());
+            }
+            if event["kind"] == "permission"
+                && let Some(pending) = agent
+                    .pending
+                    .iter_mut()
+                    .find(|p| event["request_id"] == p.meta.request_id.as_str())
+            {
+                pending.meta.event = id;
+            }
+            let json: Arc<str> = event.to_string().into();
+            agent.remember(id, json);
+            let text = agent::render(&event);
+            if !text.is_empty() {
+                screen.push_str("\r\x1b[2K");
+                screen.push_str(&text);
+                screen.push_str("\r\n");
+            }
+        }
+        screen.push_str(&agent.editor.line(cols));
+        self.output(pane, screen.into_bytes());
+    }
+
+    /// A line from the agent process.
+    pub fn agent_line(&mut self, pane: PaneId, generation: u64, line: Line) {
+        let Ok(agent) = self.agent_mut(pane) else {
+            return;
+        };
+        if agent.generation != generation {
+            return;
+        }
+        let before = (agent.busy, agent.pending.len(), agent.session_id.clone());
+        let events = match line {
+            Line::Json(message) => agent.ingest(message),
+            Line::Invalid => Vec::new(),
+            Line::Oversize => vec![json!({
+                "kind": "notice",
+                "level": "warn",
+                "text": format!("dropped an agent message over {} bytes", agent::MAX_LINE),
+            })],
+        };
+        let after = (agent.busy, agent.pending.len(), agent.session_id.clone());
+        if events.is_empty() && before == after {
+            return;
+        }
+        self.agent_emit(pane, events.clone());
+        self.agent_state(pane, &events, before != after);
+    }
+
+    /// Map agent events onto the pane's state and rings, like hooks do for
+    /// terminal panes.
+    fn agent_state(&mut self, pane: PaneId, events: &[Value], mut changed: bool) {
+        let Some(p) = self.panes.get_mut(&pane) else {
+            return;
+        };
+        let agent = p.agent.as_deref().unwrap();
+        let mut ring = None;
+        if let Some(first) = agent.pending.first() {
+            if events.iter().any(|e| e["kind"] == "permission") {
+                let what = agent::summary(&first.meta.input);
+                ring = Some((
+                    RingKind::Attention,
+                    format!("{}: {what}", first.meta.tool_name),
+                ));
+            }
+        } else if let Some(end) = events.iter().rev().find(|e| e["kind"] == "turn_end") {
+            let text = end["text"].as_str().unwrap_or("").trim();
+            let text = agent::clip(text.lines().last().unwrap_or(""), 200);
+            if end["is_error"] == true {
+                ring = Some((RingKind::Attention, format!("turn failed: {text}")));
+            } else {
+                ring = Some((
+                    RingKind::Done,
+                    if text.is_empty() { "done".into() } else { text },
+                ));
+            }
+        } else if agent.busy && p.state != AgentState::Working {
+            p.state = AgentState::Working;
+            p.working = true;
+            changed = true;
+        }
+        if let Some((kind, message)) = &ring {
+            p.set_ring(*kind, message.clone());
+            changed = true;
+        }
+        if changed {
+            self.publish_state();
+        }
+        if ring.is_some() {
+            self.fire(pane);
+        }
+    }
+
+    /// The agent process ended. Open requests can't be answered any more.
+    pub fn agent_exited(&mut self, pane: PaneId, generation: u64) {
+        let Ok(agent) = self.agent_mut(pane) else {
+            return;
+        };
+        if agent.generation != generation {
+            return;
+        }
+        let (code, stderr) = agent.reap();
+        let mut events: Vec<Value> = agent
+            .pending
+            .drain(..)
+            .map(|p| json!({"kind": "decision", "request_id": p.meta.request_id, "behavior": "lost"}))
+            .collect();
+        let mut text = match code {
+            Some(code) => format!("{} exited with {code}", agent.spec.provider),
+            None => format!("{} was stopped", agent.spec.provider),
+        };
+        if code != Some(0) && !stderr.is_empty() {
+            text.push_str(": ");
+            text.push_str(&stderr);
+        }
+        text.push_str(". The next prompt starts it again.");
+        events.push(json!({"kind": "notice", "level": "warn", "text": text}));
+        self.agent_emit(pane, events);
+        let p = self.panes.get_mut(&pane).unwrap();
+        p.working = false;
+        p.state = AgentState::Exited;
+        if code != Some(0) {
+            p.set_ring(RingKind::Attention, "agent exited".into());
+            p.state = AgentState::Exited;
+        }
+        self.publish_state();
+        if code != Some(0) {
+            self.fire(pane);
+        }
+    }
+
+    pub fn agent_subscribe(&mut self, client: ClientId, cursors: Vec<AgentCursor>) {
+        for cursor in cursors {
+            let Some(agent) = self.panes.get(&cursor.id).and_then(|p| p.agent.as_deref()) else {
+                continue;
+            };
+            let resume = cursor.after.filter(|&after| {
+                cursor.agent.as_deref() == Some(agent.id.as_str()) && after <= agent.last_id
+            });
+            let (sent, reset) = match resume {
+                Some(after) => (after, false),
+                None => (0, true),
+            };
+            if let Some(c) = self.clients.get_mut(&client) {
+                c.agent_subscribe(cursor.id, sent, reset);
+            }
+        }
+    }
+
+    pub fn agent_unsubscribe(&mut self, client: ClientId, panes: Vec<PaneId>) {
+        if let Some(c) = self.clients.get_mut(&client) {
+            for pane in panes {
+                c.agent_unsubscribe(pane);
+            }
+        }
+    }
+
+    /// Events after `after`, at most one batch. `reset` when the client's
+    /// cursor is older than what is kept and the batch starts over.
+    fn agent_batch(&self, pane: PaneId, after: u64) -> Option<(Vec<Arc<str>>, u64, bool)> {
+        let agent = self.panes.get(&pane)?.agent.as_deref()?;
+        let (events, reset) = match agent.in_memory(after, BATCH_EVENTS) {
+            Some(events) => (events, false),
+            None => {
+                let oldest = agent.oldest_in_memory()?;
+                (agent.in_memory(oldest - 1, BATCH_EVENTS)?, true)
+            }
+        };
+        let mut bytes = 0;
+        let mut out = Vec::new();
+        let mut last = after;
+        for (id, json) in events {
+            bytes += json.len();
+            if !out.is_empty() && bytes > BATCH_BYTES {
+                break;
+            }
+            last = id;
+            out.push(json);
+        }
+        Some((out, last, reset))
+    }
+
+    /// Queue the next batch of events for every client that is behind.
+    pub(super) fn flush_agents(&mut self) {
+        let ids: Vec<ClientId> = self.clients.keys().copied().collect();
+        for client in ids {
+            let behind = {
+                let panes = &self.panes;
+                self.clients[&client].agents_behind(|pane| {
+                    panes
+                        .get(&pane)
+                        .and_then(|p| p.agent.as_deref())
+                        .map_or(0, |a| a.last_id)
+                })
+            };
+            for (pane, sent, reset) in behind {
+                let Some(agent_id) = self
+                    .panes
+                    .get(&pane)
+                    .and_then(|p| p.agent.as_deref())
+                    .map(|a| a.id.clone())
+                else {
+                    continue;
+                };
+                let Some((events, last, gap)) =
+                    self.agent_batch(pane, if reset { 0 } else { sent })
+                else {
+                    continue;
+                };
+                let events: Vec<Box<RawValue>> = events
+                    .iter()
+                    .filter_map(|json| RawValue::from_string(json.to_string()).ok())
+                    .collect();
+                let message = ServerMsg::AgentEvents {
+                    pane,
+                    agent: agent_id,
+                    reset: reset || gap,
+                    events,
+                };
+                let Ok(frame) = transport::encode_server(&message) else {
+                    continue;
+                };
+                let c = self.clients.get_mut(&client).unwrap();
+                c.agent_batch(pane, frame, last);
+                c.dispatch();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use std::os::unix::net::UnixStream;
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{self, Receiver};
+    use std::time::{Duration, Instant};
+
+    use super::super::ServerEvent;
+    use super::super::claude::ClaudeFiles;
+    use super::super::client::{Client, Packet};
+    use super::*;
+    use crate::config::Config;
+    use crate::proto::{Area, Command};
+
+    pub const FAKE: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/server/testdata/fake-claude.py"
+    );
+
+    pub struct Harness {
+        pub server: Server,
+        pub rx: Receiver<ServerEvent>,
+        pub dir: PathBuf,
+        clients: Vec<(UnixStream, Receiver<Packet>, Arc<AtomicBool>)>,
+    }
+
+    pub fn scratch(name: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("perch-{name}-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    pub fn fake_preset(log: &Path) -> Preset {
+        Preset {
+            name: "fake-agent".into(),
+            command: vec![FAKE.into()],
+            agent: Some("claude".into()),
+            permission_mode: Some("default".into()),
+            env: [("FAKE_CLAUDE_LOG".to_string(), log.display().to_string())].into(),
+            ..Preset::default()
+        }
+    }
+
+    impl Harness {
+        pub fn new(name: &str) -> Self {
+            let dir = scratch(name);
+            let (events, rx) = mpsc::sync_channel(1024);
+            let mut cfg = Config::default();
+            cfg.presets.push(fake_preset(&dir.join("fake.log")));
+            let server = Server::new(
+                cfg,
+                events,
+                dir.join("test.sock"),
+                "test".into(),
+                ClaudeFiles {
+                    settings: dir.join("settings.json"),
+                    mcp: None,
+                },
+            );
+            Self {
+                server,
+                rx,
+                dir,
+                clients: Vec::new(),
+            }
+        }
+
+        pub fn new_agent(&mut self) -> PaneId {
+            let cwd = self.dir.clone();
+            self.server
+                .command(
+                    0,
+                    Command::NewAgent {
+                        provider: None,
+                        preset: Some("fake-agent".into()),
+                        cwd: Some(cwd),
+                        cwd_from: None,
+                        model: None,
+                        prompt: None,
+                        area: Area {
+                            width: 80,
+                            height: 24,
+                        },
+                    },
+                )
+                .unwrap();
+            *self.server.panes.keys().max().unwrap()
+        }
+
+        /// Feed agent output into the server until `done` holds.
+        pub fn pump(&mut self, what: &str, mut done: impl FnMut(&Server) -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !done(&self.server) {
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                match self.rx.recv_timeout(Duration::from_millis(50)) {
+                    Ok(ServerEvent::AgentLine(pane, generation, line)) => {
+                        self.server.agent_line(pane, generation, line)
+                    }
+                    Ok(ServerEvent::AgentExited(pane, generation)) => {
+                        self.server.agent_exited(pane, generation)
+                    }
+                    Ok(ServerEvent::Output(pane, bytes)) => self.server.output(pane, bytes),
+                    _ => {}
+                }
+            }
+        }
+
+        pub fn kinds(&self, pane: PaneId) -> Vec<String> {
+            let agent = self.server.panes[&pane].agent.as_deref().unwrap();
+            agent
+                .in_memory(0, 10_000)
+                .unwrap()
+                .iter()
+                .map(|(_, json)| {
+                    let v: Value = serde_json::from_str(json).unwrap();
+                    v["kind"].as_str().unwrap().to_string()
+                })
+                .collect()
+        }
+
+        pub fn attach(&mut self, id: ClientId) {
+            let (socket, peer) = UnixStream::pair().unwrap();
+            let (writer, packets) = mpsc::sync_channel(1);
+            let ready = Arc::new(AtomicBool::new(true));
+            self.server
+                .attach(id, Client::new(socket, writer, Arc::clone(&ready)));
+            self.clients.push((peer, packets, ready));
+        }
+
+        /// Every `agent_events` message delivered to client `index` so far.
+        pub fn agent_events(&mut self, index: usize) -> Vec<(bool, Vec<Value>)> {
+            let mut out = Vec::new();
+            loop {
+                self.server.flush_streams(Instant::now());
+                let (_, packets, ready) = &self.clients[index];
+                let Ok(packet) = packets.try_recv() else {
+                    break;
+                };
+                ready.store(true, Ordering::Release);
+                // Raw events don't survive the tagged-enum decoder; read JSON.
+                if let tungstenite::Message::Text(text) = packet.frame {
+                    let v: Value = serde_json::from_str(text.as_str()).unwrap();
+                    if v["t"] == "agent_events" {
+                        let events = v["events"].as_array().unwrap().clone();
+                        out.push((v["reset"] == true, events));
+                    }
+                }
+            }
+            out
+        }
+    }
+
+    fn last_text(h: &Harness, pane: PaneId) -> Option<String> {
+        h.server.panes[&pane].agent.as_deref().and_then(|a| {
+            a.in_memory(0, 10_000)
+                .unwrap()
+                .iter()
+                .rev()
+                .map(|(_, json)| serde_json::from_str::<Value>(json).unwrap())
+                .find(|v| v["kind"] == "text")
+                .and_then(|v| v["text"].as_str().map(String::from))
+        })
+    }
+
+    #[test]
+    fn a_prompt_streams_a_reply_into_the_agent_pane() {
+        let mut h = Harness::new("agent-prompt");
+        let pane = h.new_agent();
+        h.pump("init", |s| {
+            s.panes[&pane].agent.as_ref().unwrap().session_id.is_some()
+        });
+        h.server.agent_prompt(pane, "hello there").unwrap();
+        assert_eq!(h.server.panes[&pane].state, AgentState::Working);
+        h.pump("reply", |s| s.panes[&pane].state == AgentState::Done);
+        assert_eq!(h.kinds(pane), ["session", "user", "text", "turn_end"]);
+        assert_eq!(last_text(&h, pane).as_deref(), Some("echo: hello there"));
+        let p = &h.server.panes[&pane];
+        assert_eq!(p.ring.as_ref().unwrap().kind, RingKind::Done);
+        let meta = p.meta();
+        let agent = meta.agent.unwrap();
+        assert_eq!((agent.last_event, agent.busy), (4, false));
+        // Terminal clients see the same conversation as text.
+        assert!(
+            p.screen_text(10).contains("echo: hello there"),
+            "{}",
+            p.screen_text(10)
+        );
+
+        // The command line asked for the stdio permission prompt explicitly.
+        let log = std::fs::read_to_string(h.dir.join("fake.log")).unwrap();
+        let argv = log.lines().next().unwrap();
+        assert!(
+            argv.contains(r#""--permission-prompt-tool", "stdio""#),
+            "{argv}"
+        );
+        assert!(argv.contains(r#""--permission-mode", "default""#), "{argv}");
+    }
+
+    #[test]
+    fn typing_in_the_terminal_view_sends_a_prompt() {
+        let mut h = Harness::new("agent-typed");
+        let pane = h.new_agent();
+        h.server.input(pane, b"hi from a tui\r");
+        h.pump("reply", |s| s.panes[&pane].state == AgentState::Done);
+        assert_eq!(last_text(&h, pane).as_deref(), Some("echo: hi from a tui"));
+    }
+
+    #[test]
+    fn a_permission_request_is_held_and_blocks_only_its_agent() {
+        let mut h = Harness::new("agent-permission");
+        let asking = h.new_agent();
+        let other = h.new_agent();
+        h.server.agent_prompt(asking, "touch ok.txt").unwrap();
+        h.pump("permission", |s| {
+            s.panes[&asking].agent.as_ref().unwrap().pending.len() == 1
+        });
+        let p = &h.server.panes[&asking];
+        assert_eq!(p.state, AgentState::NeedsInput);
+        assert_eq!(p.ring.as_ref().unwrap().message, "Bash: touch ok.txt");
+        let pending = &p.agent.as_ref().unwrap().pending[0].meta;
+        assert!(pending.request_id.starts_with("req-"));
+        assert_eq!(pending.tool_use_id.as_deref(), Some("toolu_1"));
+        assert_eq!(pending.event, 4);
+        assert_eq!(pending.suggestions.len(), 2);
+        assert!(!h.dir.join("ok.txt").exists());
+
+        // The other agent keeps working.
+        h.server.agent_prompt(other, "still here?").unwrap();
+        h.pump("other reply", |s| s.panes[&other].state == AgentState::Done);
+        assert_eq!(last_text(&h, other).as_deref(), Some("echo: still here?"));
+        assert_eq!(h.server.panes[&asking].state, AgentState::NeedsInput);
+    }
+
+    #[test]
+    fn agent_events_reach_subscribed_clients_from_their_cursor() {
+        let mut h = Harness::new("agent-subscribe");
+        let pane = h.new_agent();
+        h.server.agent_prompt(pane, "one").unwrap();
+        h.pump("reply", |s| s.panes[&pane].state == AgentState::Done);
+        let agent_id = h.server.panes[&pane].agent.as_ref().unwrap().id.clone();
+        h.attach(1);
+        h.attach(2);
+        h.server.agent_subscribe(
+            1,
+            vec![AgentCursor {
+                id: pane,
+                agent: None,
+                after: None,
+            }],
+        );
+        let first = h.agent_events(0);
+        assert_eq!(first.len(), 1);
+        assert!(first[0].0, "a client without a cursor starts over");
+        let ids: Vec<u64> = first[0]
+            .1
+            .iter()
+            .map(|e| e["id"].as_u64().unwrap())
+            .collect();
+        assert_eq!(ids, [1, 2, 3, 4]);
+
+        // A cursor for this agent gets only what came after it.
+        h.server.agent_subscribe(
+            2,
+            vec![AgentCursor {
+                id: pane,
+                agent: Some(agent_id.clone()),
+                after: Some(3),
+            }],
+        );
+        let second = h.agent_events(1);
+        assert_eq!(second.len(), 1);
+        assert!(!second[0].0);
+        assert_eq!(second[0].1[0]["id"], 4);
+
+        // Live events follow.
+        h.server.agent_prompt(pane, "two").unwrap();
+        h.pump("second reply", |s| s.panes[&pane].state == AgentState::Done);
+        let live: Vec<u64> = h
+            .agent_events(1)
+            .into_iter()
+            .flat_map(|(_, events)| events)
+            .map(|e| e["id"].as_u64().unwrap())
+            .collect();
+        assert_eq!(live, [5, 6, 7]);
+
+        // A cursor of another agent (another daemon's) starts over.
+        h.server.agent_subscribe(
+            2,
+            vec![AgentCursor {
+                id: pane,
+                agent: Some("someone-else".into()),
+                after: Some(6),
+            }],
+        );
+        let again = h.agent_events(1);
+        assert!(again[0].0);
+        assert_eq!(again[0].1[0]["id"], 1);
+    }
+}

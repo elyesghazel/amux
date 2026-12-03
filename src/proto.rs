@@ -8,6 +8,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ratatui::layout::Rect;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use serde_json::value::RawValue;
 use subtle::ConstantTimeEq;
 
 use crate::auth::Scope;
@@ -105,6 +106,34 @@ pub enum Command {
         path: String,
         ratio: f32,
     },
+    /// A structured agent pane in a new workspace (docs/v2-daemon.md, agent panes).
+    NewAgent {
+        /// "claude"; other providers are refused for now.
+        #[serde(default)]
+        provider: Option<String>,
+        /// An agent preset to take the command, model and mode from.
+        #[serde(default)]
+        preset: Option<String>,
+        #[serde(default)]
+        cwd: Option<PathBuf>,
+        #[serde(default)]
+        cwd_from: Option<PaneId>,
+        #[serde(default)]
+        model: Option<String>,
+        /// First prompt, sent once the agent runs.
+        #[serde(default)]
+        prompt: Option<String>,
+        area: Area,
+    },
+    /// Send a user prompt to an agent pane.
+    AgentPrompt {
+        pane: PaneId,
+        text: String,
+    },
+    /// Stop the agent's current turn.
+    AgentInterrupt {
+        pane: PaneId,
+    },
 }
 
 // The transport frames PTY data as binary messages. Other messages use JSON.
@@ -155,6 +184,26 @@ pub enum ClientMsg {
     ConfigSet {
         cfg: Box<Config>,
     },
+    /// Structured events of agent panes, from after each cursor on.
+    AgentSubscribe {
+        panes: Vec<AgentCursor>,
+    },
+    AgentUnsubscribe {
+        panes: Vec<PaneId>,
+    },
+}
+
+/// Where a client's copy of an agent's events ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentCursor {
+    pub id: PaneId,
+    /// The `AgentMeta.id` the cursor belongs to. A different agent (or none)
+    /// means the client has nothing yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// The last event id the client has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<u64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -166,6 +215,9 @@ pub enum ServerMsg {
         env: String,
         client_id: u64,
         instance: String,
+        /// Optional protocol features, e.g. "agents". Absent from older daemons.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        features: Vec<String>,
     },
     State {
         rev: u64,
@@ -222,6 +274,56 @@ pub enum ServerMsg {
         pane: PaneId,
         code: u32,
     },
+    /// Events of an agent pane, in id order, only to clients that sent
+    /// `agent_subscribe`. `reset`: drop what you have, this starts over.
+    AgentEvents {
+        pane: PaneId,
+        agent: String,
+        reset: bool,
+        events: Vec<Box<RawValue>>,
+    },
+}
+
+/// What a structured agent pane is and what it waits for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentMeta {
+    /// Stable across daemon restarts; event cursors belong to it.
+    pub id: String,
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub permission_mode: String,
+    /// Id of the newest event.
+    pub last_event: u64,
+    /// In a turn.
+    pub busy: bool,
+    /// The agent process is up.
+    pub running: bool,
+    /// Open permission requests, oldest first.
+    #[serde(default)]
+    pub pending: Vec<PendingPermission>,
+}
+
+/// A tool call the agent waits on you for (`can_use_tool`). Strings are the
+/// agent's, untrusted, and clipped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingPermission {
+    pub request_id: String,
+    #[serde(default)]
+    pub tool_use_id: Option<String>,
+    pub tool_name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    pub input: Value,
+    #[serde(default)]
+    pub blocked_path: Option<String>,
+    /// `permission_suggestions` as offered, for "always allow" by index.
+    #[serde(default)]
+    pub suggestions: Vec<Value>,
+    /// The id of the `permission` event that asked.
+    pub event: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -253,6 +355,9 @@ pub struct PaneMeta {
     pub state: AgentState,
     pub size: (u16, u16),
     pub scrollback: usize,
+    /// Set for structured agent panes; terminal panes leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentMeta>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
