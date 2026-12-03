@@ -399,8 +399,8 @@ only that agent.
     devices may watch). With `agent` equal to the pane's `AgentMeta.id` and `after` at most its `last_event`,
     the daemon sends only events with a larger id; otherwise it starts over. A subscription that replays
     history (no usable cursor, or one older than the events in memory, which reads the store) counts against
-    16 per connection per 10 s; beyond that the pane is not subscribed and the client gets an `error`. A
-    current cursor is free.
+    16 per connection per 10 s; beyond that the pane is not subscribed and the client gets
+    `agent_refused{panes, message}`. A current cursor is free.
 - Daemon to client: `agent_events{pane, agent, reset, events:[{id, ts, kind, ...}]}`, only to subscribers,
   in id order, at most 256 events or 512 KiB per frame. `reset:true` means drop what you have for that pane.
   Delivery is pulled from the agent's log on each flush, so a slow client gets later batches instead of losing
@@ -437,9 +437,11 @@ only that agent.
   `(agent, id)`, and `pending(agent, request_id, event)` for open permission requests. Event ids are numbered
   per agent from 1 and never reused; they have nothing to do with pty byte offsets. Preset `env` is never
   stored (it is read from the preset again). Each agent keeps its newest 50 000 events and at most 64 MiB of
-  them (checked after every 1 MiB written; the oldest go first), closed agents are dropped after 30 days, and
-  a store that fails to open or write leaves the daemon running in memory only. `secure_delete` is on, so
-  pruned and purged events are overwritten in the file instead of lingering in free pages.
+  them, counting each event's body and its searchable text (checked after every 1 MiB written; the oldest
+  go first), closed agents are dropped after 30 days, and a store that fails to open or write leaves the
+  daemon running in memory only. `secure_delete` is on, so pruned and purged events are overwritten in the
+  file instead of lingering in free pages; after pruning the WAL is checkpointed and truncated too (skipped
+  when a search is reading, then the next prune does it), so the log keeps no older copy of those pages.
 - Purge: `perch agents purge ID` deletes the stored events of agent pane `ID`, `perch agents purge --all`
   those of every agent plus the rows of closed agents. It is the legacy request
   `{op:"agents_purge", pane?, all?}` (also accepted as `request` from a full-scope client), refused from
@@ -456,12 +458,20 @@ only that agent.
   `search` (`unicode61 remove_diacritics 2`, `secure-delete` on). Triggers keep both in step with `events`:
   after an insert, and before every delete (pruning, closed agents dropped, purge, `INSERT OR REPLACE` with
   `recursive_triggers` on), so a removed event leaves the index and its terms are overwritten in the file;
-  `purge --all` also runs `delete-all`. Store version 3: opening an older store builds the index from its
-  events once (`INSERT OR IGNORE`, then `rebuild`). The request is
+  `purge --all` also runs `delete-all`. Store version 5 (3 and 4 are #31's `parked_limit` and #26's
+  schedules): opening an older store creates the index and triggers, then indexes the stored events in
+  batches of 5000 (in `(agent, id)` order, one transaction each, logging progress on a larger store) and
+  only then sets the version, so a start cut short goes on at the next (indexed events are skipped). The
+  request is
   `{op:"search", query, mode?, provider?, agent?, pane?, workspace?, since?, until?, cursor?, limit?}`:
   - `mode` `words` (default) turns the query into quoted terms (a trailing `*` on a word is a prefix), so
     `"`, `NEAR`, `OR`, `-`, `:` and column filters typed by the user are text; `fts` passes FTS5 syntax
-    through and a syntax error comes back as `invalid search syntax: ...`. At most 512 bytes and 32 words.
+    through and a syntax error comes back as `invalid search syntax: ...`. At most 512 bytes and 32 words
+    (in `fts` mode too, operators and column names not counted), and a prefix (`ab*`) needs at least two
+    letters or digits: FTS5 merges a prefix's terms in one step a deadline can't interrupt.
+  - Cost: one statement per page (the page of matches first, then snippets only for its rows, each looked
+    up by rowid), interrupted after 3 s (SQLite progress handler) with `search took too long, narrow the
+    query`.
   - Filters: provider, agent id, pane (narrows to its agent), workspace (id or name: its agent panes),
     `since` / `until` in Unix ms. Newest first, `limit` 20 by default and at most 50, `next` is a
     `ts-doc` keyset cursor for the following page.
@@ -482,7 +492,10 @@ only that agent.
   - Web: a History view (sidebar, phone tab, Ctrl+K "Search history") with Words / FTS5, provider,
     workspace or agent and date filters and Load more. A result opens its pane at the event: when the
     page doesn't hold it, the chat subscribes from 20 events before it (served from the store), keeps up to
-    500 events, then stops following the agent until "Back to latest" (or sending a prompt).
+    500 events, then stops following the agent until "Back to latest" (or sending a prompt). When the daemon
+    refuses that subscription (`agent_refused`, too many replays), the pane goes back to what it showed
+    before, says why until dismissed, and a pane left without events subscribes again after the 10 s
+    window.
 - Daemon restart: the agent panes that were open come back (each in its own workspace) with their history
   and ids. Their processes died with the old daemon, so each open permission request gets a
   `decision{behavior:"lost"}` event and the pane rings. An agent that was waiting on a request starts again
