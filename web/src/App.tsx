@@ -441,6 +441,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
           message,
           full_view: fullView || undefined,
         }),
+      handoff: (pane, provider) => command({ op: "agent_handoff", pane, provider }),
     }),
     [request, command],
   );
@@ -461,6 +462,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       prompt: (pane, text) => command({ op: "agent_prompt", pane, text }),
       interrupt: (pane) => command({ op: "agent_interrupt", pane }),
       trust: (pane) => command({ op: "trust_folder", pane }),
+      handoff: (pane, provider) => command({ op: "agent_handoff", pane, provider }),
     }),
     [agentLogs, live, command],
   );

@@ -5,7 +5,7 @@
 
 import { Avatar } from "./sidebar";
 import { type FormEvent, useEffect, useState } from "react";
-import { type Answer, PermissionAnswer, PermissionCard, pendingEvent, visible } from "./agent";
+import { type Answer, PermissionAnswer, PermissionCard, pendingEvent, providerName, resetsAt, visible } from "./agent";
 import { type InboxItem } from "./model";
 import type { PaneId, ReplyResult, Request } from "./protocol";
 
@@ -18,6 +18,8 @@ export interface InboxActions {
   open(pane: PaneId): void;
   /** Answer an agent pane's permission request. */
   answer(pane: PaneId): Answer;
+  /** Continue an agent pane's thread on another provider. */
+  handoff(pane: PaneId, provider: string): Promise<ReplyResult>;
 }
 
 interface InboxProps {
@@ -67,6 +69,19 @@ function AgentAsk({ item, live, actions }: { item: InboxItem; live: boolean; act
   const { pane, wsLabel } = item;
   const pending = pane.agent?.pending ?? [];
   const answer = actions.answer(pane.id);
+  const limit = pane.agent?.limit;
+  const [error, setError] = useState<string | null>(null);
+  const [switching, setSwitching] = useState(false);
+  async function handoff(provider: string) {
+    setError(null);
+    setSwitching(true);
+    const failed = failure(await actions.handoff(pane.id, provider));
+    setSwitching(false);
+    if (failed) setError(failed);
+  }
+  // Every provider but the limited one (the daemon checks the name).
+  const offers = limit ? ["claude", "codex"].filter((p) => p !== limit.provider) : [];
+  const when = limit ? resetsAt(limit.resets_at) : "";
   return (
     <li className="ask needs agent-ask" data-pane={pane.id}>
       <div className="ask-head">
@@ -74,8 +89,13 @@ function AgentAsk({ item, live, actions }: { item: InboxItem; live: boolean; act
         <span className="title">{pane.title}</span>
         <span className="where muted">{wsLabel}</span>
       </div>
-      {pending.length === 0 && (
+      {pending.length === 0 && !limit && (
         <p className="question">{visible(pane.ring?.message || pane.last_message || "needs you")}</p>
+      )}
+      {limit && (
+        <p className="question">
+          {providerName(limit.provider)} hit its usage limit{when ? ` (resets ${when})` : ""}.
+        </p>
       )}
       {pending.map((p) => (
         <PermissionCard
@@ -86,6 +106,17 @@ function AgentAsk({ item, live, actions }: { item: InboxItem; live: boolean; act
         />
       ))}
       <div className="actions">
+        {offers.map((p) => (
+          <button
+            key={p}
+            type="button"
+            className="button primary"
+            disabled={!live || switching}
+            onClick={() => void handoff(p)}
+          >
+            Continue on {providerName(p)}
+          </button>
+        ))}
         <button type="button" className="button quiet" onClick={() => actions.open(pane.id)}>
           Open
         </button>
@@ -101,6 +132,7 @@ function AgentAsk({ item, live, actions }: { item: InboxItem; live: boolean; act
           </button>
         )}
       </div>
+      {error && <p className="error">{error}</p>}
     </li>
   );
 }

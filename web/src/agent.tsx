@@ -54,6 +54,23 @@ export interface AgentHost {
   interrupt(pane: PaneId): Promise<ReplyResult>;
   /** Trust the folder the agent runs in, so its project settings load. */
   trust(pane: PaneId): Promise<ReplyResult>;
+  /** Continue the thread on another provider, or switch back to one it ran on. */
+  handoff(pane: PaneId, provider: string): Promise<ReplyResult>;
+}
+
+/** A provider's name for people. */
+export function providerName(provider: string): string {
+  return provider === "claude" ? "Claude" : provider === "codex" ? "Codex" : provider;
+}
+
+/** When a usage limit resets, as local time. */
+export function resetsAt(seconds: unknown): string {
+  if (typeof seconds !== "number") return "";
+  return new Date(seconds * 1000).toLocaleString([], {
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 function useLog(logs: AgentLogs, pane: PaneId): Log | undefined {
@@ -163,7 +180,9 @@ type Item =
   | { type: "permission"; id: number; event: AgentEvent; decision?: string }
   | { type: "turn"; id: number; event: AgentEvent }
   | { type: "notice"; id: number; text: string; level: string }
-  | { type: "session"; id: number; session: string; model: string };
+  | { type: "session"; id: number; session: string; model: string }
+  | { type: "limit"; id: number; event: AgentEvent }
+  | { type: "handoff"; id: number; event: AgentEvent };
 
 /** Pair tool calls with their results and permission requests with answers. */
 function toItems(events: AgentEvent[]): Item[] {
@@ -218,6 +237,12 @@ function toItems(events: AgentEvent[]): Item[] {
         break;
       case "session":
         items.push({ type: "session", id: e.id, session: str(e.session_id), model: str(e.model) });
+        break;
+      case "limit":
+        items.push({ type: "limit", id: e.id, event: e });
+        break;
+      case "handoff":
+        items.push({ type: "handoff", id: e.id, event: e });
         break;
     }
   }
@@ -295,6 +320,27 @@ export function ChatView({
     if (failed) setError(failed);
   }
 
+  const [switching, setSwitching] = useState(false);
+  async function handoff(provider: string) {
+    setError(null);
+    setSwitching(true);
+    const failed = failure(await host.handoff(pane, provider));
+    setSwitching(false);
+    if (failed) setError(failed);
+  }
+  const offer = (provider: string) => (
+    <button
+      key={provider}
+      type="button"
+      className="button primary"
+      disabled={!host.live || switching}
+      onClick={() => void handoff(provider)}
+    >
+      Continue on {providerName(provider)}
+    </button>
+  );
+  const back = (agent.parked ?? []).filter((p) => p !== agent.provider);
+
   return (
     <div className="chat" data-agent={agent.id}>
       {agent.untrusted === true && (
@@ -326,11 +372,30 @@ export function ChatView({
             answer={
               item.type === "permission" && open.has(str(item.event.request_id))
                 ? permissions?.render?.(meta, str(item.event.request_id))
-                : null
+                : item.type === "limit" && agent.limit?.event === item.id
+                  ? (item.event.offer as unknown[] | undefined)?.filter((p): p is string => typeof p === "string").map(offer)
+                  : null
             }
           />
         ))}
       </div>
+      {back.length > 0 && !agent.limit && !agent.busy && (
+        <div className="switch-back">
+          <span className="muted">Runs on {providerName(agent.provider)} now.</span>
+          {back.map((p) => (
+            <button
+              key={p}
+              type="button"
+              className="button quiet"
+              disabled={!host.live || switching}
+              title={`Resume ${providerName(p)}'s own session with what happened since`}
+              onClick={() => void handoff(p)}
+            >
+              Switch back to {providerName(p)}
+            </button>
+          ))}
+        </div>
+      )}
       <form className="composer" onSubmit={send}>
         <textarea
           value={text}
@@ -393,6 +458,35 @@ function ChatItem({ item, open, answer }: { item: Item; open: boolean; answer: R
           {item.model ? ` · ${visible(item.model)}` : ""}
         </div>
       );
+    case "limit": {
+      const e = item.event;
+      const when = resetsAt(e.resets_at);
+      return (
+        <div className="limit" data-event={item.id} role="status">
+          <p>
+            <strong>{providerName(str(e.provider))} hit its usage limit.</strong>
+            {when ? ` It resets ${when}.` : ""} Continue this thread on another provider, or wait and send again.
+          </p>
+          {answer && <div className="limit-actions">{answer}</div>}
+        </div>
+      );
+    }
+    case "handoff": {
+      const e = item.event;
+      return (
+        <div className="handoff" data-event={item.id} role="separator">
+          <span>
+            {e.resumed === true ? "Back on" : "Continued on"} {providerName(str(e.to))}
+            <span className="muted">
+              {" "}
+              · from {providerName(str(e.from))}
+              {e.auto === true ? " · automatic fallback" : ""}
+              {e.resumed === true ? " · its own session resumed" : ""}
+            </span>
+          </span>
+        </div>
+      );
+    }
   }
 }
 

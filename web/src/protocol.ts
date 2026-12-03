@@ -78,6 +78,19 @@ export interface AgentMeta {
   busy: boolean;
   running: boolean;
   pending: PendingPermission[];
+  /** The provider stopped at a usage limit; `agent_handoff` continues elsewhere. */
+  limit?: AgentLimit;
+  /** Providers this thread ran on before; switching back resumes their session. */
+  parked?: string[];
+}
+
+export interface AgentLimit {
+  provider: string;
+  /** The id of the `limit` event. */
+  event: number;
+  reason: string;
+  /** Unix seconds, when the provider said. */
+  resets_at?: number;
 }
 
 /** One structured agent event; `kind` picks the other fields. */
@@ -128,6 +141,7 @@ export type Command =
   | { op: "agent_prompt"; pane: PaneId; text: string }
   | { op: "agent_interrupt"; pane: PaneId }
   | { op: "trust_folder"; pane: PaneId }
+  | { op: "agent_handoff"; pane: PaneId; provider: string }
   | {
       op: "agent_answer";
       pane: PaneId;
