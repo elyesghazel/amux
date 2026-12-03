@@ -1,16 +1,19 @@
 use std::io::{BufRead, BufReader, Write};
+use std::net::Shutdown;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::thread::{self, JoinHandle};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tungstenite::Message;
+use tungstenite::{Message, WebSocket};
 
 use super::session::{Session, SpawnSpec};
 use super::*;
+use crate::app::App;
 use crate::config::Preset;
-use crate::proto::{Area, Command, PROTOCOL_VERSION, PaneSize, ResizeReport};
+use crate::event::AppEvent;
+use crate::proto::{Area, Command, PROTOCOL_VERSION, PaneSize, ResizeReport, Resume, Subscription};
 use crate::transport;
 use crate::view::PaneView;
 
@@ -51,6 +54,32 @@ impl TestDaemon {
         serde_json::from_str(&reply).unwrap()
     }
 
+    fn connect(&self) -> WebSocket<UnixStream> {
+        let (socket, _) =
+            transport::open_client(UnixStream::connect(&self.socket).unwrap(), "test").unwrap();
+        socket.get_ref().set_read_timeout(Some(TIMEOUT)).unwrap();
+        socket
+    }
+
+    fn screen_contains(&self, pane: PaneId, expected: &str) {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let reply = self.legacy(&format!(r#"{{"op":"read","pane":{pane}}}"#));
+            if reply["screen"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(expected)
+            {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "screen did not contain {expected:?}: {reply}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn wait(&mut self) {
         let deadline = Instant::now() + TIMEOUT;
         while !self.thread.as_ref().unwrap().is_finished() {
@@ -59,6 +88,48 @@ impl TestDaemon {
         }
         self.thread.take().unwrap().join().unwrap().unwrap();
         assert!(!self.socket.exists());
+    }
+}
+
+fn subscribe(socket: &mut WebSocket<UnixStream>, pane: PaneId, resume: Option<Resume>) {
+    let message = ClientMsg::Subscribe {
+        panes: vec![Subscription { id: pane, resume }],
+    };
+    socket
+        .send(transport::encode_client(&message).unwrap())
+        .unwrap();
+}
+
+fn receive(socket: &mut WebSocket<UnixStream>) -> ServerMsg {
+    loop {
+        let frame = socket.read().unwrap();
+        if matches!(frame, Message::Binary(_) | Message::Text(_)) {
+            return transport::decode_server(frame).unwrap();
+        }
+    }
+}
+
+fn receive_snapshot(socket: &mut WebSocket<UnixStream>, pane: PaneId) -> (Resume, Vec<u8>) {
+    loop {
+        if let ServerMsg::SnapshotBegin {
+            pane: actual,
+            epoch,
+            offset,
+            ..
+        } = receive(socket)
+        {
+            assert_eq!(actual, pane);
+            let ServerMsg::Snapshot {
+                pane: actual,
+                offset: body_offset,
+                bytes,
+            } = receive(socket)
+            else {
+                panic!("expected atomic snapshot pair");
+            };
+            assert_eq!((actual, body_offset), (pane, offset));
+            return (Resume { epoch, offset }, bytes);
+        }
     }
 }
 
@@ -122,6 +193,14 @@ fn websocket_hello_output_and_legacy_requests_share_socket() {
 
     let reply = daemon.legacy(r#"{"op":"spawn","command":"printf hi; exec sleep 30"}"#);
     let pane = reply["pane"]["id"].as_u64().unwrap() as u32;
+    subscribe(
+        &mut socket,
+        pane,
+        Some(Resume {
+            epoch: 0,
+            offset: 0,
+        }),
+    );
     loop {
         if let Message::Binary(frame) = socket.read().unwrap() {
             assert_eq!(frame[0], 0);
@@ -184,9 +263,12 @@ fn scripted_pty_output_matches_client_screen_across_resize_and_reattach() {
         env: Default::default(),
     });
     let daemon = TestDaemon::start(cfg);
-    let attach =
-        || transport::attach(UnixStream::connect(&daemon.socket).unwrap(), "test").unwrap();
-    let (send, client) = attach();
+    let mut client = daemon.connect();
+    let mut send = |message| {
+        client
+            .send(transport::encode_client(&message).unwrap())
+            .unwrap()
+    };
     let start = |id| ClientMsg::Cmd {
         id,
         command: Command::NewWorkspace {
@@ -209,9 +291,8 @@ fn scripted_pty_output_matches_client_screen_across_resize_and_reattach() {
     let mut input_sent = false;
     let deadline = Instant::now() + TIMEOUT;
     loop {
-        let message = client
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .unwrap();
+        assert!(Instant::now() < deadline);
+        let message = receive(&mut client);
         match message {
             ServerMsg::State { mut panes, .. } => {
                 let Some(meta) = panes.pop() else { continue };
@@ -222,41 +303,79 @@ fn scripted_pty_output_matches_client_screen_across_resize_and_reattach() {
                 } else {
                     assert_eq!(meta.size, (12, 40));
                     view = Some(PaneView::new(meta));
+                    subscribe(&mut client, 1, None);
                 }
                 if view.as_ref().unwrap().meta.size == (18, 30) && !input_sent {
                     input_sent = true;
-                    send(ClientMsg::Input {
+                    let message = ClientMsg::Input {
                         pane: 1,
                         bytes: vec![b'\r'],
-                    });
+                    };
+                    client
+                        .send(transport::encode_client(&message).unwrap())
+                        .unwrap();
                 }
             }
-            ServerMsg::Output { pane: 1, bytes, .. } => {
-                let view = view
-                    .as_mut()
-                    .expect("state must announce pane before output");
-                view.parser.process(&bytes);
-                if !resize_sent && view.parser.screen().contents().contains("sec!nd") {
-                    resize_sent = true;
-                    send(ClientMsg::ResizeReport(ResizeReport {
-                        ws: 1,
-                        area: Area {
-                            width: 32,
-                            height: 20,
-                        },
-                        panes: vec![PaneSize {
-                            id: 1,
-                            rows: 18,
-                            cols: 30,
-                        }],
-                    }));
-                }
+            ServerMsg::SnapshotBegin {
+                pane: 1,
+                epoch,
+                offset,
+                rows,
+                cols,
+            } => {
+                view.as_mut()
+                    .unwrap()
+                    .begin_snapshot(Resume { epoch, offset }, rows, cols);
+            }
+            ServerMsg::Snapshot {
+                pane: 1,
+                offset,
+                bytes,
+            } => {
+                view.as_mut().unwrap().apply_snapshot(offset, &bytes);
+            }
+            ServerMsg::Output {
+                pane: 1,
+                offset,
+                bytes,
+            } => {
+                assert!(view.as_mut().unwrap().apply_output(offset, &bytes));
+            }
+            ServerMsg::Size {
+                pane: 1,
+                epoch,
+                rows,
+                cols,
+            } => {
+                view.as_mut().unwrap().resize(epoch, rows, cols);
             }
             ServerMsg::Reply { result, .. } => {
                 result.unwrap();
             }
             ServerMsg::Exited { pane: 1, code: 0 } => break,
             _ => {}
+        }
+        if !resize_sent
+            && view
+                .as_ref()
+                .is_some_and(|view| view.parser.screen().contents().contains("sec!nd"))
+        {
+            resize_sent = true;
+            let message = ClientMsg::ResizeReport(ResizeReport {
+                ws: 1,
+                area: Area {
+                    width: 32,
+                    height: 20,
+                },
+                panes: vec![PaneSize {
+                    id: 1,
+                    rows: 18,
+                    cols: 30,
+                }],
+            });
+            client
+                .send(transport::encode_client(&message).unwrap())
+                .unwrap();
         }
     }
     let view = view.unwrap();
@@ -268,41 +387,217 @@ fn scripted_pty_output_matches_client_screen_across_resize_and_reattach() {
     }
     assert_eq!(server_text, view.parser.screen().contents());
 
-    drop(send);
     drop(client);
-    let (_send, client) = attach();
-    let ServerMsg::State { mut panes, .. } = client.recv_timeout(TIMEOUT).unwrap() else {
+    let mut client = daemon.connect();
+    let ServerMsg::State { mut panes, .. } = receive(&mut client) else {
         panic!("initial state must precede snapshots")
     };
     let mut restored = PaneView::new(panes.pop().unwrap());
-    let ServerMsg::SnapshotBegin {
-        pane: 1,
-        rows,
-        cols,
-        offset,
-        ..
-    } = client.recv_timeout(TIMEOUT).unwrap()
-    else {
-        panic!("expected a snapshot header")
-    };
-    restored.reset_parser(rows, cols);
-    let ServerMsg::Snapshot {
-        pane: 1,
-        offset: body_offset,
-        bytes,
-    } = client.recv_timeout(TIMEOUT).unwrap()
-    else {
-        panic!("expected a snapshot body")
-    };
-    assert_eq!(offset, body_offset);
-    assert!(offset > 0);
-    restored.parser.process(&bytes);
+    subscribe(
+        &mut client,
+        1,
+        Some(Resume {
+            epoch: 0,
+            offset: view.resume().unwrap().offset,
+        }),
+    );
+    let (position, bytes) = receive_snapshot(&mut client, 1);
+    assert_eq!(position.epoch, 1);
+    assert!(position.offset > 0);
+    restored.begin_snapshot(position, 18, 30);
+    restored.apply_snapshot(position.offset, &bytes);
     assert_eq!(restored.parser.screen().contents(), server_text);
 }
 
 #[test]
+fn subscribes_with_exact_replay_or_snapshot_when_history_is_unavailable() {
+    let daemon = TestDaemon::start(Config::default());
+    let pane = daemon.legacy(
+        r#"{"op":"spawn","command":"/bin/sh -c 'stty -echo; printf first; read -r line; printf second; read -r line; head -c 1100000 /dev/zero; printf last; exec sleep 30'"}"#,
+    )["pane"]["id"].as_u64().unwrap() as PaneId;
+    daemon.screen_contains(pane, "first");
+    let mut before = daemon.connect();
+    assert!(matches!(receive(&mut before), ServerMsg::State { .. }));
+    subscribe(&mut before, pane, None);
+    let (start, bytes) = receive_snapshot(&mut before, pane);
+    assert_eq!(bytes, b"first", "a complete first epoch is replayed raw");
+    drop(before);
+
+    assert_eq!(
+        daemon.legacy(&format!(r#"{{"op":"send","pane":{pane},"text":""}}"#))["ok"],
+        true
+    );
+    daemon.screen_contains(pane, "firstsecond");
+    let mut client = daemon.connect();
+    assert!(matches!(receive(&mut client), ServerMsg::State { .. }));
+    subscribe(&mut client, pane, Some(start));
+    loop {
+        match receive(&mut client) {
+            ServerMsg::Output {
+                pane: actual,
+                offset,
+                bytes,
+            } => {
+                assert_eq!((actual, offset), (pane, start.offset + 6));
+                assert_eq!(bytes, b"second");
+                break;
+            }
+            ServerMsg::SnapshotBegin { .. } => panic!("matching resume must replay bytes"),
+            _ => {}
+        }
+    }
+
+    assert_eq!(
+        daemon.legacy(&format!(r#"{{"op":"send","pane":{pane},"text":""}}"#))["ok"],
+        true
+    );
+    daemon.screen_contains(pane, "firstsecondlast");
+    let mut client = daemon.connect();
+    assert!(matches!(receive(&mut client), ServerMsg::State { .. }));
+    subscribe(&mut client, pane, Some(start));
+    let (position, _) = receive_snapshot(&mut client, pane);
+    assert_eq!(position.epoch, start.epoch);
+    assert_eq!(position.offset, start.offset + 6 + 1_100_000 + 4);
+}
+
+#[test]
+fn stalled_socket_drains_to_snapshot_and_contiguous_live_output() {
+    let daemon = TestDaemon::start(Config::default());
+    let pane = daemon.legacy(
+        r#"{"op":"spawn","command":"/bin/sh -c 'stty -echo; printf start; read -r line; head -c 4194304 /dev/zero; printf ready; read -r line; printf live; exec sleep 30'"}"#,
+    )["pane"]["id"].as_u64().unwrap() as PaneId;
+    daemon.screen_contains(pane, "start");
+    let mut stalled = daemon.connect();
+    assert!(matches!(receive(&mut stalled), ServerMsg::State { .. }));
+    subscribe(&mut stalled, pane, None);
+    let (start, _) = receive_snapshot(&mut stalled, pane);
+    assert_eq!(
+        daemon.legacy(&format!(r#"{{"op":"send","pane":{pane},"text":""}}"#))["ok"],
+        true
+    );
+    // Let the entire burst reach the parser without reading the WebSocket.
+    daemon.screen_contains(pane, "startready");
+    let (recovered, _) = receive_snapshot(&mut stalled, pane);
+    assert_eq!(recovered.epoch, start.epoch);
+    assert_eq!(recovered.offset, start.offset + 4_194_304 + 5);
+    assert_eq!(
+        daemon.legacy(&format!(r#"{{"op":"send","pane":{pane},"text":""}}"#))["ok"],
+        true
+    );
+    loop {
+        if let ServerMsg::Output {
+            pane: actual,
+            offset,
+            bytes,
+        } = receive(&mut stalled)
+        {
+            assert_eq!((actual, offset), (pane, recovered.offset + 4));
+            assert_eq!(bytes, b"live");
+            break;
+        }
+    }
+}
+
+#[test]
+fn tui_reconnects_and_resumes_the_existing_parser() {
+    let daemon = TestDaemon::start(Config::default());
+    let pane = daemon.legacy(
+        r#"{"op":"spawn","command":"/bin/sh -c 'stty -echo; printf start; read -r line; printf resumed; exec sleep 30'"}"#,
+    )["pane"]["id"].as_u64().unwrap() as PaneId;
+    daemon.screen_contains(pane, "start");
+    let stream = UnixStream::connect(&daemon.socket).unwrap();
+    let initial_socket = stream.try_clone().unwrap();
+    let (send, events) = transport::attach(stream, "test", daemon.socket.clone()).unwrap();
+    let mut app = App::new(Config::default(), send);
+    app.layout(ratatui::layout::Rect::new(0, 0, 100, 40));
+    let deadline = Instant::now() + TIMEOUT;
+    let checkpoint = loop {
+        let event = events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        app.handle(event);
+        if let Some(position) = app.views.get(&pane).and_then(PaneView::resume)
+            && position.epoch > 0
+        {
+            break position;
+        }
+    };
+    assert_eq!(checkpoint.offset, 5);
+    initial_socket.shutdown(Shutdown::Both).unwrap();
+    loop {
+        let event = events.recv_timeout(TIMEOUT).unwrap();
+        let reconnecting = matches!(&event, AppEvent::ServerReconnecting);
+        app.handle(event);
+        if reconnecting {
+            break;
+        }
+    }
+    assert_eq!(
+        daemon.legacy(&format!(r#"{{"op":"send","pane":{pane},"text":""}}"#))["ok"],
+        true
+    );
+    daemon.screen_contains(pane, "startresumed");
+    let deadline = Instant::now() + TIMEOUT;
+    let mut same_daemon_reconnect = false;
+    loop {
+        let event = events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        match &event {
+            AppEvent::ServerReconnected { same_daemon: true } => same_daemon_reconnect = true,
+            AppEvent::Server(ServerMsg::SnapshotBegin { .. }) => panic!("TUI should resume"),
+            _ => {}
+        }
+        app.handle(event);
+        let view = &app.views[&pane];
+        if view.parser.screen().contents() == "startresumed" {
+            assert!(same_daemon_reconnect);
+            assert_eq!(
+                view.resume(),
+                Some(Resume {
+                    offset: 12,
+                    ..checkpoint
+                })
+            );
+            break;
+        }
+    }
+}
+
+#[test]
+fn snapshot_waits_for_synchronized_output_across_reads() {
+    let (send, _events) = mpsc::sync_channel(8);
+    let mut session = Session::spawn(
+        1,
+        "test",
+        SpawnSpec {
+            command: &["/bin/true".into()],
+            cwd: None,
+            env: vec![],
+        },
+        5,
+        24,
+        20,
+        send,
+    )
+    .unwrap();
+    session.reap();
+    session.process(b"\x1b[?20");
+    session.process(b"26hpartial");
+    assert!(session.snapshot().is_none());
+    session.process(b" finished\x1b[?2026");
+    assert!(session.snapshot().is_none());
+    session.process(b"l");
+    let (_, body) = session.snapshot().unwrap();
+    assert!(matches!(
+        body,
+        ServerMsg::Snapshot { bytes, .. } if bytes == b"\x1b[?2026hpartial finished\x1b[?2026l"
+    ));
+}
+
+#[test]
 fn attach_snapshot_restores_scrollback_and_both_terminal_grids() {
-    let (send, _events) = mpsc::channel();
+    let (send, _events) = mpsc::sync_channel(8);
     let mut session = Session::spawn(
         1,
         "test",
@@ -324,9 +619,13 @@ fn attach_snapshot_restores_scrollback_and_both_terminal_grids() {
     session.process(
         b"\x1b]0;test title\x07\x1b[?2004h\x1b[5;1Hnormal\x1b[?1049h\x1b[2;3Halternate\x1b[?25l",
     );
-    let (begin, snapshot) = session.snapshot();
+    let (begin, snapshot) = session.snapshot().unwrap();
     let ServerMsg::SnapshotBegin {
-        rows, cols, offset, ..
+        rows,
+        cols,
+        epoch,
+        offset,
+        ..
     } = begin
     else {
         panic!()
@@ -342,8 +641,8 @@ fn attach_snapshot_restores_scrollback_and_both_terminal_grids() {
     assert_eq!(offset, body_offset);
     assert!(bytes.ends_with(b"\x1b]0;test title\x07"));
     let mut view = PaneView::new(session.meta());
-    view.reset_parser(rows, cols);
-    view.parser.process(&bytes);
+    view.begin_snapshot(Resume { epoch, offset }, rows, cols);
+    view.apply_snapshot(offset, &bytes);
 
     assert!(view.parser.screen().alternate_screen());
     assert!(view.parser.screen().bracketed_paste());

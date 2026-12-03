@@ -1,0 +1,314 @@
+//! Per-connection delivery state, owned by the daemon actor.
+
+use std::collections::{HashMap, VecDeque};
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::SyncSender;
+use std::time::{Duration, Instant};
+
+use tungstenite::Message;
+
+use crate::layout::PaneId;
+use crate::proto::{Resume, ServerMsg};
+use crate::transport;
+
+const QUEUE_BYTES: usize = 2 * 1024 * 1024;
+const QUEUE_FRAMES: usize = 512;
+const QUEUE_AGE: Duration = Duration::from_secs(1);
+pub(super) const CLIENT_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub(super) struct Packet {
+    pub frame: Message,
+    pub body: Option<Message>,
+    pub reply: Option<u64>,
+}
+
+impl Packet {
+    fn frame(frame: Message, reply: Option<u64>) -> Self {
+        Self {
+            frame,
+            body: None,
+            reply,
+        }
+    }
+
+    pub fn snapshot(begin: Message, body: Message) -> Self {
+        Self {
+            frame: begin,
+            body: Some(body),
+            reply: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameKind {
+    Stream(PaneId),
+    State,
+    Notice,
+    Required,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Delivery {
+    Live,
+    Pending(Option<Resume>),
+}
+
+struct Queued {
+    frame: Message,
+    kind: FrameKind,
+    at: Instant,
+    reply: Option<u64>,
+}
+
+pub(super) struct Client {
+    socket: UnixStream,
+    writer: SyncSender<Packet>,
+    ready: Arc<AtomicBool>,
+    sent_at: Option<Instant>,
+    queue: VecDeque<Queued>,
+    queued_bytes: usize,
+    subscriptions: HashMap<PaneId, Delivery>,
+}
+
+impl Client {
+    pub fn new(socket: UnixStream, writer: SyncSender<Packet>, ready: Arc<AtomicBool>) -> Self {
+        Self {
+            socket,
+            writer,
+            ready,
+            sent_at: None,
+            queue: VecDeque::new(),
+            queued_bytes: 0,
+            subscriptions: HashMap::new(),
+        }
+    }
+
+    pub fn subscribe(&mut self, pane: PaneId, resume: Option<Resume>) {
+        self.unsubscribe(pane);
+        self.subscriptions.insert(pane, Delivery::Pending(resume));
+    }
+
+    pub fn unsubscribe(&mut self, pane: PaneId) {
+        self.subscriptions.remove(&pane);
+        self.remove_stream(pane);
+    }
+
+    fn remove_stream(&mut self, pane: PaneId) {
+        self.queue.retain(|entry| {
+            if entry.kind == FrameKind::Stream(pane) {
+                self.queued_bytes -= entry.frame.len();
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    fn stale(&mut self, pane: PaneId) {
+        self.subscribe(pane, None);
+    }
+
+    pub fn expire(&mut self, now: Instant) {
+        while let Some(pane) = self.queue.iter().find_map(|entry| match entry.kind {
+            FrameKind::Stream(pane) if now.duration_since(entry.at) >= QUEUE_AGE => Some(pane),
+            _ => None,
+        }) {
+            self.stale(pane);
+        }
+    }
+
+    pub fn stream(&mut self, pane: PaneId, frame: &Message, at: Instant) {
+        if self.subscriptions.get(&pane) != Some(&Delivery::Live) {
+            return;
+        }
+        if !self.fits(frame) {
+            self.stale(pane);
+            return;
+        }
+        self.push(frame.clone(), FrameKind::Stream(pane), at, None);
+    }
+
+    pub fn control(&mut self, message: &ServerMsg, frame: &Message) {
+        let (kind, reply) = match message {
+            ServerMsg::State { .. } => (FrameKind::State, None),
+            ServerMsg::Welcome { .. } => (FrameKind::Required, None),
+            ServerMsg::Reply { id, .. } => (FrameKind::Required, Some(*id)),
+            _ => (FrameKind::Notice, None),
+        };
+        if kind == FrameKind::State
+            && let Some(previous) = self
+                .queue
+                .iter()
+                .find(|entry| entry.kind == FrameKind::State)
+        {
+            // Periodic full states supersede each other. Keep the newest
+            // state ahead of lifecycle events and output for announced panes.
+            let previous_len = previous.frame.len();
+            while self.queued_bytes - previous_len + frame.len() > QUEUE_BYTES && self.make_room() {
+            }
+            let previous = self
+                .queue
+                .iter_mut()
+                .find(|entry| entry.kind == FrameKind::State)
+                .unwrap();
+            self.queued_bytes = self.queued_bytes - previous_len + frame.len();
+            previous.frame = frame.clone();
+            return;
+        }
+        while !self.fits(frame) && self.make_room() {}
+        if kind != FrameKind::Notice || self.fits(frame) {
+            // Even a large state or reply must be delivered. State coalescing
+            // and the writer's request credit bound these to one each.
+            self.push(frame.clone(), kind, Instant::now(), reply);
+            self.dispatch();
+        }
+    }
+
+    fn make_room(&mut self) -> bool {
+        if let Some(pane) = self.queue.iter().find_map(|entry| match entry.kind {
+            FrameKind::Stream(pane) => Some(pane),
+            _ => None,
+        }) {
+            self.stale(pane);
+            true
+        } else if let Some(index) = self
+            .queue
+            .iter()
+            .position(|entry| entry.kind == FrameKind::Notice)
+        {
+            self.queued_bytes -= self.queue.remove(index).unwrap().frame.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn fits(&self, frame: &Message) -> bool {
+        self.queued_bytes + frame.len() <= QUEUE_BYTES && self.queue.len() < QUEUE_FRAMES
+    }
+
+    fn push(&mut self, frame: Message, kind: FrameKind, at: Instant, reply: Option<u64>) {
+        self.queued_bytes += frame.len();
+        self.queue.push_back(Queued {
+            frame,
+            kind,
+            at,
+            reply,
+        });
+    }
+
+    pub fn dispatch(&mut self) {
+        if self.ready.load(Ordering::Acquire)
+            && let Some(entry) = self.queue.pop_front()
+        {
+            self.queued_bytes -= entry.frame.len();
+            self.deliver(Packet::frame(entry.frame, entry.reply));
+        }
+    }
+
+    fn deliver(&mut self, packet: Packet) {
+        self.sent_at = Some(Instant::now());
+        self.ready.store(false, Ordering::Release);
+        let _ = self.writer.try_send(packet);
+    }
+
+    pub fn timed_out(&self, now: Instant) -> bool {
+        // A socket write timeout can start over after a partial write. Bound
+        // the time the writer can hold a single packet as well.
+        !self.ready.load(Ordering::Acquire)
+            && self
+                .sent_at
+                .is_some_and(|sent| now.duration_since(sent) >= CLIENT_TIMEOUT)
+    }
+
+    pub fn can_recover(&self) -> bool {
+        // A recovery can go ahead of live output for other panes. The writer
+        // must have drained its previous packet and all queued control frames
+        // (including the state that first announced the pane).
+        self.ready.load(Ordering::Acquire)
+            && self
+                .queue
+                .iter()
+                .all(|entry| matches!(entry.kind, FrameKind::Stream(_)))
+    }
+
+    pub fn pending(&self, pane: PaneId) -> Option<Option<Resume>> {
+        match self.subscriptions.get(&pane) {
+            Some(Delivery::Pending(resume)) => Some(*resume),
+            _ => None,
+        }
+    }
+
+    pub fn replay(&mut self, pane: PaneId, bytes: Vec<u8>, offset: u64) {
+        self.subscriptions.insert(pane, Delivery::Live);
+        if !bytes.is_empty() {
+            let frame = transport::encode_server(&ServerMsg::Output {
+                pane,
+                offset,
+                bytes,
+            })
+            .unwrap();
+            self.deliver(Packet::frame(frame, None));
+        }
+    }
+
+    pub fn snapshot(&mut self, pane: PaneId, begin: &ServerMsg, body: &ServerMsg) {
+        let begin = transport::encode_server(begin).unwrap();
+        let body = transport::encode_server(body).unwrap();
+        self.subscriptions.insert(pane, Delivery::Live);
+        self.deliver(Packet::snapshot(begin, body));
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.socket.shutdown(Shutdown::Both);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    #[test]
+    fn stalled_writer_bounds_queued_bytes_and_marks_only_the_overflowing_pane_stale() {
+        let (socket, _peer) = UnixStream::pair().unwrap();
+        let (writer, pending) = mpsc::sync_channel(1);
+        let ready = Arc::new(AtomicBool::new(true));
+        let mut client = Client::new(socket, writer, Arc::clone(&ready));
+        let now = Instant::now();
+        let frame = Message::Binary(vec![0; QUEUE_BYTES / 8].into());
+        client.replay(1, vec![], 0);
+        client.replay(2, vec![], 0);
+        client.stream(2, &frame, now);
+        client.dispatch();
+        client.stream(2, &frame, now);
+        assert_eq!(client.queued_bytes, frame.len());
+        // The socket writer never reads the first handoff. Flooding pane 1
+        // should drop only its own queued frames after the cap is reached.
+        for _ in 0..100 {
+            client.stream(1, &frame, now);
+            assert!(client.queued_bytes <= QUEUE_BYTES);
+        }
+        assert_eq!(client.pending(1), Some(None));
+        assert_eq!(client.pending(2), None);
+        assert_eq!(client.queued_bytes, frame.len());
+        assert!(!client.can_recover());
+        assert!(client.timed_out(now + CLIENT_TIMEOUT + QUEUE_AGE));
+
+        assert!(pending.try_recv().is_ok());
+        ready.store(true, Ordering::Release);
+        assert!(client.can_recover());
+        assert!(!client.timed_out(now + CLIENT_TIMEOUT + QUEUE_AGE));
+        client.expire(now + QUEUE_AGE);
+        assert_eq!(client.pending(2), Some(None));
+        assert_eq!(client.queued_bytes, 0);
+        assert!(client.can_recover());
+    }
+}

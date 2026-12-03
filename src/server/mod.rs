@@ -2,6 +2,7 @@
 
 mod agents;
 mod claude;
+mod client;
 mod listen;
 mod session;
 mod state;
@@ -19,12 +20,12 @@ use crate::layout::PaneId;
 use crate::proto::{ClientMsg, Request, ServerMsg};
 
 pub use claude::claude_hooks_json;
-use listen::Client;
+use client::Client;
 use state::Server;
 
 type ClientId = u64;
 
-pub enum ServerEvent {
+enum ServerEvent {
     Attach(ClientId, Client),
     Detach(ClientId),
     Client(ClientId, ClientMsg),
@@ -45,7 +46,9 @@ pub fn serve(env: String) -> Result<()> {
 fn serve_at(cfg: Config, env: String, socket: PathBuf) -> Result<()> {
     ipc::ensure_socket_dir(&socket)?;
     let lifetime_lock = ipc::lock(&socket.with_extension("serve.lock"), true)?;
-    let (events, rx) = mpsc::channel();
+    // Bound the PTY-to-actor handoff as well. If the parser falls behind, the
+    // reader waits for the actor, whose socket handoffs are all nonblocking.
+    let (events, rx) = mpsc::sync_channel(64);
     let mut listener = listen::listen(&socket, events.clone())?;
     let claude = match claude::write_claude_files(&socket, &cfg.agents) {
         Ok(claude) => claude,
@@ -67,18 +70,27 @@ fn serve_at(cfg: Config, env: String, socket: PathBuf) -> Result<()> {
 
 fn run(server: &mut Server, events: Receiver<ServerEvent>) -> Option<(Sender<Value>, Value)> {
     const TICK: Duration = Duration::from_millis(100);
+    const OUTPUT_INTERVAL: Duration = Duration::from_millis(8);
     let mut next_tick = Instant::now() + TICK;
+    let mut next_output = Instant::now() + OUTPUT_INTERVAL;
     loop {
         let now = Instant::now();
+        if now >= next_output {
+            server.flush_streams(now);
+            next_output = now + OUTPUT_INTERVAL;
+        }
         if now >= next_tick {
             server.tick();
             next_tick = now + TICK;
         }
-        match events.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
+        let deadline = next_tick.min(next_output);
+        match events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(ServerEvent::Attach(id, client)) => server.attach(id, client),
             Ok(ServerEvent::Detach(id)) => server.detach(id),
             Ok(ServerEvent::Client(id, message)) if server.has_client(id) => match message {
                 ClientMsg::Input { pane, bytes } => server.input(pane, &bytes),
+                ClientMsg::Subscribe { panes } => server.subscribe(id, panes),
+                ClientMsg::Unsubscribe { panes } => server.unsubscribe(id, panes),
                 ClientMsg::ResizeReport(report) => server.resize(report),
                 ClientMsg::Focus { pane, .. } => server.focus(pane),
                 ClientMsg::AckRing { pane } => server.ack_ring(pane),

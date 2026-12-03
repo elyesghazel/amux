@@ -13,8 +13,8 @@ use crate::event::AppEvent;
 use crate::keys::{self, KeySpec};
 use crate::layout::{self, Dir, PaneId, Split, inner};
 use crate::proto::{
-    ClientMsg, Command, PaneMeta, PaneSize, ResizeReport, RingKind, ServerMsg, WorkspaceId,
-    WorkspaceMeta,
+    ClientMsg, Command, PaneMeta, PaneSize, ResizeReport, Resume, RingKind, ServerMsg,
+    Subscription, WorkspaceId, WorkspaceMeta,
 };
 use crate::settings;
 use crate::view::PaneView;
@@ -185,6 +185,7 @@ pub struct App {
     pub views: HashMap<PaneId, PaneView>,
     pub workspaces: Vec<WorkspaceMeta>,
     rev: u64,
+    connected: bool,
     reports: HashMap<WorkspaceId, ResizeReport>,
     next_cmd: u64,
     pending_cmd: Option<u64>,
@@ -225,6 +226,7 @@ impl App {
             views: HashMap::new(),
             workspaces: Vec::new(),
             rev: 0,
+            connected: true,
             reports: HashMap::new(),
             next_cmd: 1,
             pending_cmd: None,
@@ -393,6 +395,10 @@ impl App {
     fn command(&mut self, command: Command) -> u64 {
         let id = self.next_cmd;
         self.next_cmd += 1;
+        if !self.connected {
+            self.flash("Reconnecting to daemon", true);
+            return id;
+        }
         self.pending_cmd = Some(id);
         (self.send)(ClientMsg::Cmd { id, command });
         id
@@ -543,7 +549,7 @@ impl App {
         }
 
         // Size every workspace so background agents keep rendering at the
-        // latest terminal dimensions. State messages apply the agreed sizes
+        // latest terminal dimensions. Size messages apply the agreed sizes
         // to the client parsers in order with the raw output.
         let main = self.main_area;
         self.pane_rects.clear();
@@ -569,7 +575,7 @@ impl App {
                     })
                     .collect(),
             };
-            if self.reports.get(&ws.id) != Some(&report) {
+            if self.connected && self.rev != 0 && self.reports.get(&ws.id) != Some(&report) {
                 (self.send)(ClientMsg::ResizeReport(report.clone()));
                 self.reports.insert(ws.id, report);
             }
@@ -613,6 +619,32 @@ impl App {
             AppEvent::Input(e) if self.pending_cmd.is_some() => self.deferred_input.push_back(e),
             AppEvent::Input(e) => self.input(e),
             AppEvent::Server(message) => self.handle_message(message),
+            AppEvent::ServerReconnecting => {
+                self.connected = false;
+                let pending = self.pending_cmd.take().is_some();
+                self.deferred_input.clear();
+                for view in self.views.values_mut() {
+                    view.cancel_snapshot();
+                }
+                self.flash(
+                    if pending {
+                        "Reconnecting to daemon. Last command result unknown"
+                    } else {
+                        "Reconnecting to daemon"
+                    },
+                    true,
+                );
+            }
+            AppEvent::ServerReconnected { same_daemon } => {
+                self.connected = true;
+                self.rev = 0;
+                self.reports.clear();
+                if !same_daemon {
+                    self.views.clear();
+                    self.workspaces.clear();
+                    self.zoom.clear();
+                }
+            }
             AppEvent::ServerDisconnected => self.quit = true,
         }
     }
@@ -624,20 +656,55 @@ impl App {
                 workspaces,
                 panes,
             } if rev > self.rev => {
+                let resubscribe = self.rev == 0;
                 self.rev = rev;
-                self.apply_state(workspaces, panes);
+                self.apply_state(workspaces, panes, resubscribe);
             }
             ServerMsg::State { .. } => {}
-            ServerMsg::Output { pane, bytes, .. } | ServerMsg::Snapshot { pane, bytes, .. } => {
+            ServerMsg::Output {
+                pane,
+                offset,
+                bytes,
+            } => {
+                if let Some(p) = self.views.get_mut(&pane)
+                    && !p.apply_output(offset, &bytes)
+                {
+                    (self.send)(ClientMsg::Subscribe {
+                        panes: vec![Subscription {
+                            id: pane,
+                            resume: None,
+                        }],
+                    });
+                }
+            }
+            ServerMsg::Snapshot {
+                pane,
+                offset,
+                bytes,
+            } => {
                 if let Some(p) = self.views.get_mut(&pane) {
-                    p.parser.process(&bytes);
+                    p.apply_snapshot(offset, &bytes);
                 }
             }
             ServerMsg::SnapshotBegin {
-                pane, rows, cols, ..
+                pane,
+                epoch,
+                offset,
+                rows,
+                cols,
             } => {
                 if let Some(p) = self.views.get_mut(&pane) {
-                    p.reset_parser(rows, cols);
+                    p.begin_snapshot(Resume { epoch, offset }, rows, cols);
+                }
+            }
+            ServerMsg::Size {
+                pane,
+                epoch,
+                rows,
+                cols,
+            } => {
+                if let Some(p) = self.views.get_mut(&pane) {
+                    p.resize(epoch, rows, cols);
                 }
             }
             ServerMsg::Welcome { .. } => {}
@@ -691,7 +758,12 @@ impl App {
         }
     }
 
-    fn apply_state(&mut self, mut workspaces: Vec<WorkspaceMeta>, panes: Vec<PaneMeta>) {
+    fn apply_state(
+        &mut self,
+        mut workspaces: Vec<WorkspaceMeta>,
+        panes: Vec<PaneMeta>,
+        resubscribe: bool,
+    ) {
         let active = self.ws().map(|ws| ws.id);
         let layout_changed = !self
             .workspaces
@@ -702,15 +774,31 @@ impl App {
         self.views
             .retain(|id, _| workspaces.iter().any(|ws| ws.root.contains(*id)));
         let closed = self.views.len() < old_count;
+        let mut subscriptions = Vec::new();
         for meta in panes {
             match self.views.entry(meta.id) {
                 std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    entry.get_mut().apply_meta(meta)
+                    if resubscribe {
+                        subscriptions.push(Subscription {
+                            id: meta.id,
+                            resume: entry.get().resume(),
+                        });
+                    }
+                    entry.get_mut().apply_meta(meta);
                 }
                 std::collections::hash_map::Entry::Vacant(entry) => {
+                    subscriptions.push(Subscription {
+                        id: meta.id,
+                        resume: None,
+                    });
                     entry.insert(PaneView::new(meta));
                 }
             }
+        }
+        if !subscriptions.is_empty() {
+            (self.send)(ClientMsg::Subscribe {
+                panes: subscriptions,
+            });
         }
         // Keep local focus through a state message that was already queued
         // when focus moved. Spawned explicitly carries activation from IPC.
@@ -736,7 +824,7 @@ impl App {
         if closed && !self.workspaces.is_empty() {
             self.on_focus();
         }
-        if layout_changed {
+        if layout_changed || resubscribe {
             self.layout(self.area);
         }
     }

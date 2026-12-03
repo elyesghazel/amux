@@ -1,8 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::mpsc::Sender;
-use std::time::{Duration, Instant};
+use std::sync::mpsc::SyncSender;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ratatui::layout::Rect;
 
@@ -10,15 +9,17 @@ use crate::config::{Config, Preset};
 use crate::layout::{Node, PaneId, inner, workspace_name};
 use crate::proto::{
     AgentState, Command, NotifyMsg, PROTOCOL_VERSION, ResizeReport, RingKind, ServerMsg,
-    WorkspaceId, WorkspaceMeta,
+    Subscription, WorkspaceId, WorkspaceMeta,
 };
+use crate::transport;
 
 use super::claude::{self, ClaudeFiles};
-use super::listen::Client;
+use super::client::Client;
 use super::session::{Session, SpawnSpec};
 use super::{ClientId, ServerEvent};
 
 const DEFAULT_NOMINAL: Rect = Rect::new(0, 0, 160, 48);
+const OUTPUT_FRAME_BYTES: usize = 64 * 1024;
 
 pub(super) struct Workspace {
     id: WorkspaceId,
@@ -37,10 +38,12 @@ pub(super) struct Server {
     focused: Option<PaneId>,
     claude: ClaudeFiles,
     next_pane: PaneId,
-    events: Sender<ServerEvent>,
+    events: SyncSender<ServerEvent>,
     clients: HashMap<ClientId, Client>,
+    pending_output: HashMap<PaneId, Vec<u8>>,
     socket: PathBuf,
     env: String,
+    instance: String,
     last_info: Instant,
     rev: u64,
 }
@@ -48,7 +51,7 @@ pub(super) struct Server {
 impl Server {
     pub fn new(
         cfg: Config,
-        events: Sender<ServerEvent>,
+        events: SyncSender<ServerEvent>,
         socket: PathBuf,
         env: String,
         claude: ClaudeFiles,
@@ -61,9 +64,18 @@ impl Server {
             next_pane: 1,
             events,
             clients: HashMap::new(),
+            pending_output: HashMap::new(),
             focused: None,
             socket,
             env,
+            instance: format!(
+                "{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+            ),
             last_info: Instant::now() - Duration::from_secs(10),
             rev: 1,
         }
@@ -125,22 +137,35 @@ impl Server {
     }
 
     pub fn resize(&mut self, report: ResizeReport) {
-        let Some(ws) = self.workspaces.iter_mut().find(|ws| ws.id == report.ws) else {
+        let Some(wi) = self.workspaces.iter().position(|ws| ws.id == report.ws) else {
             return;
         };
-        ws.nominal = report.area.into();
+        self.workspaces[wi].nominal = report.area.into();
         let mut changed = false;
         for size in report.panes {
-            if ws.root.contains(size.id)
+            if self.workspaces[wi].root.contains(size.id)
                 && let Some(p) = self.panes.get_mut(&size.id)
+                && p.resize(size.rows, size.cols)
             {
-                let before = p.size;
-                p.resize(size.rows, size.cols);
-                changed |= p.size != before;
+                let (rows, cols) = p.size;
+                let epoch = p.epoch;
+                let now = Instant::now();
+                // Queue the resize at the same byte boundary that the server
+                // parser used, including bytes still awaiting coalescing.
+                self.flush_pane(size.id, now);
+                self.stream(
+                    size.id,
+                    &ServerMsg::Size {
+                        pane: size.id,
+                        rows,
+                        cols,
+                        epoch,
+                    },
+                    now,
+                );
+                changed = true;
             }
         }
-        // The size reaches the client between the same two Output messages
-        // that bracketed the resize on the server.
         if changed {
             self.publish_state();
         }
@@ -230,19 +255,28 @@ impl Server {
                 version: env!("CARGO_PKG_VERSION").into(),
                 env: self.env.clone(),
                 client_id: id,
+                instance: self.instance.clone(),
             },
         );
         self.send_to(id, self.state_message());
-        // The actor enqueues state and snapshots before handling queued PTY output.
-        // Build snapshots one at a time so an overflowing client costs no more work.
-        let panes: Vec<_> = self.panes.keys().copied().collect();
+    }
+
+    pub fn subscribe(&mut self, id: ClientId, panes: Vec<Subscription>) {
+        let Some(client) = self.clients.get_mut(&id) else {
+            return;
+        };
         for pane in panes {
-            if !self.clients.contains_key(&id) {
-                break;
+            if self.panes.contains_key(&pane.id) {
+                client.subscribe(pane.id, pane.resume);
             }
-            let (header, snapshot) = self.panes.get_mut(&pane).unwrap().snapshot();
-            self.send_to(id, header);
-            self.send_to(id, snapshot);
+        }
+    }
+
+    pub fn unsubscribe(&mut self, id: ClientId, panes: Vec<PaneId>) {
+        if let Some(client) = self.clients.get_mut(&id) {
+            for pane in panes {
+                client.unsubscribe(pane);
+            }
         }
     }
 
@@ -259,17 +293,21 @@ impl Server {
     }
 
     pub fn send_to(&mut self, id: ClientId, message: ServerMsg) {
-        if let Some(client) = self.clients.get(&id)
-            && client.queue.try_send(Arc::new(message)).is_err()
+        if let Some(client) = self.clients.get_mut(&id)
+            && let Ok(frame) = transport::encode_server(&message)
         {
-            self.detach(id);
+            client.control(&message, &frame);
         }
     }
 
     fn send(&mut self, message: ServerMsg) {
-        let message = Arc::new(message);
-        self.clients
-            .retain(|_, client| client.queue.try_send(Arc::clone(&message)).is_ok());
+        if !self.clients.is_empty()
+            && let Ok(frame) = transport::encode_server(&message)
+        {
+            for client in self.clients.values_mut() {
+                client.control(&message, &frame);
+            }
+        }
     }
 
     pub(super) fn publish_state(&mut self) {
@@ -430,6 +468,10 @@ impl Server {
 
     pub fn close_pane(&mut self, id: PaneId) {
         let Some(wi) = self.ws_of(id) else { return };
+        self.pending_output.remove(&id);
+        for client in self.clients.values_mut() {
+            client.unsubscribe(id);
+        }
         if let Some(mut p) = self.panes.remove(&id) {
             p.kill();
         }
@@ -504,13 +546,12 @@ impl Server {
             p.set_ring(RingKind::Attention, message.clone());
             changed = true;
         }
-        let offset = p.offset;
         if !self.clients.is_empty() {
-            self.send(ServerMsg::Output {
-                pane: id,
-                offset,
-                bytes,
-            });
+            let pending = self.pending_output.entry(id).or_default();
+            pending.extend(bytes);
+            if pending.len() >= OUTPUT_FRAME_BYTES {
+                self.flush_streams(Instant::now());
+            }
         }
         if changed {
             self.publish_state();
@@ -520,7 +561,61 @@ impl Server {
         }
     }
 
+    fn stream(&mut self, pane: PaneId, message: &ServerMsg, now: Instant) {
+        let frame = transport::encode_server(message).unwrap();
+        for client in self.clients.values_mut() {
+            client.stream(pane, &frame, now);
+        }
+    }
+
+    fn flush_pane(&mut self, pane: PaneId, now: Instant) {
+        if let Some(bytes) = self.pending_output.remove(&pane) {
+            self.stream(
+                pane,
+                &ServerMsg::Output {
+                    pane,
+                    offset: self.panes[&pane].offset,
+                    bytes,
+                },
+                now,
+            );
+        }
+    }
+
+    pub fn flush_streams(&mut self, now: Instant) {
+        self.clients.retain(|_, client| !client.timed_out(now));
+        for (pane, bytes) in std::mem::take(&mut self.pending_output) {
+            self.stream(
+                pane,
+                &ServerMsg::Output {
+                    pane,
+                    offset: self.panes[&pane].offset,
+                    bytes,
+                },
+                now,
+            );
+        }
+        for client in self.clients.values_mut() {
+            client.expire(now);
+            for (&pane, session) in &mut self.panes {
+                if !client.can_recover() {
+                    break;
+                }
+                let Some(resume) = client.pending(pane) else {
+                    continue;
+                };
+                if let Some(bytes) = resume.and_then(|resume| session.replay(resume)) {
+                    client.replay(pane, bytes, session.offset);
+                } else if let Some((begin, body)) = session.snapshot() {
+                    client.snapshot(pane, &begin, &body);
+                }
+            }
+            client.dispatch();
+        }
+    }
+
     pub fn exited(&mut self, id: PaneId) {
+        self.flush_pane(id, Instant::now());
         let Some(p) = self.panes.get_mut(&id) else {
             return;
         };

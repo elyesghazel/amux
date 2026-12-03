@@ -2,13 +2,16 @@
 
 use std::io;
 use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use tungstenite::{Error, Message, WebSocket};
 
+use crate::event::AppEvent;
 use crate::layout::PaneId;
 use crate::proto::{ClientMsg, PROTOCOL_VERSION, ServerMsg};
 
@@ -39,7 +42,7 @@ fn binary_parts(frame: &[u8]) -> Result<(u8, PaneId, u64, Vec<u8>)> {
     Ok((frame[0], pane, offset, frame[HEADER_LEN..].to_vec()))
 }
 
-fn encode_client(message: &ClientMsg) -> Result<Message> {
+pub fn encode_client(message: &ClientMsg) -> Result<Message> {
     match message {
         ClientMsg::Input { pane, bytes } => Ok(binary_frame(INPUT, *pane, 0, bytes)),
         _ => text_frame(message),
@@ -93,7 +96,7 @@ pub fn decode_server(message: Message) -> Result<ServerMsg> {
     }
 }
 
-pub fn open_client(stream: UnixStream, env: &str) -> Result<WebSocket<UnixStream>> {
+pub fn open_client(stream: UnixStream, env: &str) -> Result<(WebSocket<UnixStream>, String)> {
     stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
     let (mut socket, _) = tungstenite::client("ws://localhost/", stream)
@@ -105,7 +108,10 @@ pub fn open_client(stream: UnixStream, env: &str) -> Result<WebSocket<UnixStream
     })?)?;
     match decode_server(socket.read().context("waiting for daemon welcome")?)? {
         ServerMsg::Welcome {
-            proto, env: actual, ..
+            proto,
+            env: actual,
+            instance,
+            ..
         } => {
             ensure!(
                 proto == PROTOCOL_VERSION,
@@ -115,31 +121,76 @@ pub fn open_client(stream: UnixStream, env: &str) -> Result<WebSocket<UnixStream
                 env == actual,
                 "connected to environment '{actual}', expected '{env}'"
             );
+            Ok((socket, instance))
         }
         ServerMsg::Error { message } => bail!("{message}"),
         _ => bail!("expected a welcome from the daemon"),
     }
-    Ok(socket)
 }
 
 pub fn attach(
     stream: UnixStream,
     env: &str,
-) -> Result<(impl Fn(ClientMsg) + use<>, Receiver<ServerMsg>)> {
-    let socket = open_client(stream, env)?;
-    let (send, outgoing) = mpsc::channel();
-    let (incoming, messages) = mpsc::channel();
+    path: PathBuf,
+) -> Result<(impl Fn(ClientMsg) + use<>, Receiver<AppEvent>)> {
+    let (mut socket, mut instance) = open_client(stream, env)?;
+    let (send, mut outgoing) = mpsc::channel();
+    let active = Arc::new(Mutex::new(Some(send)));
+    let client = Arc::downgrade(&active);
+    let env = env.to_owned();
+    let (incoming, messages) = mpsc::sync_channel(64);
     std::thread::spawn(move || {
-        let _ = pump(
-            socket,
-            outgoing,
-            |message: ClientMsg| encode_client(&message),
-            |frame| Ok(incoming.send(decode_server(frame)?).is_ok()),
-        );
+        loop {
+            let _ = pump(socket, outgoing, |frame| {
+                Ok(incoming
+                    .send(AppEvent::Server(decode_server(frame)?))
+                    .is_ok())
+            });
+            if let Some(client) = client.upgrade() {
+                *client.lock().unwrap() = None;
+            } else {
+                return;
+            }
+            if incoming.send(AppEvent::ServerReconnecting).is_err() {
+                return;
+            }
+            // Reattach to the running daemon, without auto-starting a new one
+            // if it deliberately shut down (e.g. after the last pane closed).
+            let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+            loop {
+                if let Ok(stream) = UnixStream::connect(&path)
+                    && let Ok((next, next_instance)) = open_client(stream, &env)
+                {
+                    let same_daemon = instance == next_instance;
+                    instance = next_instance;
+                    socket = next;
+                    let (send, receive) = mpsc::channel();
+                    outgoing = receive;
+                    let Some(client) = client.upgrade() else {
+                        return;
+                    };
+                    *client.lock().unwrap() = Some(send);
+                    if incoming
+                        .send(AppEvent::ServerReconnected { same_daemon })
+                        .is_err()
+                    {
+                        return;
+                    }
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    let _ = incoming.send(AppEvent::ServerDisconnected);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
     });
     Ok((
         move |message| {
-            let _ = send.send(message);
+            if let Some(send) = active.lock().unwrap().as_ref() {
+                let _ = send.send(message);
+            }
         },
         messages,
     ))
@@ -147,17 +198,16 @@ pub fn attach(
 
 // One thread owns both halves of the WebSocket, including its control frames.
 // Give reads a chance between write batches, even during heavy PTY output.
-pub fn pump<T>(
+fn pump(
     mut socket: WebSocket<UnixStream>,
-    outgoing: Receiver<T>,
-    encode: impl Fn(T) -> Result<Message>,
+    outgoing: Receiver<ClientMsg>,
     mut receive: impl FnMut(Message) -> Result<bool>,
 ) -> Result<()> {
     socket.get_mut().set_read_timeout(Some(READ_INTERVAL))?;
     loop {
         for _ in 0..32 {
             match outgoing.try_recv() {
-                Ok(message) => socket.send(encode(message)?)?,
+                Ok(message) => socket.send(encode_client(&message)?)?,
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return Ok(()),
             }

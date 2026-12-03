@@ -1,17 +1,20 @@
 //! One pane: a PTY, the process in it and the vt100 screen it draws on.
 
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::SyncSender;
 use std::time::{Instant, SystemTime};
 
 use anyhow::{Context, Result};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
-use crate::proto::{AgentState, PaneMeta, Ring, RingKind, ServerMsg};
+use crate::proto::{AgentState, PaneMeta, Resume, Ring, RingKind, ServerMsg};
 
 use super::ServerEvent;
 use crate::layout::PaneId;
+
+const REPLAY_BYTES: usize = 1024 * 1024;
 
 /// Collects what the vt100 parser reports while processing output.
 #[derive(Default)]
@@ -19,6 +22,7 @@ pub struct Callbacks {
     pub bell: bool,
     pub title: Option<String>,
     pub cwd: Option<PathBuf>,
+    synchronized: bool,
     /// (title, body) from OSC 9 / 99 / 777
     pub notes: Vec<(String, String)>,
 }
@@ -59,6 +63,25 @@ impl vt100::Callbacks for Callbacks {
         self.title = Some(s(title));
     }
 
+    fn unhandled_csi(
+        &mut self,
+        _: &mut vt100::Screen,
+        first: Option<u8>,
+        second: Option<u8>,
+        params: &[&[u16]],
+        action: char,
+    ) {
+        // vt100's escape parser handles sequences split across PTY reads and
+        // distinguishes DEC mode changes from bytes inside control strings.
+        if first == Some(b'?')
+            && second.is_none()
+            && matches!(action, 'h' | 'l')
+            && params.contains(&&[2026][..])
+        {
+            self.synchronized = action == 'h';
+        }
+    }
+
     fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
         match params {
             // OSC 9;4;... is ConEmu progress, not a notification.
@@ -84,6 +107,9 @@ pub struct Session {
     scrollback: usize,
     pub parser: vt100::Parser<Callbacks>,
     pub offset: u64,
+    pub epoch: u32,
+    replay: VecDeque<u8>,
+    epoch_base: Option<Vec<u8>>,
     writer: Box<dyn Write + Send>,
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
@@ -127,7 +153,7 @@ impl Session {
         rows: u16,
         cols: u16,
         scrollback: usize,
-        tx: Sender<ServerEvent>,
+        tx: SyncSender<ServerEvent>,
     ) -> Result<Self> {
         let (rows, cols) = (rows.max(2), cols.max(2));
         let pty = native_pty_system();
@@ -199,6 +225,9 @@ impl Session {
             scrollback,
             parser,
             offset: 0,
+            epoch: 0,
+            replay: VecDeque::new(),
+            epoch_base: Some(Vec::new()),
             writer,
             master: pair.master,
             child,
@@ -230,26 +259,57 @@ impl Session {
         let _ = self.writer.flush();
     }
 
-    pub fn resize(&mut self, rows: u16, cols: u16) {
+    pub fn resize(&mut self, rows: u16, cols: u16) -> bool {
         let (rows, cols) = (rows.max(2), cols.max(2));
         if (rows, cols) == self.size {
-            return;
+            return false;
+        }
+        if self.exited.is_none()
+            && self
+                .master
+                .resize(PtySize {
+                    rows,
+                    cols,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .is_err()
+        {
+            return false;
         }
         self.size = (rows, cols);
         self.parser
             .set_size(rows.try_into().unwrap(), cols.try_into().unwrap());
-        let _ = self.master.resize(PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        });
+        self.epoch = self.epoch.wrapping_add(1);
+        self.replay.clear();
+        self.epoch_base = if self.parser.callbacks().synchronized {
+            None
+        } else {
+            let base = self.format_screen();
+            (base.len() <= REPLAY_BYTES).then_some(base)
+        };
+        true
     }
 
     /// Feed output into the screen. Returns notifications and whether the title or directory changed.
     pub fn process(&mut self, bytes: &[u8]) -> (bool, Vec<(String, String)>, bool) {
         self.parser.process(bytes);
         self.offset += bytes.len() as u64;
+        if self.replay.capacity() == 0 {
+            self.replay = VecDeque::with_capacity(REPLAY_BYTES);
+        }
+        let bytes = if bytes.len() > REPLAY_BYTES {
+            self.epoch_base = None;
+            &bytes[bytes.len() - REPLAY_BYTES..]
+        } else {
+            bytes
+        };
+        let overflow = (self.replay.len() + bytes.len()).saturating_sub(REPLAY_BYTES);
+        if overflow != 0 {
+            self.epoch_base = None;
+            self.replay.drain(..overflow);
+        }
+        self.replay.extend(bytes);
         self.last_output = Some(Instant::now());
         let cb = self.parser.callbacks_mut();
         let bell = std::mem::take(&mut cb.bell);
@@ -266,7 +326,55 @@ impl Session {
         (bell, notes, changed)
     }
 
-    pub fn snapshot(&mut self) -> (ServerMsg, ServerMsg) {
+    pub fn replay(&self, resume: Resume) -> Option<Vec<u8>> {
+        let oldest = self.offset - self.replay.len() as u64;
+        (resume.epoch == self.epoch && (oldest..=self.offset).contains(&resume.offset)).then(|| {
+            self.replay
+                .range((resume.offset - oldest) as usize..)
+                .copied()
+                .collect()
+        })
+    }
+
+    pub fn snapshot(&mut self) -> Option<(ServerMsg, ServerMsg)> {
+        if self.parser.callbacks().synchronized {
+            return None;
+        }
+        let screen = self.parser.screen();
+        let history_fits = self.scrollback <= 2_000
+            || (!screen.alternate_screen() && screen.scrollback_len() <= 2_000);
+        let bytes = if let Some(base) = &self.epoch_base
+            && history_fits
+        {
+            // A resized epoch starts with a checkpoint of both terminal grids.
+            // Replay preserves control sequences the formatted screen omits.
+            let mut bytes = Vec::with_capacity(base.len() + self.replay.len());
+            let (left, right) = self.replay.as_slices();
+            bytes.extend_from_slice(base);
+            bytes.extend_from_slice(left);
+            bytes.extend_from_slice(right);
+            bytes
+        } else {
+            self.format_screen()
+        };
+        let (rows, cols) = self.size;
+        Some((
+            ServerMsg::SnapshotBegin {
+                pane: self.id,
+                epoch: self.epoch,
+                offset: self.offset,
+                rows,
+                cols,
+            },
+            ServerMsg::Snapshot {
+                pane: self.id,
+                offset: self.offset,
+                bytes,
+            },
+        ))
+    }
+
+    fn format_screen(&mut self) -> Vec<u8> {
         let (rows, cols) = self.size;
         let screen = self.parser.screen_mut();
         let mut bytes = Vec::new();
@@ -292,20 +400,7 @@ impl Session {
             );
             bytes.push(b'\x07');
         }
-        (
-            ServerMsg::SnapshotBegin {
-                pane: self.id,
-                epoch: 0,
-                offset: self.offset,
-                rows,
-                cols,
-            },
-            ServerMsg::Snapshot {
-                pane: self.id,
-                offset: self.offset,
-                bytes,
-            },
-        )
+        bytes
     }
 
     pub fn reap(&mut self) -> u32 {

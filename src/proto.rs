@@ -11,7 +11,21 @@ use crate::config::Config;
 use crate::layout::{Dir, Node, PaneId, Split};
 
 pub type WorkspaceId = u32;
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resume {
+    pub epoch: u32,
+    /// Exclusive end of the last PTY output applied by the client.
+    pub offset: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Subscription {
+    pub id: PaneId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<Resume>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Area {
@@ -96,6 +110,12 @@ pub enum ClientMsg {
         pane: PaneId,
         bytes: Vec<u8>,
     },
+    Subscribe {
+        panes: Vec<Subscription>,
+    },
+    Unsubscribe {
+        panes: Vec<PaneId>,
+    },
     ResizeReport(ResizeReport),
     Focus {
         pane: PaneId,
@@ -126,6 +146,7 @@ pub enum ServerMsg {
         version: String,
         env: String,
         client_id: u64,
+        instance: String,
     },
     State {
         rev: u64,
@@ -135,12 +156,13 @@ pub enum ServerMsg {
     #[serde(skip)]
     Output {
         pane: PaneId,
+        /// Exclusive end of these PTY bytes.
         offset: u64,
         bytes: Vec<u8>,
     },
     SnapshotBegin {
         pane: PaneId,
-        epoch: u64,
+        epoch: u32,
         offset: u64,
         rows: u16,
         cols: u16,
@@ -150,6 +172,12 @@ pub enum ServerMsg {
         pane: PaneId,
         offset: u64,
         bytes: Vec<u8>,
+    },
+    Size {
+        pane: PaneId,
+        rows: u16,
+        cols: u16,
+        epoch: u32,
     },
     Error {
         message: String,

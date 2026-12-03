@@ -201,7 +201,7 @@ fn real_main() -> Result<()> {
 
     let env = ipc::selected_env()?;
     let stream = ipc::connect_or_start(&env)?;
-    let (send, messages) = transport::attach(stream, &env)?;
+    let (send, messages) = transport::attach(stream, &env, ipc::socket_path(&env))?;
     let mut app = App::new(cfg, send);
     if let Some(w) = cfg_warning {
         app.flash(w, true);
@@ -263,7 +263,7 @@ fn restore_terminal(enhanced: bool) {
 #[cfg(unix)]
 fn run(
     app: &mut App,
-    messages: mpsc::Receiver<ServerMsg>,
+    messages: mpsc::Receiver<AppEvent>,
     start_preset: &str,
     argv: Option<Vec<String>>,
 ) -> Result<()> {
@@ -272,38 +272,41 @@ fn run(
 
     let size = terminal.size()?;
     app.layout(Rect::new(0, 0, size.width, size.height));
-    let initial_state = messages.recv()?;
-    let ServerMsg::State { workspaces, .. } = &initial_state else {
+    let AppEvent::Server(initial_state @ ServerMsg::State { .. }) = messages.recv()? else {
         anyhow::bail!("expected initial state from the daemon");
     };
-    let empty = workspaces.is_empty();
+    let empty =
+        matches!(&initial_state, ServerMsg::State { workspaces, .. } if workspaces.is_empty());
     app.handle_message(initial_state);
     if empty {
         let startup_id = app.start_workspace(start_preset, argv);
         loop {
-            let message = messages.recv()?;
-            if let ServerMsg::Reply { id, result } = &message
+            let event = messages.recv()?;
+            if let AppEvent::Server(ServerMsg::Reply { id, result }) = &event
                 && *id == startup_id
             {
                 if let Err(error) = result {
                     anyhow::bail!("could not start '{start_preset}': {error}");
                 }
-                app.handle_message(message);
+                app.handle(event);
                 break;
             }
-            app.handle_message(message);
+            let reconnecting = matches!(&event, AppEvent::ServerReconnecting);
+            app.handle(event);
+            if reconnecting {
+                break;
+            }
         }
     }
 
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(64);
     let messages_tx = tx.clone();
     std::thread::spawn(move || {
-        for message in messages {
-            if messages_tx.send(AppEvent::Server(message)).is_err() {
+        for event in messages {
+            if messages_tx.send(event).is_err() {
                 return;
             }
         }
-        let _ = messages_tx.send(AppEvent::ServerDisconnected);
     });
     std::thread::spawn(move || {
         while let Ok(ev) = crossterm::event::read() {

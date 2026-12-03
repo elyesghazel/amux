@@ -1,35 +1,29 @@
 //! One local socket for WebSocket attachments and legacy line-JSON requests.
 
 use std::io::{self, BufRead, BufReader, Write};
-use std::net::Shutdown;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender, SyncSender};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
+use tungstenite::{Error, Message};
 
 use crate::ipc;
 use crate::proto::{ClientMsg, NotifyMsg, PROTOCOL_VERSION, Request, ServerMsg};
 use crate::transport::{self, HANDSHAKE_TIMEOUT};
 
+use super::client::{CLIENT_TIMEOUT, Client};
 use super::{ClientId, ServerEvent};
 
-pub struct Client {
-    pub queue: SyncSender<Arc<ServerMsg>>,
-    socket: UnixStream,
-}
-
-impl Drop for Client {
-    fn drop(&mut self) {
-        let _ = self.socket.shutdown(Shutdown::Both);
-    }
-}
+const SOCKET_POLL: Duration = Duration::from_millis(2);
+const PING_INTERVAL: Duration = Duration::from_secs(10);
 
 pub struct Listener {
     path: Option<PathBuf>,
@@ -56,7 +50,7 @@ impl Drop for Listener {
 }
 
 /// The daemon holds its lifetime lock through bind, service and unlink.
-pub fn listen(path: &Path, events: Sender<ServerEvent>) -> Result<Listener> {
+pub fn listen(path: &Path, events: SyncSender<ServerEvent>) -> Result<Listener> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) => {
             ensure!(
@@ -123,7 +117,11 @@ pub fn listen(path: &Path, events: Sender<ServerEvent>) -> Result<Listener> {
     })
 }
 
-fn serve_connection(stream: UnixStream, id: ClientId, events: &Sender<ServerEvent>) -> Result<()> {
+fn serve_connection(
+    stream: UnixStream,
+    id: ClientId,
+    events: &SyncSender<ServerEvent>,
+) -> Result<()> {
     stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
     match first_byte(&stream)? {
@@ -177,7 +175,7 @@ fn same_user(stream: &UnixStream) -> bool {
     rc == 0 && uid == ipc::uid()
 }
 
-fn legacy(mut stream: UnixStream, events: &Sender<ServerEvent>) -> Result<()> {
+fn legacy(mut stream: UnixStream, events: &SyncSender<ServerEvent>) -> Result<()> {
     let mut line = String::new();
     if BufReader::new(&stream).read_line(&mut line)? == 0 {
         return Ok(());
@@ -205,7 +203,7 @@ fn legacy(mut stream: UnixStream, events: &Sender<ServerEvent>) -> Result<()> {
     Ok(())
 }
 
-fn websocket(stream: UnixStream, id: ClientId, events: &Sender<ServerEvent>) -> Result<()> {
+fn websocket(stream: UnixStream, id: ClientId, events: &SyncSender<ServerEvent>) -> Result<()> {
     let mut socket = tungstenite::accept(stream)
         .map_err(|error| anyhow::anyhow!("WebSocket upgrade: {error}"))?;
     let hello = transport::decode_client(socket.read()?)?;
@@ -222,24 +220,80 @@ fn websocket(stream: UnixStream, id: ClientId, events: &Sender<ServerEvent>) -> 
         return Ok(());
     }
 
-    let (queue, outgoing) = mpsc::sync_channel(256);
-    let client = Client {
-        queue,
-        socket: socket.get_ref().try_clone()?,
-    };
+    socket.get_ref().set_write_timeout(Some(CLIENT_TIMEOUT))?;
+    let (queue, outgoing) = mpsc::sync_channel(1);
+    // Keep write credits outside the actor's PTY event queue. A flood can
+    // otherwise delay feedback even for a writer that drains immediately.
+    let ready = Arc::new(AtomicBool::new(true));
+    let client = Client::new(socket.get_ref().try_clone()?, queue, Arc::clone(&ready));
     if events.send(ServerEvent::Attach(id, client)).is_err() {
         return Ok(());
     }
-    let result = transport::pump(
-        socket,
-        outgoing,
-        |message: Arc<ServerMsg>| transport::encode_server(&message),
-        |frame| {
-            Ok(events
-                .send(ServerEvent::Client(id, transport::decode_client(frame)?))
-                .is_ok())
-        },
-    );
+    let result = (|| -> Result<()> {
+        let mut pending_reply = None;
+        let mut last_pong = Instant::now();
+        let mut next_ping = last_pong + PING_INTERVAL;
+        loop {
+            let now = Instant::now();
+            if now.duration_since(last_pong) >= CLIENT_TIMEOUT {
+                return Ok(());
+            }
+            if now >= next_ping {
+                socket.send(Message::Ping(Default::default()))?;
+                next_ping = now + PING_INTERVAL;
+            }
+
+            match outgoing.recv_timeout(SOCKET_POLL) {
+                Ok(packet) => {
+                    socket.send(packet.frame)?;
+                    if let Some(body) = packet.body {
+                        socket.send(body)?;
+                    }
+                    if packet.reply == pending_reply {
+                        pending_reply = None;
+                    }
+                    ready.store(true, Ordering::Release);
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            // Read only one reply-bearing request at a time. This bounds
+            // reliable replies when a connection sends but stops reading.
+            if pending_reply.is_some() {
+                continue;
+            }
+            // An empty input socket must not add a read timeout to every
+            // output frame. The blocking write timeout applies to sends.
+            socket.get_ref().set_nonblocking(true)?;
+            let frame = socket.read();
+            socket.get_ref().set_nonblocking(false)?;
+            match frame {
+                Ok(frame @ (Message::Text(_) | Message::Binary(_))) => {
+                    let message = transport::decode_client(frame)?;
+                    pending_reply = match &message {
+                        ClientMsg::Cmd { id, .. } | ClientMsg::Request { id, .. } => Some(*id),
+                        _ => None,
+                    };
+                    if events.send(ServerEvent::Client(id, message)).is_err() {
+                        return Ok(());
+                    }
+                }
+                Ok(Message::Pong(_)) => last_pong = Instant::now(),
+                Ok(Message::Ping(_)) => socket.flush()?,
+                Ok(Message::Close(_)) => {
+                    let _ = socket.flush();
+                    return Ok(());
+                }
+                Ok(_) => {}
+                Err(Error::Io(error))
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    })();
     let _ = events.send(ServerEvent::Detach(id));
     result
 }
