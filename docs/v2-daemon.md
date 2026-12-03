@@ -70,6 +70,7 @@ WebSocket everywhere: tokio-tungstenite over a `UnixStream` locally, axum on TCP
   - `focus{pane, window_focused}`, `ack_ring{pane}`
   - `cmd{op: new_workspace|split|close|rename|resize_split|set_ratio|zoom_hint|launch}`; `set_ratio{ws, path, ratio}` sets one split's ratio for drag-to-resize, `path` walking from the workspace root with one `a` or `b` per step (ratio clamped to 0.1..0.9, an unknown workspace or a path that doesn't end on a split is an error reply)
   - `request{id, req: proto::Request}`: the existing spawn/list/read/send/close/notify
+    - `presets` answers `{ok, presets:[{name, command}], default}` for a client's new-workspace menu. An older daemon answers it with an error reply, which clients treat as "default preset only".
   - `config_get`, `config_set`
 - Daemon to client:
   - `welcome{proto, version, env, client_id}`

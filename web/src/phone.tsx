@@ -1,5 +1,5 @@
-// Below 720 px: the inbox first, the agent tree, and one terminal at a time
-// with a key bar for the keys a phone keyboard lacks.
+// Below 720 px: the inbox first, the overview, the agent tree, and one
+// terminal at a time with a key bar for the keys a phone keyboard lacks.
 
 import { type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
 import { type InboxItem, type ProjectView, activity, activityLabel } from "./model";
@@ -7,7 +7,7 @@ import { PaneBox, type PaneHost } from "./panes";
 import type { PaneId, PaneMeta } from "./protocol";
 import { AgentTree } from "./sidebar";
 
-export type PhoneView = "inbox" | "agents" | "term";
+export type PhoneView = "inbox" | "overview" | "agents" | "term";
 
 interface PhoneProps {
   view: PhoneView;
@@ -25,8 +25,11 @@ interface PhoneProps {
   onOpen(pane: PaneId): void;
   onWorkspace(ws: number): void;
   inbox: ReactNode;
+  overview: ReactNode;
+  onPalette(): void;
   banners: ReactNode;
   footer: ReactNode;
+  dialogs: ReactNode;
 }
 
 export type Key = "esc" | "tab" | "up" | "down" | "left" | "right" | "enter";
@@ -48,6 +51,7 @@ export function Phone(props: PhoneProps) {
   const { view, current } = props;
   const tabs: { id: PhoneView; label: string; count?: number }[] = [
     { id: "inbox", label: "Inbox", count: props.items.length },
+    { id: "overview", label: "Overview" },
     { id: "agents", label: "Agents" },
     { id: "term", label: "Terminal" },
   ];
@@ -70,10 +74,14 @@ export function Phone(props: PhoneProps) {
             </button>
           ))}
         </nav>
+        <button type="button" className="menu" aria-label="Commands" onClick={props.onPalette}>
+          Menu
+        </button>
       </header>
       {props.banners}
 
       {view === "inbox" && props.inbox}
+      {view === "overview" && props.overview}
 
       {view === "agents" && (
         <div className="phone-agents">
@@ -140,6 +148,7 @@ export function Phone(props: PhoneProps) {
           )}
         </div>
       )}
+      {props.dialogs}
     </div>
   );
 }

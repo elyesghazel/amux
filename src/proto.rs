@@ -388,6 +388,9 @@ pub enum Request {
     Notify(NotifyMsg),
     Spawn(SpawnReq),
     List,
+    /// The configured presets and the default one, for a client's
+    /// new-workspace menu.
+    Presets,
     Read {
         #[serde(default)]
         from: Option<u32>,

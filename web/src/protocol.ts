@@ -63,6 +63,12 @@ export type ServerMsg =
   | { t: "exited"; pane: PaneId; code: number };
 
 export type Command =
+  | {
+      op: "new_workspace";
+      preset: string;
+      cwd_from: PaneId | null;
+      area: { width: number; height: number };
+    }
   | { op: "set_ratio"; ws: number; path: string; ratio: number }
   | { op: "close"; pane: PaneId }
   | { op: "rename"; ws: number; name: string | null };
@@ -70,7 +76,14 @@ export type Command =
 /** The control requests a browser uses (`proto::Request`), always as the user. */
 export type Request =
   | { op: "read"; pane: PaneId; lines?: number }
-  | { op: "send"; pane: PaneId; text: string; enter: boolean };
+  | { op: "send"; pane: PaneId; text: string; enter: boolean }
+  | { op: "presets" };
+
+/** The `presets` reply. */
+export interface Presets {
+  presets: { name: string; command: string[] }[];
+  default: string;
+}
 
 /** serde's `Result<Value, String>`. */
 export type ReplyResult = { Ok: unknown } | { Err: string };

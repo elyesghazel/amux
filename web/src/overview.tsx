@@ -1,0 +1,134 @@
+// Every agent in every workspace on one page, the ones that need you first,
+// with what each said last. The daemon reports state, the last message and
+// the ring; plan progress and context use are not in its state yet, so they
+// are not shown.
+
+import { type InboxActions } from "./inbox";
+import {
+  type Activity,
+  type ProjectView,
+  activity,
+  activityLabel,
+  basename,
+  byUrgency,
+  ringTime,
+} from "./model";
+import type { PaneMeta } from "./protocol";
+
+interface Card {
+  pane: PaneMeta;
+  activity: Activity;
+  where: string;
+  parent: string | null;
+}
+
+const order: Activity[] = ["needs", "working", "done", "idle", "exited"];
+
+export function overviewCards(projects: ProjectView[]): Card[] {
+  return projects
+    .flatMap((project) =>
+      project.workspaces.flatMap((w) =>
+        w.agents.map(({ pane }) => {
+          const parent = w.agents.find((a) => a.pane.id === pane.parent)?.pane.title ?? null;
+          const where = project.key ? `${project.label} / ${w.label}` : w.label;
+          return { pane, activity: activity(pane), where, parent };
+        }),
+      ),
+    )
+    .sort((a, b) => byUrgency(a.activity, b.activity) || ringTime(b.pane) - ringTime(a.pane));
+}
+
+interface OverviewProps {
+  projects: ProjectView[];
+  live: boolean;
+  actions: InboxActions;
+}
+
+export function Overview({ projects, live, actions }: OverviewProps) {
+  const cards = overviewCards(projects);
+  if (!cards.length) {
+    return (
+      <div className="overview">
+        <p className="empty muted">No agents yet.</p>
+      </div>
+    );
+  }
+  const groups = order
+    .map((a) => ({ activity: a, cards: cards.filter((c) => c.activity === a) }))
+    .filter((g) => g.cards.length);
+  return (
+    <div className="overview">
+      {groups.map((group) => (
+        <section key={group.activity} className={`group ${group.activity}`}>
+          <h2>
+            {activityLabel[group.activity]}
+            <span className="muted"> {group.cards.length}</span>
+          </h2>
+          <ul>
+            {group.cards.map((card) => (
+              <AgentCard key={card.pane.id} card={card} live={live} actions={actions} />
+            ))}
+          </ul>
+        </section>
+      ))}
+      <p className="note muted">
+        Plan progress and context use are not reported by the daemon yet.
+      </p>
+    </div>
+  );
+}
+
+function AgentCard({ card, live, actions }: { card: Card; live: boolean; actions: InboxActions }) {
+  const { pane } = card;
+  const message = pane.ring?.message || pane.last_message;
+  const details = [
+    pane.branch ? `on ${pane.branch}` : null,
+    // The folder, unless the workspace is already named after it.
+    pane.cwd && !card.where.endsWith(basename(pane.cwd)) ? basename(pane.cwd) : null,
+    card.parent ? `sub-agent of ${card.parent}` : null,
+    pane.exited !== null ? `exit ${pane.exited}` : null,
+  ].filter(Boolean);
+
+  function key(bytes: string) {
+    actions.keys(pane.id, bytes);
+    actions.dismiss(pane.id);
+  }
+
+  return (
+    <li className={`agent-card ${card.activity}`} data-pane={pane.id}>
+      <button type="button" className="card-head" onClick={() => actions.open(pane.id)}>
+        <span className="dot" aria-hidden="true" />
+        <span className="title">{pane.title}</span>
+        <span className="state">{activityLabel[card.activity]}</span>
+      </button>
+      <p className="where muted">{card.where}</p>
+      {message ? <p className="message">{message}</p> : <p className="message muted">No message yet.</p>}
+      {details.length > 0 && <p className="details muted">{details.join(" · ")}</p>}
+      {card.activity === "needs" && (
+        <div className="actions">
+          <button
+            type="button"
+            className="button primary"
+            disabled={!live}
+            title="Press Enter in the pane: accepts the highlighted option"
+            onClick={() => key("\r")}
+          >
+            Approve
+          </button>
+          <button
+            type="button"
+            className="button"
+            disabled={!live}
+            title="Press Esc in the pane: declines and stops the agent"
+            onClick={() => key("\x1b")}
+          >
+            Deny
+          </button>
+          <button type="button" className="button quiet" onClick={() => actions.open(pane.id)}>
+            Open
+          </button>
+        </div>
+      )}
+    </li>
+  );
+}

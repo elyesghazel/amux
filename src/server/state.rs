@@ -1214,6 +1214,30 @@ mod tests {
     }
 
     #[test]
+    fn presets_request_lists_names_commands_and_the_default() {
+        let mut f = fixture();
+        f.server.cfg.presets = vec![Preset {
+            name: "claude".into(),
+            command: vec!["claude".into()],
+            claude_hooks: true,
+            env: Default::default(),
+        }];
+        f.server.cfg.default_preset = "claude".into();
+        let reply = f.server.request(crate::proto::Request::Presets);
+        assert_eq!(
+            reply,
+            serde_json::json!({
+                "ok": true,
+                "presets": [{ "name": "claude", "command": ["claude"] }],
+                "default": "claude",
+            })
+        );
+        // The web client sends it as `{"op":"presets"}`.
+        let parsed: crate::proto::Request = serde_json::from_str(r#"{"op":"presets"}"#).unwrap();
+        assert!(matches!(parsed, crate::proto::Request::Presets));
+    }
+
+    #[test]
     fn set_ratio_command_moves_one_split_and_publishes_state() {
         let mut f = fixture();
         let ws = f.server.workspaces[0].id;

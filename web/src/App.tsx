@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Connection, type Status } from "./connection";
 import { Inbox, type InboxActions } from "./inbox";
-import { type Dismissal, buildTree, dismissal, inboxItems, workspaceOf } from "./model";
+import { type Dismissal, activity, activityLabel, buildTree, dismissal, inboxItems, workspaceOf } from "./model";
+import { Overview } from "./overview";
+import { Palette, type PaletteItem, Settings } from "./palette";
 import { PairForm, Unpaired, defaultLabel, takePairCode } from "./pair";
 import { Layout, type PaneHost } from "./panes";
 import { type Key, Phone, type PhoneView, ctrlChar, keyBytes } from "./phone";
@@ -11,12 +13,14 @@ import {
   type Command,
   type PaneId,
   type PaneMeta,
+  type Presets,
   type ReplyResult,
   type Request,
   type WorkspaceMeta,
   inputFrame,
   leaves,
 } from "./protocol";
+import { usePrefs } from "./prefs";
 import { Sidebar } from "./sidebar";
 import { type TermEvents, Terminals } from "./terminal";
 
@@ -85,11 +89,45 @@ function notificationPermission(): NotificationPermission | "unsupported" {
   return "Notification" in window ? Notification.permission : "unsupported";
 }
 
+type DeskView = "panes" | "inbox" | "overview";
+
+/** Ctrl+K and the zoom keys, ahead of xterm (capture phase) so a terminal
+ * with focus doesn't get them; the browser's own zoom is not touched. */
+function useShortcuts(handlers: { palette(): void; zoom(steps: number): void; zoomReset(): void }) {
+  const ref = useRef(handlers);
+  ref.current = handlers;
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      let act: (() => void) | null = null;
+      const key = event.key.toLowerCase();
+      if (key === "k" && !event.shiftKey) act = ref.current.palette;
+      else if (key === "=" || key === "+") act = () => ref.current.zoom(1);
+      else if (key === "-" || key === "_") act = () => ref.current.zoom(-1);
+      else if (key === "0") act = ref.current.zoomReset;
+      if (!act) return;
+      event.preventDefault();
+      event.stopPropagation();
+      act();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+}
+
 function Session({ name, onRetry }: { name: string; onRetry(): void }) {
   const phone = usePhone();
   useVisualViewport();
+  const prefs = usePrefs();
   const [phoneView, setPhoneView] = useState<PhoneView>("inbox");
-  const [deskView, setDeskView] = useState<"panes" | "inbox">("panes");
+  const [deskView, setDeskView] = useState<DeskView>("panes");
+  const [dialog, setDialog] = useState<"palette" | "settings" | null>(null);
+  const [presets, setPresets] = useState<Presets | null>(null);
+  const [pendingOpen, setPendingOpen] = useState<PaneId | null>(null);
+  const expectSpawn = useRef(false);
+  // Bumped by an explicit pick (palette, inbox, overview): focus that pane.
+  const [picked, setPicked] = useState(0);
+  const pickedPane = useRef<PaneId | null>(null);
   const [dismissed, setDismissed] = useState<Map<PaneId, Dismissal>>(new Map());
   const [ctrl, setCtrl] = useState(false);
   const ctrlRef = useRef(false);
@@ -227,6 +265,13 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
           case "ring":
             notify(message.pane, message.title, message.message);
             break;
+          case "spawned":
+            // The workspace this window just asked for: show it.
+            if (message.activate && expectSpawn.current) {
+              expectSpawn.current = false;
+              setPendingOpen(message.pane);
+            }
+            break;
           case "reply": {
             const resolve = pending.current.get(message.id);
             pending.current.delete(message.id);
@@ -288,6 +333,8 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       setFocusByWs((m) => new Map(m).set(ws.id, pane));
       setPhoneView("term");
       setDeskView("panes");
+      pickedPane.current = pane;
+      setPicked((n) => n + 1);
       // An explicit pick on a phone counts as having seen the ring.
       if (coarse && panes.get(pane)?.ring) conn.current?.send({ t: "ack_ring", pane, dismiss: true });
     },
@@ -300,6 +347,23 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     return () => window.removeEventListener("perch-open", open);
   }, [openPane]);
 
+  useEffect(() => {
+    if (pendingOpen === null || !workspaceOf(workspaces, pendingOpen)) return;
+    setPendingOpen(null);
+    openPane(pendingOpen);
+  }, [pendingOpen, workspaces, openPane]);
+
+  // After the render that shows the picked pane, so it wins over a dialog
+  // handing focus back. Phones don't, the keyboard would pop up.
+  useEffect(() => {
+    if (!picked || coarse) return;
+    const frame = requestAnimationFrame(() => {
+      const pane = pickedPane.current;
+      if (pane !== null) terms.get(pane)?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [picked, terms]);
+
   // Keep a valid workspace selected, else the first.
   useEffect(() => {
     if (wsId !== null && workspaces.some((w) => w.id === wsId)) return;
@@ -308,6 +372,20 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
   }, [workspaces, wsId]);
 
   const live = status.kind === "live";
+
+  // Presets for the palette; an older daemon doesn't know the request.
+  useEffect(() => {
+    if (!live) return;
+    let stop = false;
+    request({ op: "presets" }).then((result) => {
+      if (stop) return;
+      const body = "Ok" in result ? (result.Ok as Partial<Presets> & { ok?: boolean }) : null;
+      setPresets(body?.ok && Array.isArray(body.presets) ? (body as Presets) : null);
+    });
+    return () => {
+      stop = true;
+    };
+  }, [live, request]);
 
   // Tell the daemon which pane this window looks at, and re-report sizes
   // when the workspace or the focus changes.
@@ -362,16 +440,16 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       terms,
       events,
       live,
-      fontSize: phone ? 12 : 13,
+      fontSize: Math.round((phone ? 12 : 13) * prefs.zoom),
       subscribe: (id) => conn.current?.send({ t: "subscribe", panes: [{ id }] }),
       unsubscribe: (id) => conn.current?.send({ t: "unsubscribe", panes: [id] }),
     }),
-    [terms, events, live, phone],
+    [terms, events, live, phone, prefs.zoom],
   );
 
   function focusPane(pane: PaneId) {
     if (wsId === null) return;
-    if (focusByWs.get(wsId) !== pane) setFocusByWs((m) => new Map(m).set(wsId, pane));
+    setFocusByWs((m) => (m.get(wsId) === pane ? m : new Map(m).set(wsId, pane)));
   }
 
   async function setRatio(path: string, ratio: number) {
@@ -388,6 +466,41 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     conn.current?.sendBinary(inputFrame(term.pane, bytes));
   }
 
+  /** The size a new workspace gets: the layout box in cells. */
+  function newArea() {
+    const box = layoutBox.current?.getBoundingClientRect();
+    const term = terms.all().find((t) => t.host.clientWidth > 0);
+    const dims = term?.proposed();
+    const fontSize = host.fontSize;
+    const cellW = term && dims ? term.host.clientWidth / dims.cols : fontSize * 0.6;
+    const cellH = term && dims ? term.host.clientHeight / dims.rows : fontSize * 1.2;
+    if (!box || box.width === 0) return { width: 100, height: 30 };
+    return {
+      width: Math.max(20, Math.floor(box.width / cellW)),
+      height: Math.max(10, Math.floor(box.height / cellH)),
+    };
+  }
+
+  async function newWorkspace(preset: string) {
+    expectSpawn.current = true;
+    const result = await command({ op: "new_workspace", preset, cwd_from: focused, area: newArea() });
+    if ("Err" in result) {
+      expectSpawn.current = false;
+      setNotice(result.Err);
+    }
+  }
+
+  function show(next: DeskView) {
+    setDeskView(next);
+    if (phone) setPhoneView(next === "panes" ? "term" : next === "inbox" ? "inbox" : "overview");
+  }
+
+  useShortcuts({
+    palette: () => setDialog((d) => (d === "palette" ? null : "palette")),
+    zoom: prefs.zoomBy,
+    zoomReset: prefs.zoomReset,
+  });
+
   async function enableNotifications() {
     try {
       setPermission(await Notification.requestPermission());
@@ -402,6 +515,68 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
 
   const current = focused !== null ? panes.get(focused) : undefined;
   const wsLabel = projects.flatMap((p) => p.workspaces).find((w) => w.ws.id === wsId)?.label;
+
+  const defaultPreset = presets?.default ?? "shell";
+  const paletteItems: PaletteItem[] = [
+    {
+      id: "new",
+      group: "New",
+      label: "New workspace",
+      hint: defaultPreset,
+      opens: true,
+      run: () => void newWorkspace(defaultPreset),
+    },
+    ...(presets?.presets ?? [])
+      .filter((p) => p.name !== defaultPreset)
+      .map((p) => ({
+        id: `preset-${p.name}`,
+        group: "New",
+        label: `New workspace with ${p.name}`,
+        hint: p.command.join(" ") || "shell",
+        opens: true,
+        run: () => void newWorkspace(p.name),
+      })),
+    ...projects.flatMap((project) =>
+      project.workspaces.flatMap((w) =>
+        w.agents.map(({ pane }) => ({
+          id: `pane-${pane.id}`,
+          group: "Go to",
+          label: pane.title,
+          hint: `${w.label} · ${activityLabel[activity(pane)]}`,
+          opens: true,
+          run: () => openPane(pane.id),
+        })),
+      ),
+    ),
+    { id: "overview", group: "View", label: "Overview", hint: "all agents", run: () => show("overview") },
+    { id: "inbox", group: "View", label: "Inbox", hint: `${items.length} waiting`, run: () => show("inbox") },
+    { id: "panes", group: "View", label: "Terminals", run: () => show("panes") },
+    { id: "settings", group: "Settings", label: "Settings", opens: true, run: () => setDialog("settings") },
+    {
+      id: "density",
+      group: "Settings",
+      label: prefs.density === "compact" ? "Comfortable rows" : "Compact rows",
+      run: () => prefs.setDensity(prefs.density === "compact" ? "comfortable" : "compact"),
+    },
+    { id: "zoom-in", group: "Settings", label: "Zoom in", hint: "Ctrl+=", run: () => prefs.zoomBy(1) },
+    { id: "zoom-out", group: "Settings", label: "Zoom out", hint: "Ctrl+-", run: () => prefs.zoomBy(-1) },
+    { id: "zoom-reset", group: "Settings", label: "Reset zoom", hint: "Ctrl+0", run: prefs.zoomReset },
+  ];
+
+  const dialogs = (
+    <>
+      {dialog === "palette" && <Palette items={paletteItems} onClose={() => setDialog(null)} />}
+      {dialog === "settings" && (
+        <Settings
+          prefs={prefs}
+          notifications={permission}
+          onNotifications={enableNotifications}
+          onClose={() => setDialog(null)}
+        />
+      )}
+    </>
+  );
+  const overview = <Overview projects={projects} live={live} actions={inboxActions} />;
 
   const banners = (
     <>
@@ -446,8 +621,11 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
         onOpen={openPane}
         onWorkspace={(id) => setWsId(id)}
         inbox={inbox}
+        overview={overview}
+        onPalette={() => setDialog("palette")}
         banners={banners}
         footer={footer}
+        dialogs={dialogs}
       />
     );
   }
@@ -470,17 +648,32 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
           <button
             type="button"
             className={`view-link${deskView === "inbox" ? " active" : ""}`}
+            aria-current={deskView === "inbox" ? "page" : undefined}
             onClick={() => setDeskView(deskView === "inbox" ? "panes" : "inbox")}
           >
             Inbox
             {items.length > 0 && <span className="count">{items.length}</span>}
+          </button>
+          <button
+            type="button"
+            className={`view-link${deskView === "overview" ? " active" : ""}`}
+            aria-current={deskView === "overview" ? "page" : undefined}
+            onClick={() => setDeskView(deskView === "overview" ? "panes" : "overview")}
+          >
+            Overview
+          </button>
+          <button type="button" className="view-link" onClick={() => setDialog("palette")}>
+            Commands
+            <kbd>Ctrl K</kbd>
           </button>
         </div>
       </Sidebar>
 
       <section className="main">
         <div className="main-head">
-          <span className="ws-name">{deskView === "inbox" ? "Inbox" : (wsLabel ?? "perch")}</span>
+          <span className="ws-name">
+            {deskView === "inbox" ? "Inbox" : deskView === "overview" ? "Overview" : (wsLabel ?? "perch")}
+          </span>
           {deskView === "panes" && current && (
             <span className="muted">
               {current.title}
@@ -496,6 +689,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
           </div>
         )}
         {deskView === "inbox" && inbox}
+        {deskView === "overview" && overview}
         <div className="layout" ref={layoutBox} hidden={deskView !== "panes"}>
           {workspace && (
             <Layout
@@ -508,9 +702,12 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
               onRatio={setRatio}
             />
           )}
-          {!workspace && live && <p className="empty muted">No workspaces. Start one with perch.</p>}
+          {!workspace && live && (
+            <p className="empty muted">No workspaces. Press Ctrl+K to start one.</p>
+          )}
         </div>
       </section>
+      {dialogs}
     </div>
   );
 }

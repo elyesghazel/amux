@@ -22,6 +22,7 @@ impl Server {
             Request::KillServer
             | Request::Notify(_)
             | Request::List
+            | Request::Presets
             | Request::Pair { .. }
             | Request::Devices
             | Request::Revoke { .. } => (None, None),
@@ -53,6 +54,15 @@ impl Server {
                     .map(|id| self.pane_json(id))
                     .collect();
                 json!({ "ok": true, "panes": panes })
+            }
+            Request::Presets => {
+                let presets: Vec<Value> = self
+                    .cfg
+                    .presets
+                    .iter()
+                    .map(|p| json!({ "name": p.name, "command": p.command }))
+                    .collect();
+                json!({ "ok": true, "presets": presets, "default": self.cfg.default_preset })
             }
             Request::Spawn(s) => {
                 let focus = s.focus;

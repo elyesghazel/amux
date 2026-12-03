@@ -75,6 +75,7 @@ export class PaneTerminal {
     });
     this.term.loadAddon(this.fit);
     this.term.open(host);
+    host.dataset.fontSize = String(fontSize);
     if (webgl) this.loadWebgl();
     else this.host.dataset.renderer = "dom";
     this.term.onData((data) => this.events.input(this.pane, data));
@@ -161,6 +162,7 @@ export class PaneTerminal {
 
   setFontSize(size: number) {
     if (this.term.options.fontSize !== size) this.term.options.fontSize = size;
+    this.host.dataset.fontSize = String(size);
   }
 
   focus() {
