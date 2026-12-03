@@ -264,6 +264,27 @@ In order of value:
 7. **Checkpoints:** snapshot per agent turn (git stash / worktree commit), roll back one turn
 8. **Search across all agent sessions** (transcripts + pane text)
 
+### Phase 7 - launch
+
+Only once phases 1-3 are solid, so everything shown is real.
+
+- **Landing page:** static, published from the repo, English. Hero with a real screen recording loop,
+  a one-line pitch, the install command, 3-4 feature blocks (rings + inbox, phone, rooms/@-mentions,
+  watchers), downloads for Linux and Windows, GitHub link.
+- **Demo recordings:** real footage of the desktop, web and phone clients, no mock data.
+- **Promo video:** 30-45 s vertical, English, built in Remotion. Founder voice, a number hook,
+  "every agent app does X, except this one", a voiced objection, the demo, a joke beat, the honest
+  current state, and a CTA (star it / comment what it must do). Monochrome with the amber accent,
+  word-by-word kinetic type, flash cuts on the beat.
+- **Name check:** other GitHub projects already use the name amux for agent tools. Decide whether
+  to keep it before launching.
+
+Checks:
+- [ ] Landing page live, install command on it works on a fresh machine
+- [ ] Recordings show the real desktop, web and phone clients
+- [ ] Promo video rendered and approved
+- [ ] Name decided
+
 ## Out of scope for now
 
 - Accounts, teams, sharing with other people
