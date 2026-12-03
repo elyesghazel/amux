@@ -17,6 +17,7 @@ mod state;
 mod store;
 mod trust;
 mod web;
+mod worktree;
 
 use std::net::TcpListener;
 use std::path::PathBuf;

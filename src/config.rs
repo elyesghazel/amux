@@ -35,6 +35,7 @@ pub struct Config {
     pub agents: AgentsConfig,
     pub schedules: ScheduleConfig,
     pub server: ServerConfig,
+    pub worktrees: WorktreesConfig,
     pub theme: Theme,
     pub presets: Vec<Preset>,
     pub keys: Keys,
@@ -98,6 +99,17 @@ impl Default for ServerConfig {
             max_download_mb: 100,
         }
     }
+}
+
+/// Git worktrees perch creates for workspaces (#40). Read at daemon start.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorktreesConfig {
+    /// Where new worktrees go. Absolute: `<dir>/<repo>/<branch>`. Relative:
+    /// `<repo>/<dir>/<branch>`, inside the repository (add it to
+    /// `.gitignore`). Unset: `<repo>.worktrees/<branch>` next to the repository.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -328,6 +340,7 @@ impl Default for Config {
             agents: AgentsConfig::default(),
             schedules: ScheduleConfig::default(),
             server: ServerConfig::default(),
+            worktrees: WorktreesConfig::default(),
             theme: Theme::default(),
             presets: vec![
                 Preset {

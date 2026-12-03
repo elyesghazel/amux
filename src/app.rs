@@ -420,6 +420,7 @@ impl App {
             if_empty: false,
             cwd: None,
             argv: None,
+            worktree: None,
         })
     }
 
@@ -431,6 +432,7 @@ impl App {
             if_empty: true,
             cwd: std::env::current_dir().ok(),
             argv,
+            worktree: None,
         })
     }
 
@@ -1566,6 +1568,7 @@ mod tests {
             focus,
             root,
             name: None,
+            worktree: None,
         }
     }
 

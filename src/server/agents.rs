@@ -32,7 +32,10 @@ impl Server {
             | Request::ScheduleDelete { .. }
             | Request::ScheduleRun { .. }
             | Request::ScheduleGet { .. }
-            | Request::ScheduleEnable { .. } => (None, None),
+            | Request::ScheduleEnable { .. }
+            | Request::NewWorktree { .. }
+            | Request::Worktrees
+            | Request::CloseWorkspace { .. } => (None, None),
         };
         if let Err(e) = self.verify_caller(from, token) {
             return err(e);
@@ -87,6 +90,20 @@ impl Server {
                 (Some(pane), false) => self.agents_purge(Some(pane)).unwrap_or_else(err),
                 (None, true) => self.agents_purge(None).unwrap_or_else(err),
                 _ => err("name one agent pane or all"),
+            },
+            Request::NewWorktree {
+                cwd,
+                preset,
+                worktree,
+            } => self.new_worktree_request(&cwd, preset, &worktree),
+            Request::Worktrees => self.worktrees_json(),
+            Request::CloseWorkspace {
+                ws,
+                remove_worktree,
+                force,
+            } => match self.close_workspace(ws, remove_worktree, force) {
+                Ok(()) => json!({ "ok": true }),
+                Err(e) => err(e),
             },
             Request::List => {
                 let panes: Vec<Value> = self
@@ -343,6 +360,11 @@ impl Server {
             self.pick_slot(base_ws)
         };
 
+        // A split into a worktree workspace starts inside its worktree.
+        let cwd = match target {
+            Some((wi, _, _)) => self.in_worktree(wi, cwd),
+            None => cwd,
+        };
         let nominal = self.nominal(target.map_or(base_ws, |(wi, _, _)| wi));
         let r = inner(nominal);
         let id = self.spawn_with(

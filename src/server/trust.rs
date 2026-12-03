@@ -96,6 +96,30 @@ impl TrustedFolders {
     }
 }
 
+impl TrustedFolders {
+    /// Whether `dir` is on the list as written, without resolving it.
+    #[cfg(test)]
+    pub fn folders_contain(&self, dir: &Path) -> bool {
+        self.folders.contains(dir)
+    }
+
+    /// Stop trusting `dir` (as stored, or as it resolves now) and save the list.
+    pub fn untrust(&mut self, dir: &Path) -> Result<(), String> {
+        self.reload();
+        let before = self.folders.len();
+        self.folders.remove(dir);
+        if let Some(dir) = canonical(dir) {
+            self.folders.remove(&dir);
+        }
+        if self.folders.len() != before
+            && let Some(path) = &self.path
+        {
+            save(path, &self.folders).map_err(|e| format!("saving trusted folders: {e:#}"))?;
+        }
+        Ok(())
+    }
+}
+
 fn canonical(dir: &Path) -> Option<PathBuf> {
     std::fs::canonicalize(dir).ok().filter(|d| d.is_dir())
 }

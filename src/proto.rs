@@ -80,6 +80,21 @@ pub enum Command {
         cwd: Option<PathBuf>,
         #[serde(default)]
         argv: Option<Vec<String>>,
+        /// Create a git worktree and branch first and start the workspace
+        /// there (#40). Full scope, and never from inside a pane.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<WorktreeSpec>,
+    },
+    /// Close every pane of workspace `ws`. With `remove_worktree`, also remove
+    /// the git worktree perch created for it, which is refused while it has
+    /// uncommitted changes or commits on no other branch or remote unless
+    /// `force`. The branch is never deleted. Removing is refused from inside a pane.
+    CloseWorkspace {
+        ws: WorkspaceId,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        remove_worktree: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        force: bool,
     },
     Split {
         pane: PaneId,
@@ -437,6 +452,36 @@ pub struct WorkspaceMeta {
     pub root: Node,
     /// The server's last focus for this workspace.
     pub focus: PaneId,
+    /// The git worktree perch created for this workspace; its panes start there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<WorktreeMeta>,
+}
+
+/// A new branch and worktree for a workspace (#40).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeSpec {
+    /// The new branch; must pass `git check-ref-format --branch`.
+    pub branch: String,
+    /// Commit-ish to branch from; the folder's `HEAD` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// Where the worktree goes (absolute, must not exist); the configured
+    /// or default location when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+}
+
+/// A worktree perch created for a workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeMeta {
+    /// The worktree folder (resolved).
+    pub path: PathBuf,
+    /// The branch it was created with.
+    pub branch: String,
+    /// The main repository's working tree.
+    pub repo: PathBuf,
+    /// The commit it branched from.
+    pub base: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -680,11 +725,29 @@ pub enum Request {
         enabled: bool,
         rev: u64,
     },
+    /// A new workspace in a new git worktree and branch of the repository at
+    /// `cwd` (`perch new --worktree`). Refused from inside a pane.
+    NewWorktree {
+        cwd: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preset: Option<String>,
+        worktree: WorktreeSpec,
+    },
+    /// The workspaces with a worktree perch created.
+    Worktrees,
+    /// `Command::CloseWorkspace` for the CLI. Refused from inside a pane.
+    CloseWorkspace {
+        ws: WorkspaceId,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        remove_worktree: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        force: bool,
+    },
 }
 
 impl Request {
-    /// Requests a process inside a pane may not make: they purge history or
-    /// start agents.
+    /// Requests a process inside a pane may not make: they start agents
+    /// somewhere new, change what is on disk or delete stored history.
     pub fn refused_in_pane(&self) -> bool {
         matches!(
             self,
@@ -693,6 +756,8 @@ impl Request {
                 | Request::ScheduleDelete { .. }
                 | Request::ScheduleRun { .. }
                 | Request::ScheduleEnable { .. }
+                | Request::NewWorktree { .. }
+                | Request::CloseWorkspace { .. }
         )
     }
 }

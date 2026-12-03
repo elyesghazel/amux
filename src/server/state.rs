@@ -13,7 +13,7 @@ use crate::config::{Config, Preset};
 use crate::layout::{Node, PaneId, inner, workspace_name};
 use crate::proto::{
     AgentState, Command, NotifyMsg, PROTOCOL_VERSION, ResizeReport, RingKind, ServerMsg,
-    Subscription, WorkspaceId, WorkspaceMeta,
+    Subscription, WorkspaceId, WorkspaceMeta, WorktreeMeta,
 };
 use crate::transport;
 
@@ -50,13 +50,15 @@ struct Sizing {
 }
 
 pub(super) struct Workspace {
-    id: WorkspaceId,
+    pub(super) id: WorkspaceId,
     pub name: Option<String>,
     pub root: Node,
     /// Last focused pane, used for workspace metadata and request defaults.
     pub focus: PaneId,
     /// Last outer area reported by the client, used for agent placement.
     pub nominal: Rect,
+    /// The git worktree perch created for this workspace (#40).
+    pub worktree: Option<WorktreeMeta>,
 }
 
 pub(super) struct Server {
@@ -153,6 +155,7 @@ impl Server {
             root: Node::Leaf(id),
             focus: id,
             nominal,
+            worktree: None,
         });
         self.workspaces.len() - 1
     }
@@ -401,6 +404,14 @@ impl Server {
                 | Command::TrustFolder { .. }
                 | Command::AgentHandoff { .. }
                 | Command::AgentResume { .. }
+                | Command::NewWorkspace {
+                    worktree: Some(_),
+                    ..
+                }
+                | Command::CloseWorkspace {
+                    remove_worktree: true,
+                    ..
+                }
         ) && self.client_in_pane(client)
         {
             return Err(IN_PANE.into());
@@ -413,8 +424,22 @@ impl Server {
                 if_empty,
                 cwd,
                 argv,
+                worktree,
             } => {
                 if if_empty && !self.workspaces.is_empty() {
+                    return Ok(());
+                }
+                if let Some(spec) = worktree {
+                    // The repository is the given folder or the focused
+                    // pane's, never the daemon's own.
+                    let dir = cwd
+                        .or_else(|| self.pane_cwd(cwd_from))
+                        .ok_or("a worktree needs a folder in a git repository")?;
+                    let wi =
+                        self.new_worktree_workspace(&preset, &dir, &spec, argv, area.into())?;
+                    let pane = self.workspaces[wi].focus;
+                    self.own(client, pane);
+                    self.spawned(pane, wi, true, false);
                     return Ok(());
                 }
                 let area = Rect::from(area);
@@ -453,12 +478,18 @@ impl Server {
                     true => self.pane_cwd(Some(pane)),
                     false => self.focused_cwd(Some(pane)),
                 };
+                let cwd = self.in_worktree(wi, cwd);
                 let id = self.spawn(&preset, cwd, rows, cols)?;
                 self.workspaces[wi].root.split(pane, id, split);
                 self.own(client, id);
                 self.spawned(id, wi, true, false);
             }
             Command::Close { pane } => self.close_pane(pane),
+            Command::CloseWorkspace {
+                ws,
+                remove_worktree,
+                force,
+            } => self.close_workspace(ws, remove_worktree, force)?,
             Command::Rename { ws, name } => {
                 if let Some(workspace) = self.workspaces.iter_mut().find(|w| w.id == ws) {
                     workspace.name = name;
@@ -569,7 +600,7 @@ impl Server {
                 env: self.env.clone(),
                 client_id: id,
                 instance: self.instance.clone(),
-                features: vec!["agents".into(), "schedules".into(), "files".into()],
+                features: vec!["agents".into(), "schedules".into(), "files".into(), "worktrees".into()],
             },
         );
         self.send_to(id, self.state_message());
@@ -669,7 +700,7 @@ impl Server {
         }
     }
 
-    fn state_message(&self) -> ServerMsg {
+    pub(super) fn state_message(&self) -> ServerMsg {
         ServerMsg::State {
             rev: self.rev,
             workspaces: self
@@ -680,6 +711,7 @@ impl Server {
                     name: ws.name.clone(),
                     root: ws.root.clone(),
                     focus: ws.focus,
+                    worktree: ws.worktree.clone(),
                 })
                 .collect(),
             panes: self.panes.values().map(Session::meta).collect(),

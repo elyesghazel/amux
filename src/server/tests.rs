@@ -470,6 +470,7 @@ fn scripted_pty_output_matches_client_screen_across_resize_and_reattach() {
             if_empty: true,
             cwd: None,
             argv: None,
+            worktree: None,
         },
     };
     send(start(1));
