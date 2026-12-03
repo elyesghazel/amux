@@ -162,7 +162,32 @@ does underneath, T3 Code uses the SDK) and Codex through `codex app-server`; the
 their events (SQLite) and clients render chat with tool-call cards and approve/deny buttons.
 **Terminal panes** stay raw pty for shells, dev servers, other agents and the real Claude TUI.
 
-- [ ] First, 30 min spike: how stream-json mode surfaces permission prompts (control protocol vs `--permission-prompt-tool`), with a transcript as proof
+- [x] First, 30 min spike: how stream-json mode surfaces permission prompts (control protocol vs `--permission-prompt-tool`), with a transcript as proof
+
+**Spike result (2026-12-03, Claude Code 2.1.332).** Script: [spikes/stream-json-permissions.py](spikes/stream-json-permissions.py),
+transcript: [spikes/stream-json-permissions.jsonl](spikes/stream-json-permissions.jsonl). Run as
+`claude -p --input-format stream-json --output-format stream-json --verbose --permission-mode default`,
+host sends `control_request{subtype:"initialize"}` and then a user message asking for `touch spike-ok.txt`.
+
+| Variant | What happened |
+|---|---|
+| no extra flag | Tool call denied without asking: `system{subtype:"permission_denied", tool_use_id, message}`, then the denial as the `tool_result`. No prompt reaches the host. |
+| `--permission-prompt-tool stdio` | Claude sends `control_request{subtype:"can_use_tool", tool_name, input, description, tool_use_id, blocked_path, permission_suggestions[]}` on stdout and waits. Host answers `control_response{subtype:"success", request_id, response:{behavior:"allow", updatedInput}}`, the tool runs, file created. |
+| `--permission-prompts none` | Same as no flag, with a message saying there is no approval surface. |
+
+Decisions for agent panes:
+
+- Use the **control protocol on stdio** (`--permission-prompt-tool stdio`, the same path the Agent SDK uses), not an MCP
+  permission tool. No extra server, the prompt arrives in the same ordered stream as the tool call, and the
+  pending request is just a `request_id` the daemon holds until a client answers.
+- The daemon stores each `can_use_tool` as an inbox item keyed by `request_id` + `tool_use_id`. Clients render
+  `tool_name`, `description`, `input` and `blocked_path`; Allow / Deny map to `behavior:"allow"` (echo
+  `updatedInput`) / `behavior:"deny"` with a `message`. "Always allow" maps to sending back one of the
+  `permission_suggestions` as `updatedPermissions`.
+- A pending prompt blocks only that agent. If the daemon restarts while one is open, the Claude process dies with
+  it (no fd handoff), so the inbox item is marked lost and the session resumes with `--resume <session_id>`.
+- Without the flag a stream-json session never asks, so the daemon must always pass it (or pick
+  `--permission-mode` explicitly); never silently fall back to `bypassPermissions`.
 - [ ] An approval from the phone reaches a Claude agent pane and the tool runs
 - [ ] Reconnect sends only events after the client's last event id
 
