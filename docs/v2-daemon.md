@@ -297,6 +297,37 @@ only that agent.
   - The limit is stored as JSON in `agents.parked_limit` (store v3) and cleared by a prompt or handoff, so a
     restarted daemon brings the pane back parked, with its ring, and resumes it on time (or at once when
     the time passed while it was down).
+- Meters (#45, #38): `AgentMeta.meters?:{context_tokens?, context_window?, compact_at?, total_tokens?,
+  cost?:{micro_usd, provider}, compaction?:{event, count, trigger?, pre_tokens?, post_tokens?}, run_ms,
+  last_turn_ms?, turn_started_ms?}`. Every number but the run times is the provider's own report; one it
+  doesn't report is absent, and the clients show nothing for it. The percentage is `context_tokens /
+  context_window` and exists only when both do. They are stored as JSON in `agents.meters` (schema version
+  5), so they survive reconnects and restarts. A line that only moves a number publishes state without an
+  event.
+  - Claude (message shapes from the SDK schemas in Claude Code 2.1.335): `context_tokens` is
+    `input_tokens + cache_creation_input_tokens + cache_read_input_tokens` of the newest main-loop
+    `assistant` message (sub-agent messages with a `parent_tool_use_id`, error and `<synthetic>` messages
+    don't count). From `result`: `cost` is `total_cost_usd`, `total_tokens` the sum of all models' tokens
+    in `modelUsage`, `context_window` the main model's `modelUsage.*.contextWindow`; both totals run over
+    the session, so the newest replaces the last. After each result perch sends the control request
+    `get_context_usage{detail:"summary"}` (no model call) for `compact_at` (`autoCompactThreshold`, only
+    while `isAutoCompactEnabled`); an error answer is ignored. `system/compact_boundary` gives the
+    compaction (`compact_metadata`: `trigger`, `pre_tokens`, `post_tokens?`).
+  - Codex (field names from `codex app-server generate-json-schema`, 0.166.0): from
+    `thread/tokenUsage/updated`, `context_tokens` is `tokenUsage.last.totalTokens`, `total_tokens`
+    `tokenUsage.total.totalTokens`, `context_window` `tokenUsage.modelContextWindow`. A `contextCompaction`
+    item is the compaction (the deprecated `thread/compacted` only counts without items); Codex gives no
+    sizes or trigger with it, so `pre_tokens` is the last reading before it and `post_tokens` a new reading
+    that arrived while it ran, else the context is unknown until the next one. `compact_at` is
+    `model_auto_compact_token_limit` from `config/read`, when set, counting the whole context and at most
+    90% of the window; Codex doesn't report its built-in default. Codex reports no cost.
+  - Run time is measured by perch: `run_ms` sums the wall time of finished turns, waiting for approval
+    included; a running turn adds the time since `turn_started_ms` on the client. A turn the old daemon
+    never saw end counts up to its last stored event.
+  - A handoff starts a new provider session: context, tokens, `compact_at` and the compaction are cleared;
+    run time stays, and so does `cost`, labelled with the provider that reported it until the new one
+    reports its own.
+  - Only agent panes have meters. Terminal panes running an agent report none.
 - Config: a preset with `agent = "claude"` (plus optional `model`, `permission_mode`) starts an agent pane
   wherever a preset is used (`new_workspace`, `split`, `perch spawn --preset`). The default config has
   `claude-agent` and `codex-agent`. A Claude preset's `command` may add arguments, but none that perch sets or that weaken prompting: an
@@ -309,7 +340,7 @@ only that agent.
 - `PaneMeta.agent` (left out for terminal panes): `{id, provider, session_id?, model?, permission_mode,
   last_event, untrusted?, busy, running, pending:[{request_id, number, tool_use_id, tool_name, description, input, blocked_path,
   suggestions, event, truncated?, needs_review?}], limit?:{provider, event, reason, resets_at?, resume_at?},
-  parked?:[provider]}`. `number` counts the agent's requests from 1 (the
+  parked?:[provider], meters?}` (see Meters). `number` counts the agent's requests from 1 (the
   terminal view answers by it). `truncated`: `input` here is clipped to 16 KiB (the `permission` event has it
   whole). `needs_review`: the input is truncated, longer than 1 KiB, has a string with a line break, or has
   more than the one-line summary shows (only a `description`, and a Codex command's `cwd`, may be left out;
@@ -408,8 +439,10 @@ only that agent.
 - Event kinds (each with `provider`): `user{text}`, `text{text}`, `reasoning{text}` (a reasoning summary), `tool_use{tool_use_id, name, input}`, `tool_result{tool_use_id,
   is_error, text}`, `permission{request_id, number, tool_use_id, tool_name, description, input, blocked_path,
   suggestions, needs_review?}` (the whole input, up to 256 KiB), `decision{request_id, behavior}`, `turn_end{subtype, is_error, text, duration_ms, cost_usd}`,
-  `session{session_id, model}`, `notice{level, text}`, `limit{provider, reason, resets_at?, offer}` and
-  `handoff{from, to, resumed, session_id?, auto, reason?, transcript_bytes}` (#55). They don't depend on Claude's wire format, so a Codex
+  `session{session_id, model}`, `notice{level, text}`, `limit{provider, reason, resets_at?, offer}`,
+  `handoff{from, to, resumed, session_id?, auto, reason?, transcript_bytes}` (#55) and
+  `compaction{trigger?, pre_tokens?, post_tokens?, context_window?}` (#38, where the thread was compacted).
+  A Claude `turn_end.cost_usd` is the session's running total, not the turn's. They don't depend on Claude's wire format, so a Codex
   driver (`codex app-server`) can emit the same kinds and a thread can later move between providers.
 - Limits: stdout lines over 4 MiB are dropped (a notice says so), texts are clipped to 32 KiB and tool inputs
   to 16 KiB in events and metadata, at most 16 open permission requests per agent (more are denied), the
