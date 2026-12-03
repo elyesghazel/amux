@@ -1295,6 +1295,17 @@ mod tests {
             s.refresh_spec("gone", stored("default")).permission_mode,
             "default"
         );
+        // A picked Auto or Bypass never survives a parked leg (#62).
+        for picked in ["auto", "bypassPermissions"] {
+            let mut spec = stored(picked);
+            spec.chosen_mode = true;
+            for preset in ["gone", "fake-agent"] {
+                let refreshed = s.refresh_spec(preset, spec.clone());
+                assert_eq!(refreshed.permission_mode, "default", "{picked} {preset}");
+                assert!(!refreshed.chosen_mode);
+                assert!(refreshed.validate().is_ok());
+            }
+        }
         // And the preset's mode wins over a stored one, looser or not.
         assert_eq!(
             s.refresh_spec("fake-agent", stored("acceptEdits"))
