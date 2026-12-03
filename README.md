@@ -1,5 +1,9 @@
 <p align="center">
-  <img src="assets/amux.svg" width="128" alt="amux logo">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-on-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo-on-light.svg">
+    <img src="assets/amux.svg" width="128" alt="amux logo">
+  </picture>
 </p>
 
 <h1 align="center">amux</h1>
