@@ -15,6 +15,7 @@ use crate::transport;
 
 use super::ClientId;
 use super::agent::{self, AgentPane, AgentSpec, Line, Typed};
+use super::files::AgentFolder;
 use super::session::Session;
 use super::state::Server;
 use super::store;
@@ -186,6 +187,15 @@ impl Server {
         };
         let spec = self.agent_spec(&chosen, provider, cwd, model);
         Ok((chosen.name, spec))
+    }
+
+    /// Where files for this agent pane go and come from (#28).
+    pub(super) fn agent_folder(&self, pane: PaneId) -> Option<AgentFolder> {
+        let agent = self.panes.get(&pane)?.agent.as_ref()?;
+        Some(AgentFolder {
+            dir: agent.spec.workdir(),
+            agent: agent.id.clone(),
+        })
     }
 
     /// An agent pane gets neither `PERCH_SOCKET` nor its pane token: nothing

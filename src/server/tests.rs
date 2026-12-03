@@ -890,6 +890,8 @@ mod tcp {
 
     const KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
 
+    mod files;
+
     /// Issue a code over the local socket. Returns (code, host:port).
     fn issue(daemon: &TestDaemon, label: &str, scope: &str) -> (String, String) {
         let reply = daemon.legacy(&format!(

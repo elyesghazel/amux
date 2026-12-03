@@ -6,6 +6,7 @@
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
+use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use rust_embed::RustEmbed;
@@ -33,8 +34,9 @@ pub enum Incoming {
     /// The peer closed, the gate shut the connection, or the head deadline
     /// passed before a full head arrived.
     Closed,
-    /// A plain HTTP request: its complete head.
-    Static(Vec<u8>),
+    /// A plain HTTP request: its complete head, and what of its body arrived
+    /// with it.
+    Plain { head: Vec<u8>, rest: Vec<u8> },
     /// A WebSocket upgrade, or a head the handshake should judge: every byte
     /// read so far, to be replayed to the handshake.
     Upgrade(Vec<u8>),
@@ -48,6 +50,12 @@ pub trait HeadSource: Read {
 impl HeadSource for &TcpStream {
     fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         TcpStream::set_read_timeout(self, timeout)
+    }
+}
+
+impl HeadSource for &UnixStream {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        UnixStream::set_read_timeout(self, timeout)
     }
 }
 
@@ -93,8 +101,8 @@ pub fn read_head(mut stream: impl HeadSource, deadline: Instant) -> io::Result<I
             if is_upgrade(&buf[..end]) {
                 return Ok(Incoming::Upgrade(buf));
             }
-            buf.truncate(end);
-            return Ok(Incoming::Static(buf));
+            let rest = buf.split_off(end);
+            return Ok(Incoming::Plain { head: buf, rest });
         }
         if len == MAX_HEAD {
             return Ok(Incoming::Upgrade(buf));
@@ -452,10 +460,11 @@ mod tests {
             chunks(&[b"GET / HTTP/1.1\r\nHost: a\r\n\r", b"\nextra"]),
             later(),
         );
-        let Ok(Incoming::Static(head)) = read else {
-            panic!("expected a static request");
+        let Ok(Incoming::Plain { head, rest }) = read else {
+            panic!("expected a plain request");
         };
         assert_eq!(head, b"GET / HTTP/1.1\r\nHost: a\r\n\r\n");
+        assert_eq!(rest, b"extra");
 
         // An upgrade keeps everything read, including a pipelined frame.
         let upgrade = b"GET / HTTP/1.1\r\nUpgrade: websocket\r\n\r\n\x81\x80";

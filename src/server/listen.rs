@@ -27,6 +27,7 @@ use crate::proto::{ClientMsg, NotifyMsg, PROTOCOL_VERSION, Request, ServerMsg};
 use crate::transport::{self, HANDSHAKE_TIMEOUT, Stream};
 
 use super::client::{CLIENT_TIMEOUT, Client};
+use super::files::{self, Files, Peer, Refusal};
 use super::remote::{self, Auth, Head, Remote};
 use super::web::{self, Incoming, Prefixed};
 use super::{ClientId, ServerEvent};
@@ -75,6 +76,7 @@ pub struct Shared {
     pub events: SyncSender<ServerEvent>,
     pub ids: Arc<AtomicU64>,
     pub remote: Option<Arc<Remote>>,
+    pub files: Arc<Files>,
 }
 
 impl Shared {
@@ -339,16 +341,19 @@ impl Ticket {
         }
     }
 
+    /// Give up the unauthenticated slot, and its deadline with it. `false`
+    /// when the connection was already closed (deadline or eviction).
+    fn release(&self) -> bool {
+        let mut pending = self.gate.pending();
+        let index = pending.iter().position(|entry| entry.id == self.id);
+        index.and_then(|index| pending.remove(index)).is_some()
+    }
+
     /// Trade the unauthenticated slot for a session slot of `device`. Fails
     /// when the connection was already closed (deadline or eviction) or a
     /// session budget is full.
     fn promote(self, device: &Device) -> Result<SessionSlot, &'static str> {
-        let found = {
-            let mut pending = self.gate.pending();
-            let index = pending.iter().position(|entry| entry.id == self.id);
-            index.and_then(|index| pending.remove(index)).is_some()
-        };
-        if !found {
+        if !self.release() {
             return Err("too many connections");
         }
         self.gate.sessions().reserve(device)?;
@@ -414,16 +419,72 @@ fn serve_connection(stream: UnixStream, id: ClientId, shared: &Shared) -> Result
     stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
     match first_byte(&stream)? {
         Some(b'{') => legacy(stream, shared),
-        Some(b'G') => {
+        // An HTTP request: a WebSocket upgrade, or a file transfer.
+        Some(b'G' | b'P') => {
             // Decided once per connection: a process can't move into a pane
             // that started after it connected.
             let in_pane = peer_in_pane(&stream, shared);
-            let socket = tungstenite::accept(Prefixed::new(Vec::new(), Stream::Unix(stream)))
-                .map_err(|error| anyhow::anyhow!("WebSocket upgrade: {error}"))?;
-            websocket(socket, id, shared, Session::local(in_pane))
+            match web::read_head(&stream, Instant::now() + HANDSHAKE_TIMEOUT)? {
+                Incoming::Upgrade(prefix) => {
+                    stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+                    let stream = Prefixed::new(prefix, Stream::Unix(stream));
+                    let socket = tungstenite::accept(stream)
+                        .map_err(|error| anyhow::anyhow!("WebSocket upgrade: {error}"))?;
+                    websocket(socket, id, shared, Session::local(in_pane))
+                }
+                Incoming::Plain { head, rest } if files::handles(&head) => {
+                    let peer = Peer::Local { in_pane };
+                    let conn = Stream::Unix(stream);
+                    match shared.files.parse(&head, peer) {
+                        Ok(request) => match shared.files.reserve(&request) {
+                            Some(slot) => {
+                                files::run(slot, conn, request, &rest, &shared.events, &|| true)?
+                            }
+                            None => files::refuse(conn, rest.len(), Refusal::busy())?,
+                        },
+                        Err(refusal) => files::refuse(conn, rest.len(), refusal)?,
+                    }
+                    Ok(())
+                }
+                Incoming::Plain { .. } | Incoming::Closed => Ok(()),
+            }
         }
         _ => Ok(()), // A startup probe can connect and close without sending data.
     }
+}
+
+/// A file transfer from a TCP peer (#28). It stays unauthenticated, under the
+/// pre-auth budget and deadline, until its token, scope and request check out
+/// and a transfer slot is free; only then does it leave that budget.
+fn serve_files(
+    stream: TcpStream,
+    ticket: Ticket,
+    head: &[u8],
+    rest: &[u8],
+    shared: &Shared,
+    remote: &Remote,
+) -> Result<()> {
+    let conn = Stream::Tcp(stream);
+    let request = match shared.files.parse(head, Peer::Remote(remote)) {
+        Ok(request) => request,
+        Err(refusal) => return Ok(files::refuse(conn, rest.len(), refusal)?),
+    };
+    let Some(slot) = shared.files.reserve(&request) else {
+        return Ok(files::refuse(conn, rest.len(), Refusal::busy())?);
+    };
+    if !ticket.release() {
+        return Ok(());
+    }
+    let device = request.device.clone().unwrap_or_default();
+    let alive = || remote.active(&device);
+    Ok(files::run(
+        slot,
+        conn,
+        request,
+        rest,
+        &shared.events,
+        &alive,
+    )?)
 }
 
 fn serve_tcp(
@@ -438,19 +499,20 @@ fn serve_tcp(
     let head_deadline = Instant::now() + HEAD_DEADLINE;
     stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
-    let mut byte = [0u8; 1];
-    if stream.peek(&mut byte)? == 0 {
-        return Ok(());
-    }
-    if byte[0] == b'P' {
-        return remote.pair_http(&stream, || ticket.head_read());
-    }
-    // Plain GETs fetch the web client; upgrades go to the handshake, which
-    // gets the bytes read so far replayed.
+    // Plain requests are file transfers, pairing, or fetch the web client;
+    // upgrades go to the handshake, which gets the bytes read so far replayed.
     let prefix = match web::read_head(&stream, head_deadline)? {
         Incoming::Closed => return Ok(()),
-        Incoming::Static(head) => {
+        Incoming::Plain { head, rest } => {
             ticket.head_read();
+            if files::handles(&head) {
+                return serve_files(stream, ticket, &head, &rest, shared, remote);
+            }
+            if head.starts_with(b"P") {
+                stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+                let request = Prefixed::new([head, rest].concat(), &stream);
+                return remote.pair_http(request, &stream);
+            }
             return Ok(web::serve(&stream, remote, &head)?);
         }
         Incoming::Upgrade(prefix) => prefix,

@@ -80,6 +80,10 @@ pub struct ServerConfig {
     /// Extra browser origins allowed to open a WebSocket, e.g. "tauri://localhost".
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub allowed_origins: Vec<String>,
+    /// Largest file a client may upload into an agent pane's folder, in MiB.
+    pub max_upload_mb: u64,
+    /// Largest file a client may download from an agent pane's folder, in MiB.
+    pub max_download_mb: u64,
 }
 
 impl Default for ServerConfig {
@@ -90,6 +94,8 @@ impl Default for ServerConfig {
             public_url: None,
             allowed_hosts: Vec::new(),
             allowed_origins: Vec::new(),
+            max_upload_mb: 25,
+            max_download_mb: 100,
         }
     }
 }

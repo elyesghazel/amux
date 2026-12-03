@@ -202,6 +202,38 @@ impl Remote {
         }
     }
 
+    /// Check a file transfer: `Host` and `Origin` as for an upgrade, then a
+    /// device token from `Authorization` or the cookie (never the query
+    /// string, never a later `hello`), then full scope: a view-only device may
+    /// neither write files nor fetch them. On the cookie alone, a browser
+    /// (`site` is its `Sec-Fetch-Site`) must say the request is the app's own,
+    /// and a write must name one of the served origins: cookies are shared by
+    /// every port of a host.
+    pub fn check_files(
+        &self,
+        head: &Head,
+        writes: bool,
+        site: Option<&str>,
+    ) -> Result<Device, Reject> {
+        self.check_host_origin(head)?;
+        let token = auth::request_token(head.authorization, head.cookie, HOST_COOKIE)
+            .or_else(|| auth::request_token(head.authorization, head.cookie, COOKIE))
+            .ok_or(Reject::MissingOrInvalidToken)?;
+        if head.authorization.is_none() {
+            if site.is_some_and(|site| !matches!(site, "same-origin" | "none")) {
+                return Err(Reject::BadOrigin);
+            }
+            if writes {
+                auth::check_origin(head.origin, &self.own_origins, &[])?;
+            }
+        }
+        let device = self.verify(token).ok_or(Reject::MissingOrInvalidToken)?;
+        if device.scope != Scope::Full {
+            return Err(Reject::InsufficientScope);
+        }
+        Ok(device)
+    }
+
     pub fn verify(&self, token: &str) -> Option<Device> {
         self.devices().store.verify(token)
     }
@@ -280,9 +312,9 @@ impl Remote {
     /// `POST /pair` with `{"code": "...", "label": "..."}`. Unauthenticated, but
     /// Host and Origin are checked, codes are single use, and the store burns a
     /// code after repeated wrong guesses and rate-limits misses overall.
-    /// `head_read` runs once the request head is complete.
-    pub fn pair_http(&self, stream: &TcpStream, head_read: impl FnOnce()) -> Result<()> {
-        let mut reader = BufReader::new(stream.take(MAX_HEAD + MAX_BODY as u64));
+    /// `request` replays the head already read from `stream`, then reads on.
+    pub fn pair_http(&self, request: impl Read, stream: &TcpStream) -> Result<()> {
+        let mut reader = BufReader::new(request.take(MAX_HEAD + MAX_BODY as u64));
         let mut line = String::new();
         reader.read_line(&mut line)?;
         let mut parts = line.split_whitespace();
@@ -295,7 +327,6 @@ impl Remote {
             }
             let header = header.trim_end_matches(['\r', '\n']);
             if header.is_empty() {
-                head_read();
                 break;
             }
             let Some((name, value)) = header.split_once(':') else {
@@ -393,7 +424,12 @@ pub fn reason(status: u16) -> &'static str {
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        411 => "Length Required",
+        413 => "Content Too Large",
         429 => "Too Many Requests",
+        503 => "Service Unavailable",
         _ => "Internal Server Error",
     }
 }

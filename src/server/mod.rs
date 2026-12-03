@@ -6,6 +6,7 @@ mod agents;
 mod claude;
 mod client;
 mod cron;
+mod files;
 mod handoff;
 mod listen;
 mod remote;
@@ -50,6 +51,8 @@ enum ServerEvent {
     Revoked(String),
     /// The pids of the processes the panes started.
     PanePids(Sender<Vec<u32>>),
+    /// The folder files for an agent pane go to and come from.
+    AgentFolder(PaneId, Sender<Option<files::AgentFolder>>),
     /// One line from an agent pane's process (pane, process generation).
     AgentLine(PaneId, u64, agent::Line),
     /// An agent pane's process closed its output.
@@ -115,7 +118,9 @@ fn serve_at(
     // Bound the PTY-to-actor handoff as well. If the parser falls behind, the
     // reader waits for the actor, whose socket handoffs are all nonblocking.
     let (events, rx) = mpsc::sync_channel(64);
+    let files = Arc::new(files::Files::new(&cfg.server));
     let shared = listen::Shared {
+        files: Arc::clone(&files),
         events: events.clone(),
         ids: Arc::new(AtomicU64::new(1)),
         remote: tcp.as_ref().map(|(_, remote)| Arc::clone(remote)),
@@ -144,6 +149,7 @@ fn serve_at(
         server.restore_agents(store);
     }
     let final_reply = run(&mut server, rx, remote.as_deref());
+    files.stop();
     listener.stop();
     if let Some(tcp) = &mut tcp_listener {
         tcp.stop();
@@ -193,6 +199,9 @@ fn run(
             Ok(ServerEvent::Revoked(device)) => server.drop_device(&device),
             Ok(ServerEvent::PanePids(reply)) => {
                 let _ = reply.send(server.pane_pids());
+            }
+            Ok(ServerEvent::AgentFolder(pane, reply)) => {
+                let _ = reply.send(server.agent_folder(pane));
             }
             Ok(ServerEvent::Detach(id)) => server.detach(id),
             Ok(ServerEvent::Client(id, message)) if server.has_client(id) => match message {
