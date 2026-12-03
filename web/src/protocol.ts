@@ -138,6 +138,8 @@ export type ServerMsg =
   | { t: "spawned"; pane: PaneId; activate: boolean; agent: boolean }
   | { t: "exited"; pane: PaneId; code: number }
   | { t: "agent_events"; pane: PaneId; agent: string; reset: boolean; events: AgentEvent[] }
+  /** `agent_subscribe` was refused for these panes: not subscribed. */
+  | { t: "agent_refused"; panes: PaneId[]; message: string }
   | { t: "schedules"; schedules: ScheduleMeta[] };
 
 export type Command =

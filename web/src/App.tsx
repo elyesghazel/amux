@@ -325,6 +325,10 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
           case "agent_events":
             agentLogs.apply(message.pane, message.agent, message.reset, message.events);
             break;
+          case "agent_refused":
+            // Each pane says why, and subscribes again when it may.
+            for (const pane of message.panes) agentLogs.refused(pane, message.message);
+            break;
           case "spawned":
             // The workspace this window just asked for: show it.
             if (message.activate && expectSpawn.current) {

@@ -24,6 +24,9 @@ const KEEP_EVENTS = 2000;
 const ANCHOR_KEEP = 500;
 /** Events shown before the one a search result jumps to. */
 const ANCHOR_BEFORE = 20;
+/** A refused subscription is made again after this long: the daemon allows
+ * 16 history replays per connection in 10 s. */
+const RETRY_MS = 10_500;
 
 interface Log {
   agent: string;
@@ -34,6 +37,8 @@ interface Log {
   paused?: boolean;
   /** An event to scroll to once it is loaded. */
   target?: number;
+  /** While anchored: the log as it was before the jump, to go back to. */
+  previous?: Log;
 }
 
 /** Every agent pane's events this page has seen, with the cursor to resume
@@ -41,6 +46,8 @@ interface Log {
 export class AgentLogs {
   private logs = new Map<PaneId, Log>();
   private gens = new Map<PaneId, number>();
+  private errors = new Map<PaneId, string>();
+  private retries = new Set<PaneId>();
   private listeners = new Set<() => void>();
 
   apply(pane: PaneId, agent: string, reset: boolean, events: AgentEvent[]) {
@@ -80,12 +87,23 @@ export class AgentLogs {
   jump(pane: PaneId, agent: string, event: number) {
     const log = this.logs.get(pane);
     const first = log?.events[0];
-    if (log && log.agent === agent && first && first.id <= event) {
+    const last = log?.events[log.events.length - 1];
+    // A full older window no longer loads: past its end is a new jump.
+    const loaded = first && last && first.id <= event && (!log.paused || event <= last.id);
+    if (log && log.agent === agent && loaded) {
       this.logs.set(pane, { ...log, target: event });
     } else {
-      this.logs.set(pane, { agent, events: [], anchor: Math.max(1, event - ANCHOR_BEFORE), target: event });
+      const previous = log && log.anchor === undefined ? { ...log, target: undefined } : log?.previous;
+      this.logs.set(pane, {
+        agent,
+        events: [],
+        anchor: Math.max(1, event - ANCHOR_BEFORE),
+        target: event,
+        previous,
+      });
       this.gens.set(pane, this.gen(pane) + 1);
     }
+    this.errors.delete(pane);
     this.notify();
   }
 
@@ -95,6 +113,41 @@ export class AgentLogs {
     if (log?.target === undefined) return;
     this.logs.set(pane, { ...log, target: undefined });
     this.notify();
+  }
+
+  /** The daemon refused to subscribe `pane` (too many history replays in
+   * a short time). A jump to older history goes back to what the pane
+   * showed before, subscribed again from there (usually no replay); without
+   * that, or when that is refused too, it subscribes again once the daemon's
+   * window has passed. The pane says why meanwhile. */
+  refused(pane: PaneId, message: string) {
+    const log = this.logs.get(pane);
+    if (log?.anchor !== undefined) {
+      if (log.previous) this.logs.set(pane, log.previous);
+      else this.logs.delete(pane);
+      this.errors.set(pane, `Older history not opened: ${message}`);
+      this.gens.set(pane, this.gen(pane) + 1);
+    } else {
+      if (!this.errors.has(pane)) this.errors.set(pane, `History not loaded: ${message}`);
+      if (!this.retries.has(pane)) {
+        this.retries.add(pane);
+        setTimeout(() => {
+          this.retries.delete(pane);
+          this.gens.set(pane, this.gen(pane) + 1);
+          this.notify();
+        }, RETRY_MS);
+      }
+    }
+    this.notify();
+  }
+
+  /** Why the pane isn't showing what was asked, until dismissed. */
+  error(pane: PaneId): string | undefined {
+    return this.errors.get(pane);
+  }
+
+  dismiss(pane: PaneId) {
+    if (this.errors.delete(pane)) this.notify();
   }
 
   /** Leave older history and follow the agent again from the latest events. */
@@ -374,6 +427,7 @@ export function ChatView({
   // full older window stops following the agent (`paused`).
   const gen = useSyncExternalStore(host.logs.subscribe, () => host.logs.gen(pane));
   const paused = log?.paused === true;
+  const refusal = useSyncExternalStore(host.logs.subscribe, () => host.logs.error(pane));
   useEffect(() => {
     if (!live || paused) return;
     const h = hostRef.current;
@@ -516,6 +570,14 @@ export function ChatView({
           </span>
           <button type="button" className="button" disabled={!host.live} onClick={() => void trust()}>
             Trust folder
+          </button>
+        </div>
+      )}
+      {refusal !== undefined && (
+        <div className="history-banner" role="alert">
+          <span className="error">{refusal}</span>
+          <button type="button" className="button quiet" onClick={() => host.logs.dismiss(pane)}>
+            Dismiss
           </button>
         </div>
       )}
