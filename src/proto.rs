@@ -141,6 +141,20 @@ pub enum Command {
         #[serde(default)]
         prompt: Option<String>,
         area: Area,
+        /// Start in this permission mode instead of the preset's (#62).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        permission_mode: Option<String>,
+        /// The user confirmed Bypass; needed for `bypassPermissions`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        confirm_bypass: bool,
+    },
+    /// Switch agent pane `pane` to another permission mode (#62). Full
+    /// scope, never from inside a pane; Bypass needs `confirm_bypass`.
+    AgentSetMode {
+        pane: PaneId,
+        mode: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        confirm_bypass: bool,
     },
     /// Send a user prompt to an agent pane.
     AgentPrompt {

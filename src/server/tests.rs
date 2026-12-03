@@ -1643,6 +1643,126 @@ with open(sys.argv[2], "w") as out:
         }
     }
 
+    /// Wait for a pane's script to write `end`, then its JSON lines.
+    fn pane_replies(out: &Path, take: usize) -> Vec<Value> {
+        let deadline = Instant::now() + TIMEOUT;
+        let text = loop {
+            if let Ok(text) = std::fs::read_to_string(out)
+                && text.ends_with("end\n")
+            {
+                break text;
+            }
+            assert!(Instant::now() < deadline, "pane did not finish");
+            thread::sleep(Duration::from_millis(20));
+        };
+        text.lines()
+            .take(take)
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    /// #62: no process inside a pane may pick or change a permission mode,
+    /// over the WebSocket or the legacy socket, and view devices can't either.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn permission_modes_cannot_be_changed_from_inside_a_pane_or_with_a_view_token() {
+        let daemon = TestDaemon::start_tcp();
+        let dir = daemon.socket.parent().unwrap();
+        let quote = |v: &Value| format!("'{v}'").replace('\'', "'\\''");
+
+        // WebSocket on the local socket, from a pane.
+        let script = dir.join("ws.py");
+        let out = dir.join("ws.out");
+        std::fs::write(&script, WS_PY).unwrap();
+        let set_mode = json!({"t": "cmd", "id": 1, "op": "agent_set_mode", "pane": 999,
+            "mode": "bypassPermissions", "confirm_bypass": true});
+        let auto = json!({"t": "cmd", "id": 2, "op": "agent_set_mode", "pane": 999,
+            "mode": "auto"});
+        let new_agent = json!({"t": "cmd", "id": 3, "op": "new_agent",
+            "area": {"width": 80, "height": 24}, "permission_mode": "bypassPermissions",
+            "confirm_bypass": true});
+        let command = format!(
+            "sh -c 'python3 -I \"{}\" \"{}\" \"{}\" {} {} {} {}; exec sleep 30'",
+            script.display(),
+            daemon.socket.display(),
+            out.display(),
+            PROTOCOL_VERSION,
+            quote(&set_mode),
+            quote(&auto),
+            quote(&new_agent),
+        );
+        daemon.legacy(&json!({"op": "spawn", "command": command}).to_string());
+        let replies = pane_replies(&out, 3);
+        assert_eq!(replies.len(), 3, "{replies:?}");
+        for refused in &replies {
+            let error = refused["result"]["Err"].as_str().unwrap_or_default();
+            assert!(error.contains("inside a perch pane"), "{refused}");
+        }
+
+        // The legacy socket, from a pane: it has no mode request at all, and
+        // a spawn can't carry a mode.
+        let script = dir.join("legacy.py");
+        let out = dir.join("legacy.out");
+        std::fs::write(
+            &script,
+            r#"import socket, sys
+with open(sys.argv[2], "w") as out:
+    for request in [b'{"op":"agent_set_mode","pane":1,"mode":"bypassPermissions","confirm_bypass":true}\n',
+                    b'{"op":"set_mode","pane":1,"mode":"auto"}\n']:
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(sys.argv[1])
+        s.sendall(request)
+        out.write(s.makefile().readline())
+    out.write("end\n")
+"#,
+        )
+        .unwrap();
+        let command = format!(
+            "sh -c 'python3 -I \"{}\" \"{}\" \"{}\"; exec sleep 30'",
+            script.display(),
+            daemon.socket.display(),
+            out.display()
+        );
+        daemon.legacy(&json!({"op": "spawn", "command": command}).to_string());
+        let replies = pane_replies(&out, 2);
+        assert_eq!(replies.len(), 2, "{replies:?}");
+        for refused in &replies {
+            assert_eq!(refused["ok"], false, "{refused}");
+            assert!(
+                refused["error"].as_str().unwrap().contains("bad request"),
+                "{refused}"
+            );
+        }
+
+        // A view device: refused before the daemon looks at the pane.
+        let (view_token, authority) = pair(&daemon, "viewer", "view");
+        let mut view = attach(&authority, &view_token);
+        // From outside every pane with full scope, the same command reaches
+        // the pane check.
+        let (full_token, _) = pair(&daemon, "laptop", "full");
+        let mut full = attach(&authority, &full_token);
+        for (socket, expect) in [(&mut view, "view-only device"), (&mut full, "no pane 999")] {
+            socket
+                .send(
+                    transport::encode_client(&ClientMsg::Cmd {
+                        id: 9,
+                        command: serde_json::from_value(set_mode.clone()).unwrap(),
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            let deadline = Instant::now() + TIMEOUT;
+            loop {
+                assert!(Instant::now() < deadline, "no reply");
+                if let ServerMsg::Reply { id: 9, result } = receive(socket) {
+                    let error = result.unwrap_err();
+                    assert!(error.contains(expect), "{error}");
+                    break;
+                }
+            }
+        }
+    }
+
     #[test]
     fn device_requests_need_the_tcp_listener_and_the_local_socket() {
         let daemon = TestDaemon::start(Config::default());
@@ -2340,6 +2460,7 @@ with open(sys.argv[2], "w") as out:
                     env: Vec::new(),
                     model: None,
                     permission_mode: "default".into(),
+                    chosen_mode: false,
                     project_settings: false,
                 };
                 store.add_agent("old", "codex-agent", &spec, 1);

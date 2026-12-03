@@ -55,6 +55,7 @@ impl Server {
                 .permission_mode
                 .clone()
                 .unwrap_or_else(|| "default".into()),
+            chosen_mode: false,
             project_settings: false,
             provider,
         }
@@ -77,12 +78,14 @@ impl Server {
                 spec.program = current.program;
                 spec.env = current.env;
                 spec.permission_mode = current.permission_mode;
+                spec.chosen_mode = false;
                 if current.model.is_some() {
                     spec.model = current.model;
                 }
             }
             None => {
-                spec.permission_mode = agent::stricter_mode(&spec.provider, &spec.permission_mode)
+                spec.permission_mode = agent::stricter_mode(&spec.provider, &spec.permission_mode);
+                spec.chosen_mode = false;
             }
         }
         spec
@@ -146,6 +149,54 @@ impl Server {
             vec![json!({"kind": "notice", "level": "info", "text": text})],
         );
         if restart {
+            self.agent_mut(pane)?.kill();
+            self.ensure_running(pane)?;
+        }
+        self.publish_state();
+        Ok(())
+    }
+
+    /// Switch agent pane `pane` to permission mode `mode` (#62). The caller
+    /// made sure the client is full scope and outside every pane. Claude
+    /// takes it mid-run (`set_permission_mode`, from the next tool call on);
+    /// Bypass and Codex's modes need a new process, so the agent restarts
+    /// (resuming its session) when it is idle and they are refused mid-turn.
+    /// The mode lasts while the daemon runs; a restored agent takes its
+    /// preset's mode again.
+    pub fn agent_set_mode(
+        &mut self,
+        pane: PaneId,
+        mode: &str,
+        confirm_bypass: bool,
+    ) -> Result<(), String> {
+        let agent = self.agent_mut(pane)?;
+        let provider = agent.spec.provider.clone();
+        let from = agent.spec.permission_mode.clone();
+        if from == mode {
+            return Ok(());
+        }
+        let mut spec = agent.spec.clone();
+        spec.choose_mode(mode, confirm_bypass)?;
+        let restart = provider == "codex" || mode == "bypassPermissions";
+        let idle = !agent.busy && agent.pending.is_empty();
+        if agent.running() {
+            if restart && !idle {
+                return Err(format!(
+                    "{} starts between turns: wait for this turn to end or stop it first",
+                    agent::mode_label(&provider, mode)
+                ));
+            }
+            if !restart {
+                agent.set_permission_mode(mode)?;
+            }
+        }
+        let relaunch = restart && agent.running();
+        agent.spec = spec;
+        self.agent_emit(
+            pane,
+            vec![json!({"kind": "mode", "from": from, "to": mode})],
+        );
+        if relaunch {
             self.agent_mut(pane)?.kill();
             self.ensure_running(pane)?;
         }
@@ -1254,6 +1305,8 @@ pub(super) mod tests {
                             width: 80,
                             height: 24,
                         },
+                        permission_mode: None,
+                        confirm_bypass: false,
                     },
                 )
                 .unwrap();
@@ -2211,6 +2264,8 @@ pub(super) mod tests {
                 width: 80,
                 height: 24,
             },
+            permission_mode: None,
+            confirm_bypass: false,
         };
         assert!(h.server.command(7, new_agent).is_err());
         assert_eq!(h.server.panes.len(), 1, "no agent was started");
@@ -2653,6 +2708,8 @@ pub(super) mod tests {
                     width: 80,
                     height: 24,
                 },
+                permission_mode: None,
+                confirm_bypass: false,
             };
             let none = h.server.command(0, new(None)).unwrap_err();
             assert!(none.contains("needs a folder"), "{none}");

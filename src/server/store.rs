@@ -532,6 +532,7 @@ impl Store {
                             env: Vec::new(),
                             model: row.get(5)?,
                             permission_mode: row.get(6)?,
+                            chosen_mode: false,
                             project_settings: false,
                         },
                         session_id: row.get(7)?,
@@ -661,6 +662,7 @@ mod tests {
             env: vec![("SECRET".into(), "x".into())],
             model: Some("haiku".into()),
             permission_mode: "default".into(),
+            chosen_mode: false,
             project_settings: false,
         }
     }

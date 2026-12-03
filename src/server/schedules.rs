@@ -237,6 +237,12 @@ impl Server {
             .cfg
             .preset(name)
             .ok_or_else(|| format!("no preset named '{name}'"))?;
+        // Nobody watches a scheduled run: never Auto or Bypass (#62).
+        if let Some(mode @ ("auto" | "bypassPermissions")) = preset.permission_mode.as_deref() {
+            return Err(format!(
+                "preset '{name}' runs in {mode}: schedules never run in auto or bypassPermissions"
+            ));
+        }
         preset
             .agent
             .clone()

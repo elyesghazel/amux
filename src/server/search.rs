@@ -852,6 +852,7 @@ mod tests {
             env: Vec::new(),
             model: None,
             permission_mode: "default".into(),
+            chosen_mode: false,
             project_settings: false,
         }
     }

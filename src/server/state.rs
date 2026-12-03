@@ -411,6 +411,7 @@ impl Server {
         if matches!(
             command,
             Command::NewAgent { .. }
+                | Command::AgentSetMode { .. }
                 | Command::AgentAnswer { .. }
                 | Command::TrustFolder { .. }
                 | Command::AgentHandoff { .. }
@@ -502,13 +503,18 @@ impl Server {
                 model,
                 prompt,
                 area,
+                permission_mode,
+                confirm_bypass,
             } => {
                 let area = Rect::from(area);
                 let r = inner(area);
                 // Never the daemon's own folder (often home): the given
                 // folder, the focused pane's, or no start.
                 let cwd = cwd.or_else(|| self.pane_cwd(cwd_from));
-                let (name, spec) = self.resolve_agent(provider, preset, cwd, model)?;
+                let (name, mut spec) = self.resolve_agent(provider, preset, cwd, model)?;
+                if let Some(mode) = permission_mode.filter(|m| *m != spec.permission_mode) {
+                    spec.choose_mode(&mode, confirm_bypass)?;
+                }
                 let pane = self.spawn_structured(
                     &name,
                     spec,
@@ -524,6 +530,11 @@ impl Server {
             Command::AgentPrompt { pane, text } => self.agent_prompt(pane, &text)?,
             Command::AgentInterrupt { pane } => self.agent_interrupt(pane)?,
             Command::TrustFolder { pane } => self.trust_folder(pane)?,
+            Command::AgentSetMode {
+                pane,
+                mode,
+                confirm_bypass,
+            } => self.agent_set_mode(pane, &mode, confirm_bypass)?,
             Command::AgentHandoff { pane, provider } => {
                 self.agent_handoff(pane, &provider, false)?
             }

@@ -58,9 +58,29 @@ const CONTEXT_REQUEST: &str = "perch-context-";
 const STDIN_QUEUE: usize = 64;
 const STDERR_TAIL: usize = 2048;
 
-/// Permission modes an agent pane may run in. `bypassPermissions` is never
-/// one of them: an agent pane always asks through the control protocol.
+/// Claude permission modes a preset (and so a schedule, or an agent a pane
+/// spawns) may use. `auto` and `bypassPermissions` are never among them.
 pub const PERMISSION_MODES: &[&str] = &["default", "acceptEdits", "plan"];
+
+/// Every Claude permission mode an agent pane may run in. `auto` and
+/// `bypassPermissions` only when a full-scope client outside every pane
+/// chose them (`AgentSpec::chosen_mode`), Bypass after an explicit confirm.
+pub const CLAUDE_MODES: &[&str] = &[
+    "default",
+    "acceptEdits",
+    "plan",
+    "auto",
+    "bypassPermissions",
+];
+
+/// The permission modes `provider` can run in when a client picks one.
+pub fn provider_modes(provider: &str) -> &'static [&'static str] {
+    if provider == "codex" {
+        codex::CODEX_MODES
+    } else {
+        CLAUDE_MODES
+    }
+}
 
 /// The stricter of a stored permission mode and `default`, for a stored
 /// spec whose preset is gone: a looser mode (`acceptEdits`) or one perch
@@ -113,6 +133,10 @@ pub struct AgentSpec {
     pub env: Vec<(String, String)>,
     pub model: Option<String>,
     pub permission_mode: String,
+    /// The mode was chosen in a client (full scope, outside every pane), not
+    /// taken from a preset: only then may it be `auto` or `bypassPermissions`.
+    /// Never stored: a restored or handed-off agent takes its preset's mode.
+    pub chosen_mode: bool,
     /// Load the project's own settings (`.claude/settings*.json`, `.mcp.json`):
     /// only in a folder trusted in perch. Decided before each start, never stored.
     pub project_settings: bool,
@@ -141,6 +165,26 @@ impl AgentSpec {
         }
     }
 
+    /// Take `mode`, picked in a client (full scope, outside every pane),
+    /// instead of the preset's. Bypass only with `confirm_bypass`.
+    pub fn choose_mode(&mut self, mode: &str, confirm_bypass: bool) -> Result<(), String> {
+        if !provider_modes(&self.provider).contains(&mode) {
+            return Err(format!(
+                "{} agents have no permission mode '{}'",
+                self.provider,
+                plain(mode)
+            ));
+        }
+        if mode == "bypassPermissions" && !confirm_bypass {
+            return Err(
+                "Bypass runs every tool without asking: it needs an explicit confirm".into(),
+            );
+        }
+        self.permission_mode = mode.to_string();
+        self.chosen_mode = true;
+        self.validate()
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if !PROVIDERS.contains(&self.provider.as_str()) {
             return Err(format!(
@@ -161,14 +205,18 @@ impl AgentSpec {
                  setting sources itself, and never bypasses permissions"
             ));
         }
-        if self.permission_mode == "bypassPermissions" {
-            return Err("agent panes never run with bypassPermissions".into());
+        let mode = self.permission_mode.as_str();
+        if !self.chosen_mode && CLAUDE_MODES.contains(&mode) && !PERMISSION_MODES.contains(&mode) {
+            return Err(format!(
+                "presets and schedules never run in {mode}: pick Auto or Bypass for one agent \
+                 in a client instead"
+            ));
         }
-        if !PERMISSION_MODES.contains(&self.permission_mode.as_str()) {
+        if !CLAUDE_MODES.contains(&mode) {
             return Err(format!(
                 "permission mode '{}' is not one of {}",
                 self.permission_mode,
-                PERMISSION_MODES.join(", ")
+                CLAUDE_MODES.join(", ")
             ));
         }
         validate_model(self.model.as_deref())
@@ -688,6 +736,18 @@ impl AgentPane {
             "type": "control_request",
             "request_id": id,
             "request": {"subtype": "interrupt"},
+        }))
+    }
+
+    /// Claude: switch the running session's permission mode
+    /// (`set_permission_mode`); it applies from the next tool call.
+    pub fn set_permission_mode(&mut self, mode: &str) -> Result<(), String> {
+        let id = format!("perch-{}", self.next_request);
+        self.next_request += 1;
+        self.send(&json!({
+            "type": "control_request",
+            "request_id": id,
+            "request": {"subtype": "set_permission_mode", "mode": mode},
         }))
     }
 
@@ -1505,6 +1565,20 @@ pub fn render(event: &Value) -> String {
             };
             format!("\x1b[1;36m---- context compacted{how}{sizes} ----{RESET}")
         }
+        "mode" => {
+            let provider = str_at(event, "provider").unwrap_or("claude");
+            let to = str_at(event, "to").unwrap_or("");
+            let color = if to == "bypassPermissions" {
+                "\x1b[1;31m"
+            } else {
+                DIM
+            };
+            format!(
+                "{color}[perch] mode changed: {} -> {}{RESET}",
+                mode_label(provider, str_at(event, "from").unwrap_or("")),
+                mode_label(provider, to)
+            )
+        }
         "handoff" => format!(
             "\x1b[1;36m==== continued on {} (from {}){} ===={RESET}",
             text("to"),
@@ -1516,6 +1590,28 @@ pub fn render(event: &Value) -> String {
             }
         ),
         _ => String::new(),
+    }
+}
+
+/// What the clients call a permission mode. Codex's modes map to the
+/// closest Claude ones: on-request + workspace-write is Auto.
+pub fn mode_label(provider: &str, mode: &str) -> String {
+    match (provider, mode) {
+        ("codex", "default") => "Auto".into(),
+        ("codex", "untrusted") => "Ask".into(),
+        ("codex", "read-only") => "Plan".into(),
+        (_, mode) => claude_mode_label(mode),
+    }
+}
+
+fn claude_mode_label(mode: &str) -> String {
+    match mode {
+        "default" => "Ask".into(),
+        "acceptEdits" => "Accept edits".into(),
+        "plan" => "Plan".into(),
+        "auto" => "Auto".into(),
+        "bypassPermissions" => "Bypass".into(),
+        other => plain(other),
     }
 }
 
@@ -1696,6 +1792,7 @@ mod tests {
             env: Vec::new(),
             model: Some("haiku".into()),
             permission_mode: "default".into(),
+            chosen_mode: false,
             project_settings: false,
         };
         let argv = spec.argv(Some("abc"));
@@ -1878,6 +1975,7 @@ mod tests {
             env: Vec::new(),
             model: None,
             permission_mode: "default".into(),
+            chosen_mode: false,
             project_settings: false,
         };
         let mut agent = AgentPane::new("a".into(), spec);
@@ -1950,6 +2048,7 @@ mod tests {
                 env: Vec::new(),
                 model: None,
                 permission_mode: "default".into(),
+                chosen_mode: false,
                 project_settings: false,
             },
         )

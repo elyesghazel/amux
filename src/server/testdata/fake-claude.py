@@ -67,6 +67,10 @@ for line in sys.stdin:
                  "request_id": message["request_id"], "response": {
                      "autoCompactThreshold": 167000, "isAutoCompactEnabled": True,
                      "rawMaxTokens": 200000}}})
+        elif request["subtype"] == "set_permission_mode":
+            record({"set_mode": request["mode"]})
+            out({"type": "control_response", "response": {"subtype": "success",
+                 "request_id": message["request_id"], "response": {}}})
         elif request["subtype"] == "interrupt":
             out({"type": "control_response", "response": {"subtype": "success",
                  "request_id": message["request_id"], "response": {}}})

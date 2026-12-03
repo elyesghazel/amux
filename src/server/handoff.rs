@@ -341,6 +341,7 @@ pub fn parse_legs(legs: &str) -> (Option<String>, Vec<Parked>) {
                     env: Vec::new(),
                     model: p["model"].as_str().map(Into::into),
                     permission_mode: p["permission_mode"].as_str()?.into(),
+                    chosen_mode: false,
                     project_settings: false,
                 },
                 session_id: p["session_id"]
@@ -1232,6 +1233,7 @@ mod tests {
                     env: vec![],
                     model: Some("old-model".into()),
                     permission_mode: "default".into(),
+                    chosen_mode: false,
                     project_settings: false,
                 },
                 session_id: None,
@@ -1263,6 +1265,7 @@ mod tests {
             env: vec![],
             model: None,
             permission_mode: mode.into(),
+            chosen_mode: false,
             project_settings: false,
         };
         let s = &h.server;
@@ -1311,6 +1314,7 @@ mod tests {
                 env: vec![],
                 model: None,
                 permission_mode: "default".into(),
+                chosen_mode: false,
                 project_settings: true,
             },
         );
@@ -1322,6 +1326,7 @@ mod tests {
             env: vec![("SECRET".into(), "x".into())],
             model: Some("haiku".into()),
             permission_mode: "plan".into(),
+            chosen_mode: false,
             project_settings: true,
         };
         a.parked.push(Parked {

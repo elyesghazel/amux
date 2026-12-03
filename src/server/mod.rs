@@ -323,4 +323,6 @@ fn run(
 }
 
 #[cfg(test)]
+mod modes_tests;
+#[cfg(test)]
 mod tests;
