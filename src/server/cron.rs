@@ -107,6 +107,9 @@ fn field(spec: &str, lo: u32, hi: u32, names: &[&str], base: u32) -> Result<u64,
                 if step == 0 {
                     return Err(format!("step 0 in '{part}'"));
                 }
+                if step > hi {
+                    return Err(format!("step {step} in '{part}' is over {hi}"));
+                }
                 (range, step)
             }
             None => (part, 1),
@@ -126,7 +129,10 @@ fn field(spec: &str, lo: u32, hi: u32, names: &[&str], base: u32) -> Result<u64,
         let mut v = from;
         while v <= to {
             bits |= 1 << v;
-            v += step;
+            match v.checked_add(step) {
+                Some(next) => v = next,
+                None => break,
+            }
         }
     }
     Ok(bits)
@@ -260,9 +266,15 @@ mod tests {
             "5-1 * * * *",
             "x * * * *",
             "@reboot",
+            // A step past the field's end: refused, never an overflow.
+            "1/4294967295 * * * *",
+            "*/4294967295 * * * *",
+            "* * * * */8",
+            "*/60 * * * *",
         ] {
             assert!(Cron::parse(bad).is_err(), "{bad:?}");
         }
+        assert!(Cron::parse("*/59 */23 */31 */12 */7").is_ok());
     }
 
     /// UTC+2 before `FALL_BACK`, UTC+1 from it: 01:00-02:00 local happens twice.
