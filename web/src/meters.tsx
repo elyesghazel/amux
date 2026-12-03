@@ -13,7 +13,8 @@ export function tokenCount(n: number): string {
 }
 
 export function duration(ms: number): string {
-  const s = Math.floor(Math.max(0, ms) / 1000);
+  if (ms < 1000) return "<1s";
+  const s = Math.floor(ms / 1000);
   if (s < 60) return `${s}s`;
   const two = (n: number) => String(n).padStart(2, "0");
   if (s < 3600) return `${Math.floor(s / 60)}m ${two(s % 60)}s`;
