@@ -20,6 +20,9 @@ Arch, a desktop app on Windows/Arch, or a phone browser.
 - **Look:** sleek desktop app in the direction of Orca, not a TUI look. Sans UI font for chrome and
   chat, mono only in terminals, code and paths. Layered dark greys, soft radius, hairline borders,
   one muted accent. Themes as JSON files the daemon serves to every client.
+- **Logo:** an open ring with a dot (`assets/`). The mark is `#ededed` on dark and `#111112` on light;
+  the dot is always amber `#e0b056`, the same amber as the "needs you" ring. `favicon.svg` follows
+  `prefers-color-scheme`; `icon-512/192/180/32.png` are for the PWA manifest and the Tauri app.
 - **Fits a lot on screen:** UI zoom (`ctrl +/-/0`, like T3 Code), compact / comfortable density,
   and an **Overview** that shows every agent across all workspaces as compact cards (state, last
   message, plan progress, context %), needs-you first, approve inline.
