@@ -111,6 +111,9 @@ impl Drop for Listener {
     }
 }
 
+/// How long stopping waits for running connections to finish.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+
 /// Accept on a nonblocking listener until stopped. `accept` returns `None` for
 /// a peer that must be dropped.
 fn accept_loop<T: Send + 'static>(
@@ -144,7 +147,13 @@ fn accept_loop<T: Send + 'static>(
         }
         // Deliver replies to outstanding legacy requests, including kill-server.
         // The actor closes WebSockets and drops pending request senders on exit.
-        for worker in workers {
+        // A worker stuck in a read that never returns (a file transfer from a
+        // hung filesystem) is left behind rather than holding up shutdown.
+        let until = Instant::now() + SHUTDOWN_GRACE;
+        while workers.iter().any(|worker| !worker.is_finished()) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(20));
+        }
+        for worker in workers.into_iter().filter(JoinHandle::is_finished) {
             let _ = worker.join();
         }
     })
