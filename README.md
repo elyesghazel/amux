@@ -60,6 +60,7 @@ A sub-agent that finishes doesn't ring, it gets a check mark: its parent collect
 - Each pane gets a secret `PERCH_PANE_TOKEN`, so an agent can't claim to be another pane. These guardrails keep cooperative agents in line, they are not a sandbox: anything running as you can still talk to perch as you.
 - `spawn_agent`, `send_to_agent` and `close_agent` go through Claude's normal permission prompt (`ask_before_spawn = true`). The read-only tools don't ask.
 - Each sub-agent is a normal Claude Code with your settings, so it asks for permissions like any other.
+- `fallback = ["codex"]` continues an agent pane on another provider when its provider hits a usage limit, without a click (off by default: the pane only offers it). The other provider gets a transcript of the conversation, including tool output the old one saw (file contents, command output), so turning it on sends that to the other vendor whenever a limit hits.
 
 The same works from a shell or a script, from inside any pane:
 

@@ -137,7 +137,9 @@ pub struct AgentsConfig {
     pub ask_before_spawn: bool,
     /// Providers an agent pane continues on, in order, when its provider
     /// stops at a usage limit (e.g. `["codex"]`). Empty (the default): the
-    /// pane only offers it.
+    /// pane only offers it. On, the transcript of the conversation, including
+    /// tool output the old provider saw (file contents, command output),
+    /// goes to the other vendor as soon as a limit hits, without a click.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fallback: Vec<String>,
 }
