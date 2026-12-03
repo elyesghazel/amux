@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { type AgentHost, AgentLogs } from "./agent";
+import { type AgentHost, AgentLogs, PermissionAnswer } from "./agent";
 import { Connection, type Status } from "./connection";
 import { Inbox, type InboxActions } from "./inbox";
 import { type Dismissal, activity, activityLabel, buildTree, dismissal, inboxItems, workspaceOf } from "./model";
@@ -430,8 +430,18 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
         conn.current?.send({ t: "ack_ring", pane, dismiss: true });
       },
       open: (pane) => window.dispatchEvent(new CustomEvent("perch-open", { detail: pane })),
+      answer: (pane) => (pending, decision, suggestion, message) =>
+        command({
+          op: "agent_answer",
+          pane,
+          request_id: pending.request_id,
+          tool_use_id: pending.tool_use_id ?? undefined,
+          decision,
+          suggestion,
+          message,
+        }),
     }),
-    [request],
+    [request, command],
   );
   const inbox = <Inbox items={items} live={live} actions={inboxActions} />;
 
@@ -462,8 +472,16 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       subscribe: (id) => conn.current?.send({ t: "subscribe", panes: [{ id }] }),
       unsubscribe: (id) => conn.current?.send({ t: "unsubscribe", panes: [id] }),
       agents,
+      permissions: {
+        render: (meta: PaneMeta, requestId: string) => {
+          const pending = meta.agent?.pending.find((p) => p.request_id === requestId);
+          return pending ? (
+            <PermissionAnswer pending={pending} live={live} answer={inboxActions.answer(meta.id)} />
+          ) : null;
+        },
+      },
     }),
-    [terms, events, live, phone, prefs.zoom, agents],
+    [terms, events, live, phone, prefs.zoom, agents, inboxActions],
   );
 
   function focusPane(pane: PaneId) {

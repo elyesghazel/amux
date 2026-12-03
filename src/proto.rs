@@ -134,6 +134,41 @@ pub enum Command {
     AgentInterrupt {
         pane: PaneId,
     },
+    /// Answer an open permission request of an agent pane. Needs the full
+    /// scope; the first answer wins.
+    AgentAnswer {
+        pane: PaneId,
+        request_id: String,
+        /// Checked against the request when given.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_use_id: Option<String>,
+        decision: AgentDecision,
+        /// Index into the request's `suggestions`, for `always`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suggestion: Option<usize>,
+        /// The reason given to the agent, for `deny`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentDecision {
+    Allow,
+    Deny,
+    /// Allow, and send the chosen suggestion back as `updatedPermissions`.
+    Always,
+}
+
+impl AgentDecision {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Deny => "deny",
+            Self::Always => "always",
+        }
+    }
 }
 
 // The transport frames PTY data as binary messages. Other messages use JSON.

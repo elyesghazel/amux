@@ -104,7 +104,10 @@ function AgentCard({ card, live, actions }: { card: Card; live: boolean; actions
       <p className="where muted">{card.where}</p>
       {message ? <p className="message">{message}</p> : <p className="message muted">No message yet.</p>}
       {details.length > 0 && <p className="details muted">{details.join(" · ")}</p>}
-      {card.activity === "needs" && (
+      {card.activity === "needs" && pane.agent && (
+        <AgentActions pane={pane} live={live} actions={actions} />
+      )}
+      {card.activity === "needs" && !pane.agent && (
         <div className="actions">
           <button
             type="button"
@@ -130,5 +133,34 @@ function AgentCard({ card, live, actions }: { card: Card; live: boolean; actions
         </div>
       )}
     </li>
+  );
+}
+
+/** Allow or deny an agent pane's oldest open request without opening it. */
+function AgentActions({ pane, live, actions }: { pane: PaneMeta; live: boolean; actions: InboxActions }) {
+  const first = pane.agent?.pending[0];
+  const answer = actions.answer(pane.id);
+  return (
+    <div className="actions">
+      {first && (
+        <>
+          <button
+            type="button"
+            className="button primary"
+            disabled={!live}
+            title={`Allow ${first.tool_name}`}
+            onClick={() => void answer(first, "allow")}
+          >
+            Allow
+          </button>
+          <button type="button" className="button" disabled={!live} onClick={() => void answer(first, "deny")}>
+            Deny
+          </button>
+        </>
+      )}
+      <button type="button" className="button quiet" onClick={() => actions.open(pane.id)}>
+        Open
+      </button>
+    </div>
   );
 }

@@ -2062,6 +2062,42 @@ with open(sys.argv[2], "w") as out:
     }
 
     #[test]
+    fn view_devices_cannot_answer_agent_permission_requests() {
+        let daemon = TestDaemon::start_tcp();
+        let answer = |id| ClientMsg::Cmd {
+            id,
+            command: Command::AgentAnswer {
+                pane: 1,
+                request_id: "req-1".into(),
+                tool_use_id: None,
+                decision: crate::proto::AgentDecision::Allow,
+                suggestion: None,
+                message: None,
+            },
+        };
+        let reply = |socket: &mut WebSocket<Stream>, want: u64| loop {
+            if let ServerMsg::Reply { id, result } = receive(socket) {
+                assert_eq!(id, want);
+                return result.unwrap_err();
+            }
+        };
+        let (view_token, authority) = pair(&daemon, "viewer", "view");
+        let mut view = attach(&authority, &view_token);
+        view.send(transport::encode_client(&answer(3)).unwrap())
+            .unwrap();
+        let refused = reply(&mut view, 3);
+        assert!(refused.contains("view-only"), "{refused}");
+
+        // A full device reaches the daemon, which checks the request itself.
+        let (full_token, _) = pair(&daemon, "phone", "full");
+        let mut full = attach(&authority, &full_token);
+        full.send(transport::encode_client(&answer(4)).unwrap())
+            .unwrap();
+        let checked = reply(&mut full, 4);
+        assert!(!checked.contains("view-only"), "{checked}");
+    }
+
+    #[test]
     fn view_devices_cannot_fill_the_slots_kept_for_full_devices() {
         use super::listen::{MAX_DEVICE_SESSIONS, MAX_TCP_SESSIONS, MAX_VIEW_SESSIONS};
 

@@ -1,9 +1,10 @@
-// Every agent that is blocked on you, with what it asked, answerable in place:
-// the reply goes to the pane as typed input, like typing it in the terminal.
-// Structured tool approvals (allow/deny a specific tool call) are not here
-// yet; Approve and Deny send the keys a Claude Code prompt expects.
+// Every agent that is blocked on you, with what it asked, answerable in place.
+// Agent panes show each open tool permission request with Allow / Deny /
+// Always allow; terminal panes get a reply box and Approve / Deny, which send
+// the keys a Claude Code prompt expects.
 
 import { type FormEvent, useEffect, useState } from "react";
+import { type Answer, PermissionAnswer, PermissionCard, pendingEvent } from "./agent";
 import { type InboxItem } from "./model";
 import type { PaneId, ReplyResult, Request } from "./protocol";
 
@@ -14,6 +15,8 @@ export interface InboxActions {
   /** Clear the ring for everyone once you have dealt with it. */
   dismiss(pane: PaneId): void;
   open(pane: PaneId): void;
+  /** Answer an agent pane's permission request. */
+  answer(pane: PaneId): Answer;
 }
 
 interface InboxProps {
@@ -51,6 +54,55 @@ function failure(result: ReplyResult): string | null {
 const SCREEN_LINES = 12;
 
 function Ask({ item, live, actions }: { item: InboxItem; live: boolean; actions: InboxActions }) {
+  return item.pane.agent ? (
+    <AgentAsk item={item} live={live} actions={actions} />
+  ) : (
+    <TerminalAsk item={item} live={live} actions={actions} />
+  );
+}
+
+/** An agent pane: its open permission requests, or what it said last. */
+function AgentAsk({ item, live, actions }: { item: InboxItem; live: boolean; actions: InboxActions }) {
+  const { pane, wsLabel } = item;
+  const pending = pane.agent?.pending ?? [];
+  const answer = actions.answer(pane.id);
+  return (
+    <li className="ask needs agent-ask" data-pane={pane.id}>
+      <div className="ask-head">
+        <span className="dot" aria-hidden="true" />
+        <span className="title">{pane.title}</span>
+        <span className="where muted">{wsLabel}</span>
+      </div>
+      {pending.length === 0 && <p className="question">{pane.ring?.message || pane.last_message || "needs you"}</p>}
+      {pending.map((p) => (
+        <PermissionCard
+          key={p.request_id}
+          event={pendingEvent(p)}
+          open
+          answer={<PermissionAnswer pending={p} live={live} answer={answer} />}
+        />
+      ))}
+      <div className="actions">
+        <button type="button" className="button quiet" onClick={() => actions.open(pane.id)}>
+          Open
+        </button>
+        {pending.length === 0 && (
+          <button
+            type="button"
+            className="button quiet"
+            disabled={!live}
+            title="Clear this from the inbox"
+            onClick={() => actions.dismiss(pane.id)}
+          >
+            Dismiss
+          </button>
+        )}
+      </div>
+    </li>
+  );
+}
+
+function TerminalAsk({ item, live, actions }: { item: InboxItem; live: boolean; actions: InboxActions }) {
   const { pane, wsLabel } = item;
   const [screen, setScreen] = useState<string | null>(null);
   const [text, setText] = useState("");

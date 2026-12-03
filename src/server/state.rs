@@ -444,6 +444,21 @@ impl Server {
             }
             Command::AgentPrompt { pane, text } => self.agent_prompt(pane, &text)?,
             Command::AgentInterrupt { pane } => self.agent_interrupt(pane)?,
+            Command::AgentAnswer {
+                pane,
+                request_id,
+                tool_use_id,
+                decision,
+                suggestion,
+                message,
+            } => self.agent_answer(
+                pane,
+                &request_id,
+                tool_use_id.as_deref(),
+                decision,
+                suggestion,
+                message.as_deref(),
+            )?,
             Command::SetRatio { ws, path, ratio } => {
                 let workspace = self
                     .workspaces

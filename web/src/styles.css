@@ -1051,6 +1051,11 @@ kbd {
   color: var(--err);
 }
 .permission-actions {
+  display: grid;
+  gap: 0.4rem;
+  min-width: 0;
+}
+.permission-actions .row {
   display: flex;
   flex-wrap: wrap;
   gap: 0.4rem;
@@ -1063,6 +1068,21 @@ kbd {
 .permission-actions select {
   min-width: 0;
   max-width: 100%;
+}
+.permission-actions .always-what {
+  font-size: 0.85em;
+}
+.permission-actions .error {
+  margin: 0;
+}
+.agent-ask .permission {
+  margin-top: 0.5rem;
+}
+.permission .tool-what {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .turn,
 .notice {

@@ -117,7 +117,18 @@ export type Command =
       area: { width: number; height: number };
     }
   | { op: "agent_prompt"; pane: PaneId; text: string }
-  | { op: "agent_interrupt"; pane: PaneId };
+  | { op: "agent_interrupt"; pane: PaneId }
+  | {
+      op: "agent_answer";
+      pane: PaneId;
+      request_id: string;
+      tool_use_id?: string;
+      decision: AgentDecision;
+      suggestion?: number;
+      message?: string;
+    };
+
+export type AgentDecision = "allow" | "deny" | "always";
 
 /** The control requests a browser uses (`proto::Request`), always as the user. */
 export type Request =

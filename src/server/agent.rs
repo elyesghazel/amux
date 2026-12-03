@@ -20,7 +20,7 @@ use std::thread;
 use serde_json::{Value, json};
 
 use crate::layout::PaneId;
-use crate::proto::{AgentMeta, PendingPermission};
+use crate::proto::{AgentDecision, AgentMeta, PendingPermission};
 
 use super::ServerEvent;
 
@@ -34,6 +34,8 @@ pub const MAX_INPUT_JSON: usize = 16 << 10;
 pub const MAX_PROMPT: usize = 64 << 10;
 /// Open permission requests per agent; more are denied at once.
 pub const MAX_PENDING: usize = 16;
+/// Longest deny message a client may send back to the agent.
+pub const MAX_MESSAGE: usize = 2 << 10;
 /// Events each agent keeps in memory for fast replay.
 pub const MEMORY_EVENTS: usize = 1000;
 const STDIN_QUEUE: usize = 64;
@@ -136,7 +138,6 @@ pub fn new_agent_id() -> String {
 }
 
 /// A permission request the agent is blocked on.
-#[allow(dead_code)]
 pub struct Pending {
     pub meta: PendingPermission,
     /// The tool input exactly as asked, echoed back as `updatedInput`.
@@ -329,8 +330,70 @@ impl AgentPane {
         }));
     }
 
+    /// Answer the open permission request `request_id`. Only a request this
+    /// agent is waiting on can be answered, once: the first answer removes it,
+    /// so a second one (from another client) finds nothing and fails. Returns
+    /// the `decision` event.
+    pub fn answer(
+        &mut self,
+        request_id: &str,
+        tool_use_id: Option<&str>,
+        decision: AgentDecision,
+        suggestion: Option<usize>,
+        message: Option<&str>,
+    ) -> Result<Value, String> {
+        let index = self
+            .pending
+            .iter()
+            .position(|p| p.meta.request_id == request_id)
+            .ok_or("that permission request is not open (already answered, or not this agent's)")?;
+        let pending = &self.pending[index];
+        if tool_use_id.is_some_and(|t| pending.meta.tool_use_id.as_deref() != Some(t)) {
+            return Err("tool_use_id does not match the request".into());
+        }
+        let mut response = match decision {
+            AgentDecision::Allow | AgentDecision::Always => {
+                json!({"behavior": "allow", "updatedInput": pending.input})
+            }
+            AgentDecision::Deny => {
+                let message = message.map(str::trim).filter(|m| !m.is_empty());
+                if message.is_some_and(|m| m.len() > MAX_MESSAGE) {
+                    return Err(format!("the message is over {MAX_MESSAGE} bytes"));
+                }
+                json!({"behavior": "deny", "message": message.unwrap_or("The user denied this in perch.")})
+            }
+        };
+        let mut event = json!({
+            "kind": "decision",
+            "request_id": request_id,
+            "tool_use_id": pending.meta.tool_use_id,
+            "behavior": decision.as_str(),
+        });
+        match (decision, suggestion) {
+            (AgentDecision::Always, Some(i)) => {
+                let chosen = pending
+                    .suggestions
+                    .get(i)
+                    .ok_or("no such permission suggestion")?;
+                response["updatedPermissions"] = json!([chosen]);
+                event["suggestion"] = suggestion_label(chosen).into();
+            }
+            (AgentDecision::Always, None) => {
+                return Err("always allow needs a suggestion".into());
+            }
+            (_, Some(_)) => return Err("a suggestion only goes with always allow".into()),
+            (_, None) => {}
+        }
+        if decision == AgentDecision::Deny {
+            event["message"] = response["message"].clone();
+        }
+        self.respond(request_id, response)?;
+        self.pending.remove(index);
+        Ok(event)
+    }
+
     /// Send a permission decision for `request_id`.
-    pub fn respond(&mut self, request_id: &str, response: Value) -> Result<(), String> {
+    fn respond(&mut self, request_id: &str, response: Value) -> Result<(), String> {
         self.send(&json!({
             "type": "control_response",
             "response": {"subtype": "success", "request_id": request_id, "response": response},
@@ -735,12 +798,15 @@ pub fn render(event: &Value) -> String {
             if let Some(suggestions) = event["suggestions"].as_array() {
                 for (i, s) in suggestions.iter().enumerate() {
                     out.push_str(&format!(
-                        "\r\n  {DIM}{}) {}{RESET}",
+                        "\r\n  {DIM}{}) always: {}{RESET}",
                         i + 1,
                         plain(&suggestion_label(s))
                     ));
                 }
             }
+            out.push_str(&format!(
+                "\r\n  {DIM}/allow, /deny [reason] or /always N{RESET}"
+            ));
             out
         }
         "decision" => {
@@ -749,7 +815,7 @@ pub fn render(event: &Value) -> String {
                 "allow" => ("\x1b[32m", "allowed"),
                 "always" => ("\x1b[32m", "always allowed"),
                 "deny" => ("\x1b[31m", "denied"),
-                _ => ("\x1b[31m", "lost (the daemon restarted while it was open)"),
+                _ => ("\x1b[31m", "lost (the agent stopped while it was open)"),
             };
             format!("{color}  -> {word}{RESET}")
         }
@@ -1065,8 +1131,11 @@ mod tests {
         }));
         assert!(again.is_empty());
         assert_eq!(agent.pending.len(), 1);
+        let shown = render(&events[0]);
+        assert!(shown.contains("1) always: "), "{shown}");
         assert!(
-            render(&events[0]).contains("1) allow") || render(&events[0]).contains("1) switch")
+            shown.contains("/allow, /deny [reason] or /always N"),
+            "{shown}"
         );
     }
 }

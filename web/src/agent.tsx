@@ -3,7 +3,7 @@
 // text (never as HTML), and JSON inputs are shown with JSON.stringify.
 
 import { type FormEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { AgentEvent, PaneId, PaneMeta, ReplyResult } from "./protocol";
+import type { AgentDecision, AgentEvent, PaneId, PaneMeta, PendingPermission, ReplyResult } from "./protocol";
 
 const KEEP_EVENTS = 2000;
 
@@ -296,8 +296,138 @@ const decisionLabel: Record<string, string> = {
   allow: "Allowed",
   always: "Always allowed",
   deny: "Denied",
-  lost: "Lost: the daemon restarted while this was open",
+  lost: "Lost: the agent stopped while this was open",
 };
+
+/** A readable label for one of Claude's `permission_suggestions`. */
+export function suggestionLabel(s: unknown): string {
+  const o = (s && typeof s === "object" ? s : {}) as Record<string, unknown>;
+  const where = str(o.destination) || "session";
+  switch (o.type) {
+    case "addRules":
+    case "replaceRules": {
+      const rules = Array.isArray(o.rules) ? o.rules : [];
+      const names = rules.map((r) => {
+        const rule = (r && typeof r === "object" ? r : {}) as Record<string, unknown>;
+        const tool = str(rule.toolName) || "?";
+        return str(rule.ruleContent) ? `${tool}(${str(rule.ruleContent)})` : tool;
+      });
+      return `${str(o.behavior) || "allow"} ${names.join(", ")} (${where})`;
+    }
+    case "addDirectories":
+      return `add directory ${(Array.isArray(o.directories) ? o.directories : []).map(str).join(", ")} (${where})`;
+    case "setMode":
+      return `switch to ${str(o.mode)} mode (${where})`;
+    default:
+      return inputSummary(s);
+  }
+}
+
+/** The open request as the `permission` event it came from. */
+export function pendingEvent(p: PendingPermission): AgentEvent {
+  return { ...p, id: p.event, ts: 0, kind: "permission" };
+}
+
+export type Answer = (
+  pending: PendingPermission,
+  decision: AgentDecision,
+  suggestion?: number,
+  message?: string,
+) => Promise<ReplyResult>;
+
+/** Allow / Deny (with an optional reason) / Always allow (with the rule to
+ * remember) for one open request. */
+export function PermissionAnswer({
+  pending,
+  live,
+  answer,
+}: {
+  pending: PendingPermission;
+  live: boolean;
+  answer: Answer;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [reason, setReason] = useState("");
+  const [denying, setDenying] = useState(false);
+  const [pick, setPick] = useState(0);
+  const suggestions = pending.suggestions;
+
+  async function send(decision: AgentDecision, suggestion?: number, message?: string) {
+    setBusy(true);
+    setError(null);
+    const failed = failure(await answer(pending, decision, suggestion, message));
+    setBusy(false);
+    if (failed) setError(failed);
+  }
+
+  const off = !live || busy;
+  return (
+    <div className="permission-actions" data-request={pending.request_id}>
+      <div className="row">
+        <button type="button" className="button primary" disabled={off} onClick={() => void send("allow")}>
+          Allow
+        </button>
+        <button
+          type="button"
+          className="button"
+          disabled={off}
+          onClick={() => (denying ? void send("deny", undefined, reason.trim() || undefined) : setDenying(true))}
+        >
+          Deny
+        </button>
+        {suggestions.length > 0 && (
+          <button
+            type="button"
+            className="button"
+            disabled={off}
+            title={suggestionLabel(suggestions[pick])}
+            onClick={() => void send("always", pick)}
+          >
+            Always allow
+          </button>
+        )}
+      </div>
+      {suggestions.length > 1 && (
+        <select
+          value={pick}
+          onChange={(e) => setPick(Number(e.target.value))}
+          aria-label="What to always allow"
+          disabled={off}
+        >
+          {suggestions.map((s, i) => (
+            <option key={i} value={i}>
+              {suggestionLabel(s)}
+            </option>
+          ))}
+        </select>
+      )}
+      {suggestions.length === 1 && <p className="muted always-what">Always: {suggestionLabel(suggestions[0])}</p>}
+      {denying && (
+        <form
+          className="row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void send("deny", undefined, reason.trim() || undefined);
+          }}
+        >
+          <input
+            value={reason}
+            maxLength={2048}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="Reason for the agent (optional)"
+            aria-label="Reason for denying"
+            autoFocus
+          />
+          <button type="submit" className="button" disabled={off}>
+            Send deny
+          </button>
+        </form>
+      )}
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
+}
 
 export function PermissionCard({
   event,

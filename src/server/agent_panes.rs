@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::config::Preset;
 use crate::layout::PaneId;
-use crate::proto::{AgentCursor, AgentState, PaneToken, RingKind, ServerMsg};
+use crate::proto::{AgentCursor, AgentDecision, AgentState, PaneToken, RingKind, ServerMsg};
 use crate::transport;
 
 use super::ClientId;
@@ -268,6 +268,67 @@ impl Server {
         self.agent_mut(pane)?.interrupt()
     }
 
+    /// Answer an open permission request. The caller checked the scope.
+    pub fn agent_answer(
+        &mut self,
+        pane: PaneId,
+        request_id: &str,
+        tool_use_id: Option<&str>,
+        decision: AgentDecision,
+        suggestion: Option<usize>,
+        message: Option<&str>,
+    ) -> Result<(), String> {
+        let agent = self.agent_mut(pane)?;
+        let event = agent.answer(request_id, tool_use_id, decision, suggestion, message)?;
+        let next = agent
+            .pending
+            .first()
+            .map(|p| format!("{}: {}", p.meta.tool_name, agent::summary(&p.meta.input)));
+        self.agent_emit(pane, vec![event]);
+        let p = self.panes.get_mut(&pane).unwrap();
+        match next {
+            Some(message) => p.set_ring(RingKind::Attention, message),
+            None => {
+                p.ring = None;
+                p.state = AgentState::Working;
+                p.working = true;
+            }
+        }
+        self.publish_state();
+        Ok(())
+    }
+
+    /// `/allow`, `/deny [reason]` and `/always N` typed in the terminal view
+    /// answer the oldest open request. Anything else is a prompt.
+    fn typed_answer(&mut self, pane: PaneId, text: &str) -> Option<Result<(), String>> {
+        let text = text.trim();
+        let (word, rest) = text.split_once(' ').unwrap_or((text, ""));
+        let decision = match word {
+            "/allow" => AgentDecision::Allow,
+            "/deny" => AgentDecision::Deny,
+            "/always" => AgentDecision::Always,
+            _ => return None,
+        };
+        let request = self
+            .agent_mut(pane)
+            .ok()?
+            .pending
+            .first()
+            .map(|p| p.meta.request_id.clone());
+        let Some(request) = request else {
+            return Some(Err("no open permission request".into()));
+        };
+        let (suggestion, message) = match decision {
+            AgentDecision::Always => match rest.trim().parse::<usize>() {
+                Ok(n) if n >= 1 => (Some(n - 1), None),
+                _ => return Some(Err("usage: /always N (a numbered suggestion)".into())),
+            },
+            AgentDecision::Deny => (None, Some(rest)),
+            AgentDecision::Allow => (None, None),
+        };
+        Some(self.agent_answer(pane, &request, None, decision, suggestion, message))
+    }
+
     /// Keys typed into an agent pane from a terminal client.
     pub(super) fn agent_typed(&mut self, pane: PaneId, bytes: &[u8]) {
         let Ok(agent) = self.agent_mut(pane) else {
@@ -275,7 +336,10 @@ impl Server {
         };
         for typed in agent.editor.feed(bytes) {
             let result = match typed {
-                Typed::Prompt(text) => self.agent_prompt(pane, &text),
+                Typed::Prompt(text) => match self.typed_answer(pane, &text) {
+                    Some(result) => result,
+                    None => self.agent_prompt(pane, &text),
+                },
                 Typed::Interrupt => self.agent_interrupt(pane),
             };
             if let Err(error) = result {
@@ -1067,5 +1131,201 @@ pub(super) mod tests {
         h.server.close_pane(pane);
         let h = h.restart();
         assert!(h.server.panes.is_empty());
+    }
+
+    fn ask(h: &mut Harness, pane: PaneId, what: &str) -> (String, String) {
+        h.server.agent_prompt(pane, what).unwrap();
+        h.pump("permission", |s| {
+            !s.panes[&pane].agent.as_ref().unwrap().pending.is_empty()
+        });
+        let meta = &h.server.panes[&pane].agent.as_ref().unwrap().pending[0].meta;
+        (meta.request_id.clone(), meta.tool_use_id.clone().unwrap())
+    }
+
+    fn answers(h: &Harness) -> Vec<Value> {
+        std::fs::read_to_string(h.dir.join("fake.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|v| v.get("answer").is_some())
+            .map(|v| v["answer"].clone())
+            .collect()
+    }
+
+    #[test]
+    fn allow_runs_the_tool_and_a_second_answer_is_rejected() {
+        let mut h = Harness::new("agent-allow");
+        let pane = h.new_agent();
+        let (request, tool_use) = ask(&mut h, pane, "touch ok.txt");
+        h.server
+            .agent_answer(
+                pane,
+                &request,
+                Some(&tool_use),
+                AgentDecision::Allow,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(h.server.panes[&pane].state, AgentState::Working);
+        h.pump("done", |s| s.panes[&pane].state == AgentState::Done);
+        assert!(h.dir.join("ok.txt").exists());
+        assert_eq!(last_text(&h, pane).as_deref(), Some("DONE"));
+        let sent = answers(&h);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["request_id"], request.as_str());
+        assert_eq!(sent[0]["response"]["behavior"], "allow");
+        assert_eq!(
+            sent[0]["response"]["updatedInput"]["command"],
+            "touch ok.txt"
+        );
+        assert!(sent[0]["response"].get("updatedPermissions").is_none());
+        let decision = h
+            .events(pane)
+            .into_iter()
+            .find(|e| e["kind"] == "decision")
+            .unwrap();
+        assert_eq!(
+            (
+                decision["behavior"].as_str(),
+                decision["request_id"].as_str()
+            ),
+            (Some("allow"), Some(request.as_str()))
+        );
+
+        // First answer wins: the same request can't be answered again.
+        let again = h
+            .server
+            .agent_answer(pane, &request, None, AgentDecision::Deny, None, None)
+            .unwrap_err();
+        assert!(again.contains("not open"), "{again}");
+        assert_eq!(answers(&h).len(), 1);
+    }
+
+    #[test]
+    fn deny_keeps_the_tool_blocked_and_passes_the_reason() {
+        let mut h = Harness::new("agent-deny");
+        let pane = h.new_agent();
+        let (request, _) = ask(&mut h, pane, "touch no.txt");
+        let long = "x".repeat(agent::MAX_MESSAGE + 1);
+        assert!(
+            h.server
+                .agent_answer(pane, &request, None, AgentDecision::Deny, None, Some(&long))
+                .is_err()
+        );
+        h.server
+            .agent_answer(
+                pane,
+                &request,
+                None,
+                AgentDecision::Deny,
+                None,
+                Some("not now"),
+            )
+            .unwrap();
+        h.pump("denied", |s| s.panes[&pane].state == AgentState::Done);
+        assert!(!h.dir.join("no.txt").exists());
+        assert_eq!(last_text(&h, pane).as_deref(), Some("DENIED"));
+        let sent = answers(&h);
+        assert_eq!(
+            sent[0]["response"],
+            json!({"behavior": "deny", "message": "not now"})
+        );
+    }
+
+    #[test]
+    fn always_sends_the_chosen_suggestion_as_updated_permissions() {
+        let mut h = Harness::new("agent-always");
+        let pane = h.new_agent();
+        let (request, _) = ask(&mut h, pane, "touch always.txt");
+        let offered = h.server.panes[&pane].agent.as_ref().unwrap().pending[0]
+            .suggestions
+            .clone();
+        let no_pick =
+            h.server
+                .agent_answer(pane, &request, None, AgentDecision::Always, None, None);
+        assert!(no_pick.is_err());
+        let bad_pick =
+            h.server
+                .agent_answer(pane, &request, None, AgentDecision::Always, Some(5), None);
+        assert!(bad_pick.unwrap_err().contains("suggestion"));
+        h.server
+            .agent_answer(pane, &request, None, AgentDecision::Always, Some(0), None)
+            .unwrap();
+        h.pump("done", |s| s.panes[&pane].state == AgentState::Done);
+        assert!(h.dir.join("always.txt").exists());
+        let sent = answers(&h);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["response"]["behavior"], "allow");
+        assert_eq!(
+            sent[0]["response"]["updatedPermissions"],
+            json!([offered[0]])
+        );
+    }
+
+    #[test]
+    fn answers_must_match_an_open_request_of_that_pane() {
+        let mut h = Harness::new("agent-foreign");
+        let asking = h.new_agent();
+        let other = h.new_agent();
+        let (request, tool_use) = ask(&mut h, asking, "touch guarded.txt");
+        let tries = [
+            (asking, "req-made-up".to_string(), None),
+            (other, request.clone(), None),
+            (asking, request.clone(), Some("toolu_other".to_string())),
+        ];
+        for (pane, id, tool) in tries {
+            let result =
+                h.server
+                    .agent_answer(pane, &id, tool.as_deref(), AgentDecision::Allow, None, None);
+            assert!(result.is_err(), "{pane} {id} {tool:?}");
+        }
+        assert!(
+            h.server
+                .agent_answer(asking, &request, None, AgentDecision::Allow, Some(0), None)
+                .is_err()
+        );
+        assert!(answers(&h).is_empty(), "nothing reached the agent");
+        assert_eq!(
+            h.server.panes[&asking]
+                .agent
+                .as_ref()
+                .unwrap()
+                .pending
+                .len(),
+            1
+        );
+        h.server
+            .agent_answer(
+                asking,
+                &request,
+                Some(&tool_use),
+                AgentDecision::Allow,
+                None,
+                None,
+            )
+            .unwrap();
+        h.pump("done", |s| s.panes[&asking].state == AgentState::Done);
+        assert!(h.dir.join("guarded.txt").exists());
+    }
+
+    #[test]
+    fn slash_commands_in_the_terminal_view_answer() {
+        let mut h = Harness::new("agent-slash");
+        let pane = h.new_agent();
+        ask(&mut h, pane, "touch typed.txt");
+        h.server.input(pane, b"/always 2\r");
+        h.pump("done", |s| s.panes[&pane].state == AgentState::Done);
+        assert!(h.dir.join("typed.txt").exists());
+        assert_eq!(
+            answers(&h)[0]["response"]["updatedPermissions"][0]["type"],
+            "setMode"
+        );
+        h.server.input(pane, b"/allow\r");
+        let last = h.events(pane).pop().unwrap();
+        assert_eq!(
+            (last["kind"].as_str(), last["level"].as_str()),
+            (Some("notice"), Some("error"))
+        );
     }
 }

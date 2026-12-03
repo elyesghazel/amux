@@ -456,6 +456,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn answering_an_agent_needs_the_command_scope() {
+        let answer = ClientMsg::Cmd {
+            id: 1,
+            command: crate::proto::Command::AgentAnswer {
+                pane: 1,
+                request_id: "req".into(),
+                tool_use_id: None,
+                decision: crate::proto::AgentDecision::Always,
+                suggestion: Some(0),
+                message: None,
+            },
+        };
+        assert_eq!(access(&answer), Access::Command);
+        assert!(Scope::View.check(access(&answer)).is_err());
+        assert!(Scope::Full.check(access(&answer)).is_ok());
+    }
+
+    #[test]
     fn listen_accepts_only_loopback_addresses() {
         assert_eq!(
             parse_listen("127.0.0.1:7878").unwrap(),

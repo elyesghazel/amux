@@ -130,6 +130,16 @@ only that agent.
   - `cmd{op:"agent_prompt", pane, text}` (at most 64 KiB), `cmd{op:"agent_interrupt", pane}`. A prompt to an
     agent whose process ended starts it again with `--resume <session_id>`. `request{op:"send"}` with
     `enter:true` to an agent pane is a prompt too.
+  - `cmd{op:"agent_answer", pane, request_id, tool_use_id?, decision:"allow"|"deny"|"always", suggestion?,
+    message?}` answers an open permission request. It is a command, so view devices are refused (`view-only
+    device`). The daemon only answers a `request_id` that is open on that pane (and `tool_use_id`, when given,
+    must match it); the first answer removes the request, so a second answer from another client gets an
+    error, and nothing else can make the daemon write a `control_response`. `allow` sends `behavior:"allow"`
+    with the tool input exactly as asked as `updatedInput`; `deny` sends `behavior:"deny"` with `message` (at
+    most 2 KiB, a default text when empty); `always` needs `suggestion`, an index into the request's
+    `suggestions`, and sends that entry as `updatedPermissions` with the allow. Each answer becomes a
+    `decision{request_id, tool_use_id, behavior, message?, suggestion?}` event. In the terminal view,
+    `/allow`, `/deny [reason]` and `/always N` answer the oldest open request the same way.
   - `agent_subscribe{panes:[{id, agent?, after?}]}` / `agent_unsubscribe{panes:[id]}`: read access (view
     devices may watch). With `agent` equal to the pane's `AgentMeta.id` and `after` at most its `last_event`,
     the daemon sends only events with a larger id; otherwise it starts over.
