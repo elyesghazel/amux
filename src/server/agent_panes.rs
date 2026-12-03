@@ -669,6 +669,11 @@ impl Server {
             {
                 limit.event = id;
             }
+            if event["kind"] == "compaction"
+                && let Some(compaction) = agent.meters.compaction.as_mut()
+            {
+                compaction.event = id;
+            }
             if event["kind"] == "turn_end" {
                 agent.meters.end_turn(ts);
             }

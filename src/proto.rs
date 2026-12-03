@@ -430,6 +430,9 @@ pub struct AgentMeters {
     /// The newest cost the provider reported for its session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost: Option<AgentCost>,
+    /// The newest compaction of the current provider session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compaction: Option<AgentCompaction>,
     /// Time spent in finished turns, measured by perch (waiting for an
     /// approval included).
     pub run_ms: u64,
@@ -453,6 +456,23 @@ pub struct AgentCost {
     pub micro_usd: u64,
     /// Who reported it: it stays after a handoff to another provider.
     pub provider: String,
+}
+
+/// The provider compacted the conversation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentCompaction {
+    /// The id of the newest `compaction` event.
+    pub event: u64,
+    /// Compactions in this provider session so far.
+    pub count: u32,
+    /// "auto" or "manual", when the provider says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pre_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub post_tokens: Option<u64>,
 }
 
 /// A usage-limit stop of an agent pane's provider.

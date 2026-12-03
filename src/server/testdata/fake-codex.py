@@ -10,8 +10,9 @@
 # "touch NAME" asks to run a command and creates NAME when accepted, "patch
 # NAME" asks to apply a file change that creates NAME, "hang" asks and never
 # finishes; "limit" fails the turn with the usageLimitExceeded error; "meter N"
-# reports a context of N tokens; anything else is echoed back as an agent
-# message.
+# reports a context of N tokens, "compact" compacts and reports the smaller
+# context, "compact-quiet" compacts without reporting it; anything else is
+# echoed back as an agent message.
 import json, os, sys, uuid
 
 args = sys.argv[1:]
@@ -150,6 +151,15 @@ for line in sys.stdin:
         if word == "meter":
             token_usage(turn, int(text.split()[1]))
             finish(turn, "metered")
+        elif word in ("compact", "compact-quiet"):
+            item = {"type": "contextCompaction", "id": f"cc_{count}"}
+            item_note("item/started", item, turn)
+            if word == "compact":
+                token_usage(turn, 31000)
+            item_note("item/completed", item, turn)
+            # Also sent, deprecated: it must not count a second time.
+            out({"method": "thread/compacted", "params": {"threadId": thread, "turnId": turn}})
+            finish(turn, "compacted")
         elif word in ("touch", "patch") or text == "hang":
             name = text.split()[1] if text != "hang" else "never"
             item = f"call_{count}"

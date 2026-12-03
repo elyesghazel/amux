@@ -81,6 +81,11 @@ pub(super) struct Codex {
     /// `model_auto_compact_token_limit`, when the user's config sets one
     /// that counts the whole context.
     compact_limit: Option<u64>,
+    /// The context when the running compaction started.
+    compacting: Option<Option<u64>>,
+    /// This process reports compactions as `contextCompaction` items, so the
+    /// deprecated `thread/compacted` would repeat them.
+    compaction_items: bool,
 }
 
 /// Codex's preset command is only the program: perch adds `app-server` and
@@ -631,6 +636,17 @@ impl AgentPane {
         self.codex_compact_at();
     }
 
+    /// A compaction finished. Codex gives no sizes with it: `pre` is the last
+    /// reading before it, and a reading that changed while it ran is the one
+    /// after. Otherwise the context is unknown until the next report. Codex
+    /// doesn't say whether it was automatic.
+    fn codex_compacted(&mut self) -> Value {
+        let now = self.meters.context_tokens;
+        let pre = self.codex().compacting.take().unwrap_or(now);
+        let post = now.filter(|_| now != pre);
+        self.meters.compacted(None, pre, post)
+    }
+
     /// Why a thread/start or thread/resume answer can't be used: Codex runs
     /// the thread with another approval policy, sandbox or reviewer than
     /// perch sent (or one perch never sends).
@@ -865,7 +881,10 @@ impl AgentPane {
                 out.push(notice("warn", str_at(params, "summary").unwrap_or("")));
             }
             "thread/tokenUsage/updated" => self.codex_token_usage(params),
-            "thread/compacted" => out.push(notice("info", "Codex compacted the conversation.")),
+            // Deprecated for the `contextCompaction` item.
+            "thread/compacted" if !self.codex().compaction_items => {
+                out.push(self.codex_compacted());
+            }
             _ => {}
         }
         out
@@ -1002,8 +1021,16 @@ impl AgentPane {
                 "web_search",
                 json!({"query": str_at(item, "query").unwrap_or("")}),
             )],
+            ("contextCompaction", false) => {
+                let before = self.meters.context_tokens;
+                let codex = self.codex();
+                codex.compaction_items = true;
+                codex.compacting = Some(before);
+                Vec::new()
+            }
             ("contextCompaction", true) => {
-                vec![notice("info", "Codex compacted the conversation.")]
+                self.codex().compaction_items = true;
+                vec![self.codex_compacted()]
             }
             _ => Vec::new(),
         }

@@ -5,8 +5,8 @@
 # limit the way Claude Code 2.1 reports one; "stuck N [S]" stops at a limit
 # that claims to reset at N and refuses every later prompt too, each time
 # reporting a reset S seconds later (default 0: a stale resetsAt); "meter N"
-# reports a context of N tokens in the message shapes of Claude Code 2.1's
-# SDK; anything else is echoed.
+# reports a context of N tokens and "compact" compacts, both in the message
+# shapes of Claude Code 2.1's SDK; anything else is echoed.
 import json, os, sys, uuid
 
 args = sys.argv[1:]
@@ -138,6 +138,11 @@ for line in sys.stdin:
             finish("metered", total_cost_usd=spent["cost"], modelUsage={
                 "fake-model": model,
                 "fake-small": model | {"cacheReadInputTokens": 0, "contextWindow": 100000}})
+        elif text == "compact":
+            out({"type": "system", "subtype": "compact_boundary", "session_id": session,
+                 "uuid": str(uuid.uuid4()), "compact_metadata": {
+                     "trigger": "auto", "pre_tokens": 168000, "post_tokens": 31000}})
+            finish("compacted")
         elif text.startswith("flood "):
             # Many lines at once, as fast as perch takes them.
             for i in range(int(text.split()[1])):

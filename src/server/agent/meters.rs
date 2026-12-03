@@ -1,11 +1,11 @@
 //! The numbers behind an agent pane's meters: context, tokens, cost,
-//! run time (`proto::AgentMeters`). The provider drivers
+//! compactions and run time (`proto::AgentMeters`). The provider drivers
 //! (`agent.rs` for Claude, `codex.rs`) put in what their provider reports;
 //! run time is the one thing perch measures itself.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::proto::{AgentCost, AgentMeters};
+use crate::proto::{AgentCompaction, AgentCost, AgentMeters};
 
 /// Token counts beyond this are nonsense (and would not fit a JavaScript number
 /// once summed).
@@ -41,8 +41,35 @@ impl AgentMeters {
         }
     }
 
-    /// Another provider session starts in this pane: its context and tokens
-    /// are its own. Run time is the agent's, and the cost stays,
+    /// The provider compacted: the context is now `post` tokens, or unknown
+    /// until it reports again. Returns the `compaction` event.
+    pub fn compacted(
+        &mut self,
+        trigger: Option<&str>,
+        pre: Option<u64>,
+        post: Option<u64>,
+    ) -> Value {
+        self.context_tokens = post;
+        let count = self.compaction.as_ref().map_or(0, |c| c.count);
+        self.compaction = Some(AgentCompaction {
+            // Filled in when the event is numbered.
+            event: 0,
+            count: count.saturating_add(1),
+            trigger: trigger.map(String::from),
+            pre_tokens: pre,
+            post_tokens: post,
+        });
+        json!({
+            "kind": "compaction",
+            "trigger": trigger,
+            "pre_tokens": pre,
+            "post_tokens": post,
+            "context_window": self.context_window,
+        })
+    }
+
+    /// Another provider session starts in this pane: its context, tokens and
+    /// compactions are its own. Run time is the agent's, and the cost stays,
     /// labelled with who reported it.
     pub fn new_session(&mut self) {
         *self = Self {
@@ -62,7 +89,6 @@ mod tests {
     use crate::layout::PaneId;
     use crate::proto::AgentState;
     use crate::server::agent_panes::tests::Harness;
-    use serde_json::json;
 
     fn claude() -> AgentPane {
         AgentPane::new(
@@ -175,8 +201,15 @@ mod tests {
         h.server.panes[&pane].meta().agent.unwrap().meters
     }
 
+    fn compactions(h: &Harness, pane: PaneId) -> Vec<Value> {
+        h.events(pane)
+            .into_iter()
+            .filter(|e| e["kind"] == "compaction")
+            .collect()
+    }
+
     #[test]
-    fn claude_meters_survive_a_restart() {
+    fn claude_meters_and_compaction_survive_a_restart() {
         let mut h = Harness::with_store("meters-claude");
         let pane = h.new_agent();
         turn(&mut h, pane, "meter 150000");
@@ -189,7 +222,7 @@ mod tests {
         assert_eq!(m.context_window, Some(200_000));
         assert_eq!(m.compact_at, Some(167_000));
         assert_eq!(m.total_tokens, Some(150_000 + 50 + 1_054));
-        let cost = m.cost.clone().unwrap();
+        let cost = m.cost.unwrap();
         assert_eq!(
             (cost.micro_usd, cost.provider.as_str()),
             (250_000, "claude")
@@ -198,9 +231,28 @@ mod tests {
         let log = std::fs::read_to_string(h.dir.join("fake.log")).unwrap();
         assert!(log.contains(r#""detail": "summary""#), "{log}");
 
+        turn(&mut h, pane, "compact");
+        let events = compactions(&h, pane);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["trigger"], "auto");
+        assert_eq!(events[0]["pre_tokens"], 168_000);
+        assert_eq!(events[0]["post_tokens"], 31_000);
+        assert_eq!(events[0]["context_window"], 200_000);
+        let m = meters(&h, pane);
+        assert_eq!(m.context_tokens, Some(31_000), "the meter dropped");
+        let compaction = m.compaction.clone().unwrap();
+        assert_eq!(Some(compaction.event), events[0]["id"].as_u64());
+        assert_eq!(compaction.count, 1);
+        assert!(
+            h.server.panes[&pane]
+                .screen_text(20)
+                .contains("context compacted automatically: 168000 -> 31000 tokens")
+        );
+
         let h = h.restart();
         let (&pane, _) = h.server.panes.iter().next().expect("agent pane restored");
         assert_eq!(meters(&h, pane), m);
+        assert_eq!(compactions(&h, pane), events);
     }
 
     #[test]
@@ -223,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_meters_follow_its_token_usage() {
+    fn codex_meters_follow_its_token_usage_and_compaction() {
         let mut h = Harness::with_store("meters-codex");
         let pane = h.new_codex(Some("meter 120000"));
         h.pump("reply", |s| s.panes[&pane].state == AgentState::Done);
@@ -233,6 +285,27 @@ mod tests {
         assert_eq!(m.total_tokens, Some(120_000));
         assert_eq!(m.compact_at, Some(150_000), "the configured limit");
         assert_eq!(m.cost, None, "Codex reports no cost");
+
+        turn(&mut h, pane, "compact");
+        let events = compactions(&h, pane);
+        assert_eq!(
+            events.len(),
+            1,
+            "the deprecated notification is not a second"
+        );
+        assert_eq!(events[0]["pre_tokens"], 120_000);
+        assert_eq!(events[0]["post_tokens"], 31_000);
+        assert!(events[0]["trigger"].is_null(), "Codex doesn't say");
+        assert_eq!(meters(&h, pane).context_tokens, Some(31_000));
+
+        turn(&mut h, pane, "compact-quiet");
+        let events = compactions(&h, pane);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1]["pre_tokens"], 31_000);
+        assert!(events[1]["post_tokens"].is_null());
+        let m = meters(&h, pane);
+        assert_eq!(m.context_tokens, None, "unknown until reported again");
+        assert_eq!(m.compaction.as_ref().unwrap().count, 2);
 
         let h = h.restart();
         let (&pane, _) = h.server.panes.iter().next().expect("agent pane restored");
@@ -249,6 +322,7 @@ mod tests {
             .retain(|p| p.agent.is_none() || p.name.starts_with("fake"));
         let pane = h.new_agent();
         turn(&mut h, pane, "meter 150000");
+        turn(&mut h, pane, "compact");
         let before = meters(&h, pane);
         h.server
             .command(
@@ -271,7 +345,7 @@ mod tests {
             (m.context_tokens, m.context_window, m.total_tokens),
             (None, None, None)
         );
-        assert!(m.turn_started_ms.is_none());
+        assert!(m.compaction.is_none() && m.turn_started_ms.is_none());
     }
 
     #[test]
@@ -305,6 +379,8 @@ mod tests {
         m.set_cost(0.25, "claude");
         m.set_cost(f64::NAN, "claude");
         m.set_cost(-1.0, "claude");
+        m.compacted(Some("auto"), Some(90), None);
+        assert_eq!(m.context_tokens, None, "unknown until reported again");
         m.new_session();
         assert_eq!(m.run_ms, 7);
         assert_eq!(m.cost.as_ref().unwrap().micro_usd, 250_000);
@@ -317,6 +393,7 @@ mod tests {
             ),
             (None, None, None, None)
         );
+        assert!(m.compaction.is_none());
         assert_eq!(tokens(&json!(u64::MAX)), None);
         assert_eq!(tokens(&json!(-3)), None);
         assert_eq!(tokens(&json!(12)), Some(12));

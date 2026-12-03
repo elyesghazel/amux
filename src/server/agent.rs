@@ -332,7 +332,7 @@ pub struct AgentPane {
     /// Claude reported a usage limit during the turn: `(reason, resets_at)`,
     /// turned into a `limit` event when the turn's result arrives.
     limit_hit: Option<(String, Option<u64>)>,
-    /// Context, tokens, cost and run time (see `meters.rs`).
+    /// Context, tokens, cost, compactions and run time (see `meters.rs`).
     pub meters: AgentMeters,
     /// The meters as last written to the store.
     pub saved_meters: AgentMeters,
@@ -813,6 +813,15 @@ impl AgentPane {
                         "session_id": self.session_id,
                         "model": self.model,
                     }));
+                }
+                // Claude Code 2.1 marks where it compacted the conversation.
+                Some("compact_boundary") => {
+                    let info = &message["compact_metadata"];
+                    let trigger =
+                        str_at(info, "trigger").filter(|t| matches!(*t, "auto" | "manual"));
+                    let pre = meters::tokens(&info["pre_tokens"]);
+                    let post = meters::tokens(&info["post_tokens"]);
+                    out.push(self.meters.compacted(trigger, pre, post));
                 }
                 Some("permission_denied") => out.push(json!({
                     "kind": "notice",
@@ -1481,6 +1490,19 @@ pub fn render(event: &Value) -> String {
                 text("reason"),
                 offer.join(" or ")
             )
+        }
+        "compaction" => {
+            let how = match str_at(event, "trigger") {
+                Some("auto") => " automatically",
+                Some("manual") => " on request",
+                _ => "",
+            };
+            let sizes = match (event["pre_tokens"].as_u64(), event["post_tokens"].as_u64()) {
+                (Some(pre), Some(post)) => format!(": {pre} -> {post} tokens"),
+                (Some(pre), None) => format!(" at {pre} tokens"),
+                _ => String::new(),
+            };
+            format!("\x1b[1;36m---- context compacted{how}{sizes} ----{RESET}")
         }
         "handoff" => format!(
             "\x1b[1;36m==== continued on {} (from {}){} ===={RESET}",
