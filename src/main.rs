@@ -122,8 +122,9 @@ agents:
                              ~/.claude/settings.json to ring from any claude)
   perch config [path|default] show the config path or print the defaults
 
-files (into and out of an agent pane's folder; with -e or --url on a paired
-full-scope device, else the local daemon; refused from inside a pane):
+files (into and out of an agent pane's folder; `perch -e ENV upload ...` or
+`perch --url URL upload ...` as a paired full-scope device, else the local
+daemon; refused from inside a pane):
   perch upload ID FILE [--name NAME] [--into-folder] [--rename | --replace]
                              put FILE into <folder>/.perch-uploads/, or into
                              the folder itself, and print its path there
