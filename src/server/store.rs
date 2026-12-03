@@ -23,8 +23,9 @@ pub(super) const KEEP_EVENTS: u64 = 50_000;
 const PRUNE_EVERY: u64 = 1_000;
 /// Closed agents are kept this long (for later history search), then dropped.
 const KEEP_CLOSED_MS: i64 = 30 * 24 * 3600 * 1000;
-/// Bytes of events kept per agent; the oldest go first. With 32 KiB texts
-/// and 256 KiB permission inputs, the event count alone doesn't bound it.
+/// Bytes of events kept per agent, with their searchable text (#29); the
+/// oldest go first. With 32 KiB texts and 256 KiB permission inputs, the
+/// event count alone doesn't bound it.
 const KEEP_BYTES: u64 = 64 << 20;
 /// Check an agent's total after about this many new bytes.
 const CHECK_BYTES_EVERY: u64 = 1 << 20;
@@ -334,12 +335,16 @@ impl Store {
         }
     }
 
-    /// Drop an agent's oldest events until the rest fit in `keep_bytes`.
+    /// Drop an agent's oldest events until the rest fit in `keep_bytes`,
+    /// counting each event's body and its copy in the search index.
     fn cap_bytes(&mut self, agent: &str) -> rusqlite::Result<()> {
         let mut query = self.db.prepare_cached(
             "SELECT id FROM (
-                 SELECT id, SUM(length(CAST(body AS BLOB))) OVER (ORDER BY id DESC) AS newer
-                 FROM events WHERE agent = ?1
+                 SELECT e.id, SUM(length(CAST(e.body AS BLOB))
+                                  + coalesce(length(CAST(d.text AS BLOB)), 0))
+                              OVER (ORDER BY e.id DESC) AS newer
+                 FROM events e LEFT JOIN search_docs d ON d.agent = e.agent AND d.event = e.id
+                 WHERE e.agent = ?1
              ) WHERE newer > ?2 ORDER BY id DESC LIMIT 1",
         )?;
         let cut: Option<i64> = query
@@ -755,6 +760,33 @@ mod tests {
             .query_row("PRAGMA secure_delete", [], |r| r.get(0))
             .unwrap();
         assert_eq!(secure, 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_byte_cap_counts_the_searchable_copy() {
+        let dir = super::super::agent_panes::tests::scratch("store-bytes-search");
+        let mut store = Store::open(&Store::path(&dir, "test")).unwrap();
+        store.keep_bytes = 10_000;
+        store.check_every = 1;
+        store.add_agent("a1", "x", &spec(), 1);
+        // About 930 bytes of body and 900 of indexed text each: the bodies of
+        // eight fit in the cap, bodies and text of five.
+        let body = format!("{{\"kind\":\"text\",\"text\":\"{}\"}}", "w ".repeat(450));
+        for id in 1..=8 {
+            append_bodies(&mut store, "a1", id, std::slice::from_ref(&body));
+        }
+        let ids: Vec<u64> = store
+            .events_after("a1", 0, 100)
+            .iter()
+            .map(|e| e.0)
+            .collect();
+        assert_eq!(ids, [4, 5, 6, 7, 8]);
+        let docs: i64 = store
+            .db
+            .query_row("SELECT COUNT(*) FROM search_docs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(docs, 5, "the index lost the pruned ones");
         let _ = std::fs::remove_dir_all(dir);
     }
 
