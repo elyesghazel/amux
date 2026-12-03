@@ -167,7 +167,7 @@ pub fn list(args: &[String]) -> Result<()> {
     );
     for (name, env) in &envs.envs {
         let token = match RemoteUrl::parse(&env.url) {
-            Ok(url) if crate::pairing::load_token(&url.authority()).is_ok() => "saved",
+            Ok(url) if crate::pairing::load_token(&url.token_key()).is_ok() => "saved",
             Ok(_) => "missing",
             Err(_) => "bad url",
         };

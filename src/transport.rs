@@ -24,8 +24,8 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 /// A remote link that delivers nothing for this long (not even the daemon's
 /// 10s pings) is treated as dropped, e.g. a half-open TCP connection.
 const LINK_IDLE: Duration = Duration::from_secs(15);
-/// Reconnect backoff for remote environments, which retry until the daemon
-/// answers again or rejects the device.
+/// Reconnect backoff for TLS remote environments, which retry until the
+/// daemon answers again or rejects the device.
 const BACKOFF_MIN: Duration = Duration::from_millis(250);
 const BACKOFF_MAX: Duration = Duration::from_secs(5);
 const READ_INTERVAL: Duration = Duration::from_millis(8);
@@ -234,6 +234,10 @@ pub struct RemoteUrl {
     /// Lowercase host as written in the URL, IPv6 in brackets.
     host: String,
     port: u16,
+    /// Lets integration tests drive a plain loopback link through the TLS
+    /// reconnect loop, since they cannot serve a trusted certificate.
+    #[cfg(test)]
+    retry_plain: bool,
 }
 
 impl RemoteUrl {
@@ -287,6 +291,8 @@ impl RemoteUrl {
             tls,
             host: host.to_ascii_lowercase(),
             port,
+            #[cfg(test)]
+            retry_plain: false,
         };
         ensure!(
             parsed.tls || parsed.loopback(),
@@ -302,7 +308,7 @@ impl RemoteUrl {
     }
 
     /// `host[:port]`, the port left out when it is the scheme's default: the
-    /// `Host` header, and the key the device token is saved under.
+    /// `Host` header.
     pub fn authority(&self) -> String {
         if self.port == self.default_port() {
             self.host.clone()
@@ -326,8 +332,37 @@ impl RemoteUrl {
 
     /// The WebSocket URL: `https` maps to `wss`, `http` to `ws`.
     pub fn ws_url(&self) -> String {
+        format!("{}/", self.token_key())
+    }
+
+    /// The key the device token is saved under: `wss://host[:port]` or
+    /// `ws://host[:port]`. The scheme is part of it, so a token paired over
+    /// TLS is never sent over a plain loopback port of the same host:port.
+    pub fn token_key(&self) -> String {
         let scheme = if self.tls { "wss" } else { "ws" };
-        format!("{scheme}://{}/", self.authority())
+        format!("{scheme}://{}", self.authority())
+    }
+
+    /// How a dropped link to this daemon is re-established. Only TLS proves
+    /// the daemon's identity: whoever binds a freed loopback port would get
+    /// the Bearer token, so a plain link is retried once, not in a loop.
+    fn reconnect(&self) -> Reconnect {
+        #[cfg(test)]
+        if self.retry_plain {
+            return Reconnect::Backoff;
+        }
+        if self.tls {
+            Reconnect::Backoff
+        } else {
+            Reconnect::Once
+        }
+    }
+
+    /// Test-only: reconnect a plain loopback link like a TLS one.
+    #[cfg(test)]
+    pub fn retrying_plain_for_tests(mut self) -> Self {
+        self.retry_plain = true;
+        self
     }
 
     /// Connect with a bounded timeout, so a dead network cannot hang a
@@ -383,6 +418,33 @@ impl std::fmt::Display for RemoteUrl {
     }
 }
 
+/// How the TUI re-establishes a dropped link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reconnect {
+    /// The local socket: retry briefly while the daemon restarts, then quit.
+    Window,
+    /// Plain loopback TCP: the one immediate attempt only. The server cannot
+    /// be authenticated, so the token is not offered to the port repeatedly.
+    Once,
+    /// TLS: back off until the daemon answers or rejects the device.
+    Backoff,
+}
+
+impl Reconnect {
+    /// The wait before another attempt after `failures` failed ones (at least
+    /// one) over `elapsed`, or `None` to give up.
+    fn retry_after(self, failures: u32, elapsed: Duration) -> Option<Duration> {
+        match self {
+            Self::Window => (elapsed < HANDSHAKE_TIMEOUT).then_some(Duration::from_millis(100)),
+            Self::Once => None,
+            Self::Backoff => {
+                let doublings = failures.saturating_sub(1).min(16);
+                Some((BACKOFF_MIN * 2u32.pow(doublings)).min(BACKOFF_MAX))
+            }
+        }
+    }
+}
+
 /// Where a client attaches: the environment's socket, or a paired daemon over
 /// loopback TCP or TLS.
 #[derive(Clone)]
@@ -415,6 +477,13 @@ impl Endpoint {
 
     fn remote(&self) -> bool {
         matches!(self, Self::Remote { .. })
+    }
+
+    fn reconnect(&self) -> Reconnect {
+        match self {
+            Self::Local { .. } => Reconnect::Window,
+            Self::Remote { url, .. } => url.reconnect(),
+        }
     }
 
     fn request(&self) -> Result<tungstenite::handshake::client::Request> {
@@ -522,10 +591,12 @@ pub fn attach(
             }
             // Reattach to the running daemon, without auto-starting a new one
             // if it deliberately shut down (e.g. after the last pane closed).
-            // A remote daemon is retried with backoff until it answers: the
-            // pane offsets the client resubscribes with survive any outage.
+            // A TLS daemon is retried with backoff until it answers: the pane
+            // offsets the client resubscribes with survive any outage. A plain
+            // loopback link gets one attempt (see `RemoteUrl::reconnect`).
+            let policy = endpoint.reconnect();
             let started = Instant::now();
-            let mut backoff = BACKOFF_MIN;
+            let mut failures = 0;
             loop {
                 let attempt = endpoint
                     .connect()
@@ -558,19 +629,24 @@ pub fn attach(
                     }
                     Err(_) => {}
                 }
-                if !endpoint.remote() && started.elapsed() >= HANDSHAKE_TIMEOUT {
-                    let _ = incoming.send(AppEvent::ServerDisconnected { reason: None });
+                failures += 1;
+                let Some(wait) = policy.retry_after(failures, started.elapsed()) else {
+                    let reason = match (&endpoint, policy) {
+                        (Endpoint::Remote { url, .. }, Reconnect::Once) => Some(format!(
+                            "the link to {url} dropped; plain loopback links do not \
+                             auto-reconnect because the server cannot be authenticated. \
+                             Run perch again to reconnect, or pair over https:// (e.g. \
+                             tailscale serve) instead of a port tunnel"
+                        )),
+                        _ => None,
+                    };
+                    let _ = incoming.send(AppEvent::ServerDisconnected { reason });
                     return;
-                }
+                };
                 if client.strong_count() == 0 {
                     return;
                 }
-                if endpoint.remote() {
-                    std::thread::sleep(backoff);
-                    backoff = (backoff * 2).min(BACKOFF_MAX);
-                } else {
-                    std::thread::sleep(Duration::from_millis(100));
-                }
+                std::thread::sleep(wait);
             }
         }
     });
@@ -740,6 +816,60 @@ mod tests {
         ] {
             assert!(RemoteUrl::parse(url).is_err(), "{url}");
         }
+    }
+
+    #[test]
+    fn token_key_includes_the_scheme() {
+        let key = |url: &str| RemoteUrl::parse(url).unwrap().token_key();
+        assert_eq!(key("http://127.0.0.1:7878"), "ws://127.0.0.1:7878");
+        assert_eq!(key("https://127.0.0.1:7878"), "wss://127.0.0.1:7878");
+        assert_ne!(key("ws://127.0.0.1:7878"), key("wss://127.0.0.1:7878"));
+        assert_ne!(key("http://localhost"), key("https://localhost"));
+        assert_eq!(key("ws://LOCALHOST:7878/"), key("http://localhost:7878"));
+        assert_eq!(
+            key("https://box.tail1234.ts.net:443"),
+            "wss://box.tail1234.ts.net"
+        );
+    }
+
+    #[test]
+    fn plain_remote_stops_after_the_first_failed_reconnect() {
+        let plain = Endpoint::Remote {
+            url: RemoteUrl::parse("ws://127.0.0.1:7878").unwrap(),
+            token: "t".into(),
+        };
+        assert_eq!(plain.reconnect(), Reconnect::Once);
+        assert_eq!(plain.reconnect().retry_after(1, Duration::ZERO), None);
+    }
+
+    #[test]
+    fn tls_remote_keeps_retrying_with_backoff() {
+        let tls = Endpoint::Remote {
+            url: RemoteUrl::parse("wss://box.tail1234.ts.net").unwrap(),
+            token: "t".into(),
+        };
+        let policy = tls.reconnect();
+        assert_eq!(policy, Reconnect::Backoff);
+        let waits: Vec<_> = (1..=6)
+            .map(|failures| policy.retry_after(failures, Duration::from_secs(3600)))
+            .collect();
+        assert_eq!(
+            waits,
+            [250, 500, 1000, 2000, 4000, 5000].map(|ms| Some(Duration::from_millis(ms)))
+        );
+        assert_eq!(
+            policy.retry_after(u32::MAX, Duration::MAX),
+            Some(BACKOFF_MAX)
+        );
+    }
+
+    #[test]
+    fn local_retries_only_within_the_handshake_window() {
+        let local = Endpoint::local("pc", PathBuf::from("/nonexistent"));
+        let policy = local.reconnect();
+        assert_eq!(policy, Reconnect::Window);
+        assert!(policy.retry_after(1, Duration::ZERO).is_some());
+        assert_eq!(policy.retry_after(20, HANDSHAKE_TIMEOUT), None);
     }
 
     #[test]

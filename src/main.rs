@@ -293,7 +293,7 @@ fn real_main() -> Result<()> {
                 format!("environment '{name}' ({url})")
             };
             let url = transport::RemoteUrl::parse(&url).with_context(|| what.clone())?;
-            let token = pairing::load_token(&url.authority()).with_context(|| {
+            let token = pairing::load_token(&url.token_key()).with_context(|| {
                 format!("{what} is not paired: run perch pair --redeem CODE -e {name}")
             })?;
             let endpoint = transport::Endpoint::Remote { token, url };

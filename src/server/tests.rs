@@ -1471,7 +1471,9 @@ mod tcp {
         let (token, authority) = pair(&daemon, "laptop", "full");
         let link = Link::new(listener, authority);
         let endpoint = Endpoint::Remote {
-            url: transport::RemoteUrl::parse(&format!("ws://{}", link.authority)).unwrap(),
+            url: transport::RemoteUrl::parse(&format!("ws://{}", link.authority))
+                .unwrap()
+                .retrying_plain_for_tests(),
             token,
         };
         let (send, events) = transport::attach(endpoint.connect().unwrap(), endpoint).unwrap();

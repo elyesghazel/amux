@@ -181,6 +181,7 @@ fn redeem(code: &str, url: &str, label: Option<&str>) -> Result<()> {
     // Parsed first: a plain URL to another machine is refused before any IO.
     let target = RemoteUrl::parse(url)?;
     let authority = target.authority();
+    let key = target.token_key();
     let body = json!({"code": code, "label": label.unwrap_or("perch")}).to_string();
     let mut stream = target
         .connect()
@@ -211,7 +212,7 @@ fn redeem(code: &str, url: &str, label: Option<&str>) -> Result<()> {
         );
     }
     let token = reply["token"].as_str().context("no token in reply")?;
-    let path = save_token(&authority, token)?;
+    let path = save_token(&key, token)?;
     let device = &reply["device"];
     println!(
         "paired as '{}' ({}, {}); token saved to {}",
@@ -225,7 +226,8 @@ fn redeem(code: &str, url: &str, label: Option<&str>) -> Result<()> {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Tokens {
-    /// `host:port` -> device token.
+    /// `wss://host[:port]` or `ws://host[:port]` -> device token. Keys from
+    /// older builds without a scheme are kept but never match.
     #[serde(default)]
     tokens: BTreeMap<String, String>,
 }
@@ -250,17 +252,17 @@ fn read_tokens(path: &Path) -> Result<Tokens> {
     }
 }
 
-/// Store the token keyed by `host:port`: a 0600 file in a 0700 dir, replaced
-/// atomically (tempfile + rename).
-fn save_token(authority: &str, token: &str) -> Result<PathBuf> {
+/// Store the token keyed by `RemoteUrl::token_key`: a 0600 file in a 0700
+/// dir, replaced atomically (tempfile + rename).
+fn save_token(key: &str, token: &str) -> Result<PathBuf> {
     let path = tokens_path()?;
-    write_token(&path, authority, token)?;
+    write_token(&path, key, token)?;
     Ok(path)
 }
 
-fn write_token(path: &Path, authority: &str, token: &str) -> Result<()> {
+fn write_token(path: &Path, key: &str, token: &str) -> Result<()> {
     let mut tokens = read_tokens(path)?;
-    tokens.tokens.insert(authority.to_owned(), token.to_owned());
+    tokens.tokens.insert(key.to_owned(), token.to_owned());
     let dir = path.parent().context("token path has no parent")?;
     if !dir.exists() {
         fs::create_dir_all(dir)?;
@@ -276,15 +278,15 @@ fn write_token(path: &Path, authority: &str, token: &str) -> Result<()> {
     Ok(())
 }
 
-/// The token for `authority` from the state-dir store, else from the legacy
+/// The token for `key` from the state-dir store, else from the legacy
 /// config-dir file. The flag says the legacy file supplied it.
-fn find_token(path: &Path, legacy: &Path, authority: &str) -> Result<Option<(String, bool)>> {
-    if let Some(token) = read_tokens(path)?.tokens.remove(authority) {
+fn find_token(path: &Path, legacy: &Path, key: &str) -> Result<Option<(String, bool)>> {
+    if let Some(token) = read_tokens(path)?.tokens.remove(key) {
         return Ok(Some((token, false)));
     }
     Ok(read_tokens(legacy)?
         .tokens
-        .remove(authority)
+        .remove(key)
         .map(|token| (token, true)))
 }
 
@@ -310,11 +312,12 @@ fn legacy_hint(path: &Path, legacy: &Path) {
     }
 }
 
-/// The saved token for a daemon, for `perch --url` and `perch -e`.
-pub fn load_token(authority: &str) -> Result<String> {
+/// The saved token for a daemon (`RemoteUrl::token_key`), for `perch --url`
+/// and `perch -e`.
+pub fn load_token(key: &str) -> Result<String> {
     let path = tokens_path()?;
     let legacy = legacy_tokens_path();
-    match find_token(&path, &legacy, authority)? {
+    match find_token(&path, &legacy, key)? {
         Some((token, from_legacy)) => {
             if from_legacy {
                 legacy_hint(&path, &legacy);
@@ -322,7 +325,7 @@ pub fn load_token(authority: &str) -> Result<String> {
             Ok(token)
         }
         None => bail!(
-            "no device token for {authority} in {}: run perch pair --redeem CODE --url URL (or -e ENV)",
+            "no device token for {key} in {}: run perch pair --redeem CODE --url URL (or -e ENV)",
             path.display()
         ),
     }
@@ -358,6 +361,27 @@ mod tests {
         let reply = read_response(&mut Truncated(Some(b"HTTP/1.1 404 Not Found\r\n\r\n"))).unwrap();
         assert!(reply.starts_with("HTTP/1.1 404"));
         assert!(read_response(&mut Truncated(None)).is_err());
+    }
+
+    #[test]
+    fn tokens_are_keyed_by_scheme_and_old_keys_do_not_match() {
+        let state = tempfile::tempdir().unwrap();
+        let path = state.path().join("perch/tokens.toml");
+        let legacy = state.path().join("legacy.toml");
+        let tls = RemoteUrl::parse("https://127.0.0.1:7878").unwrap();
+        let plain = RemoteUrl::parse("http://127.0.0.1:7878").unwrap();
+        // A pre-scheme key from an older build parses but is never used.
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "[tokens]\n\"127.0.0.1:7878\" = \"old\"\n").unwrap();
+        write_token(&path, &tls.token_key(), "secret").unwrap();
+        assert_eq!(
+            find_token(&path, &legacy, &tls.token_key()).unwrap(),
+            Some(("secret".into(), false))
+        );
+        assert_eq!(
+            find_token(&path, &legacy, &plain.token_key()).unwrap(),
+            None
+        );
     }
 
     #[test]
