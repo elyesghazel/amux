@@ -503,31 +503,40 @@ setting to loosen this.
 - TCP: the same `Host` and `Origin` checks as an upgrade, and the token from `Authorization` or the
   pairing cookie, never from the query. A request that relies on the cookie must be same-origin
   (`Sec-Fetch-Site`, when sent, `same-origin` or `none`), and an upload by cookie must carry one of the
-  daemon's own origins. Revoking the device stops a running transfer before its file is named.
+  daemon's own origins. A browser that sends no `Sec-Fetch-Site` (older Safari) lets a same-site page
+  start a download by cookie, never read it (no CORS, CORP same-origin, SameSite=Strict). Revoking the
+  device stops a running transfer before its file is named.
 - Unix socket (the local CLI): uid check as always, and refused for a process a pane started, by the same
   descendant check as `perch pair`, for uploads and downloads. A TCP peer can't be traced to a process;
-  there the token is the whole check.
+  there the token is the whole check. Like `perch pair`'s check this is a guardrail: a pane process that
+  detaches with `setsid`, or reads a token file, gets through, and gains only what its own file access
+  already gives it.
 
 **Where.** Only agent panes: their folder is fixed when the agent is created, while a terminal pane's
 working folder can be set by anything that prints an escape sequence. An agent in `/`, in the home folder
-or above it gets no transfers.
+or above it gets no transfers, nor one whose folder another user could change: the folder must not be
+writable by everyone, and it and every folder above it must belong to the user or root and be writable
+only by them or the user's own primary group, unless sticky like `/tmp`. Otherwise another user could
+swap the file behind a path perch put in a prompt.
 
 - Uploads go to `<folder>/.perch-uploads/<agent id>/` (created 0700, with a `.gitignore` of `*`), so the
-  agent can read them without leaving its folder; `dest=folder` puts the file in the folder itself.
+  agent can read them without leaving its folder; `dest=folder` puts the file in the folder itself. Both
+  folders must belong to the user and be writable by nobody else, also when they already exist.
 - The name is reduced to one safe component: no separators, controls, invisible or bidi characters,
   leading dot or dash; other punctuation becomes `_`; at most 120 bytes.
 - Nothing is overwritten unless the request says `exists=replace`, and then only a plain file. `rename`
   keeps both (`name-2.ext`). The body goes to a `.perch-part-*` file (0600), which is linked to its name
-  only when complete and removed on any failure. An upload is only ever stored: never executed, and never
-  marked executable.
+  only when complete (folder synced before the answer) and removed on any failure. An upload is only
+  ever stored: never executed, and never marked executable.
 - Download paths are relative, without `..`, `.` or empty parts. Symlinks may point around inside the
   folder, never out of it; the resolved path is opened one component at a time with `openat` and
   `O_NOFOLLOW`, and what was opened is checked. Only plain files with a single hard link.
 - Never, through any pane: perch's config, state and runtime folders, `~/.ssh`, `~/.claude`,
   `~/.claude.json`, `~/.codex`, `$CLAUDE_CONFIG_DIR`, `$CODEX_HOME`, `~/.gnupg`, `~/.aws`, `~/.kube`,
   `~/.netrc`, `~/.git-credentials`, `~/.config/gh`, `~/.config/gcloud`, `~/.docker/config.json`. They
-  are matched by canonical path and by device and inode. This list is a backstop: the boundary is the
-  agent's folder.
+  are matched by canonical path and by device and inode, the latter also as recorded at start, so one
+  moved into an agent's folder stays protected. This list is a backstop: the boundary is the agent's
+  folder.
 
 **Downloads are never rendered:** `Content-Type: application/octet-stream`,
 `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`,
@@ -550,7 +559,11 @@ marking. CLI: `perch upload ID FILE [--name NAME] [--into-folder] [--rename | --
 `perch download ID PATH [-o DEST] [--force]`, on the local socket, or as a paired device with
 `perch -e ENV ...` / `perch --url URL ...`.
 
-**Not covered:** terminal panes; links for files an agent produced only through a shell command (use
+Download links come from what an agent named in a tool call, so an agent decides which files of its
+folder get a link; each shows its real path, and nothing downloads without a click.
+
+**Not covered:** terminal panes; a file on a filesystem that never answers (e.g. a FUSE mount an agent
+made) holds its transfer slot until the daemon stops, and stopping waits for it at most 10 s; links for files an agent produced only through a shell command (use
 `perch download`); cross-origin app clients (no CORS headers); a `.perch-part-*` file can stay behind if
 the daemon itself dies mid-upload; uploads are not deleted when the agent is closed.
 
