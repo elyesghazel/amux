@@ -72,6 +72,9 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 ";
 
+/// How long a write or a purge's checkpoint waits for the search thread.
+const BUSY: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Schema version: 2 added `agents.legs` (#55), 3 `agents.parked_limit`
 /// (#31), 4 the schedules (#26), 5 the search index (#29).
 const VERSION: i64 = 5;
@@ -142,7 +145,7 @@ impl Store {
         // delete trigger too.
         db.pragma_update(None, "recursive_triggers", "ON")?;
         // The search thread reads in parallel; a checkpoint waits for it.
-        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        db.busy_timeout(BUSY)?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         db.execute_batch(SCHEMA)
             .context("creating the agent store")?;
@@ -276,6 +279,7 @@ impl Store {
         if rows.is_empty() {
             return;
         }
+        let mut pruned = false;
         let result = (|| {
             let tx = self.db.transaction()?;
             {
@@ -306,15 +310,19 @@ impl Store {
                 let crossed = rows.iter().any(|r| r.id % PRUNE_EVERY == 0);
                 let last = rows.last().map_or(0, |r| r.id);
                 if crossed && last > KEEP_EVENTS {
-                    tx.execute(
+                    pruned = tx.execute(
                         "DELETE FROM events WHERE agent = ?1 AND id <= ?2",
                         params![agent, (last - KEEP_EVENTS) as i64],
-                    )?;
+                    )? > 0;
                 }
             }
             tx.commit()
         })();
         self.check("saving agent events", result);
+        if pruned {
+            let result = self.truncate_log(false);
+            self.check("emptying the write-ahead log", result);
+        }
         let added: u64 = rows.iter().map(|r| r.body.len() as u64).sum();
         let unchecked = self.unchecked.entry(agent.to_string()).or_default();
         *unchecked += added;
@@ -343,8 +351,29 @@ impl Store {
                 "DELETE FROM events WHERE agent = ?1 AND id <= ?2",
                 params![agent, cut],
             )?;
+            self.truncate_log(false)?;
         }
         Ok(())
+    }
+
+    /// Copy the write-ahead log into the file and empty it: `secure_delete`
+    /// zeroes deleted events in the file, but the log still holds the pages
+    /// as they were. With `wait`, a search still reading is waited for (the
+    /// busy timeout); without, a busy log is left for the next prune.
+    /// Whether the log was emptied.
+    fn truncate_log(&self, wait: bool) -> rusqlite::Result<bool> {
+        if !wait {
+            self.db.busy_timeout(std::time::Duration::ZERO)?;
+        }
+        let busy = self
+            .db
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                row.get::<_, i64>(0)
+            });
+        if !wait {
+            self.db.busy_timeout(BUSY)?;
+        }
+        Ok(busy? == 0)
     }
 
     /// Delete the stored events of `agent`, or of every agent along with the
@@ -367,10 +396,7 @@ impl Store {
             tx.commit()?;
             // A reader (the search thread) can hold the log; the busy timeout
             // waits for it, and a log that still could not be emptied is an error.
-            let busy: i64 = self
-                .db
-                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
-            if busy != 0 {
+            if !self.truncate_log(true)? {
                 return Err(rusqlite::Error::SqliteFailure(
                     rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
                     Some("the write-ahead log is in use; purge again".into()),
@@ -444,12 +470,15 @@ impl Store {
             .unwrap_or_default()
             .as_millis() as i64;
         let cutoff = now - KEEP_CLOSED_MS;
-        self.db.execute(
+        let deleted = self.db.execute(
             "DELETE FROM events WHERE agent IN (SELECT id FROM agents WHERE closed_ms < ?1)",
             params![cutoff],
         )?;
         self.db
             .execute("DELETE FROM agents WHERE closed_ms < ?1", params![cutoff])?;
+        if deleted > 0 {
+            self.truncate_log(false)?;
+        }
         Ok(())
     }
 
@@ -725,6 +754,57 @@ mod tests {
             .query_row("PRAGMA secure_delete", [], |r| r.get(0))
             .unwrap();
         assert_eq!(secure, 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pruned_events_leave_the_log_too() {
+        let dir = super::super::agent_panes::tests::scratch("store-prune-log");
+        let path = Store::path(&dir, "test");
+        let on_disk = |needle: &str| {
+            ["sqlite", "sqlite-wal"].iter().any(|ext| {
+                std::fs::read(path.with_extension(ext))
+                    .is_ok_and(|bytes| bytes.windows(needle.len()).any(|w| w == needle.as_bytes()))
+            })
+        };
+        let mut store = Store::open(&path).unwrap();
+        store.keep_bytes = 10_000;
+        store.check_every = 3_000;
+        store.add_agent("a1", "x", &spec(), 1);
+        store.add_agent("old", "x", &spec(), 1);
+        append_bodies(
+            &mut store,
+            "a1",
+            1,
+            &["{\"text\":\"capped-0123456789\"}".into()],
+        );
+        append_bodies(
+            &mut store,
+            "old",
+            1,
+            &["{\"text\":\"closed-0123456789\"}".into()],
+        );
+        store.close_agent("old", 5);
+        assert!(on_disk("capped-0123") && on_disk("closed-0123"));
+        // The byte cap drops the oldest event.
+        for i in 0..15 {
+            append_bodies(&mut store, "a1", 2 + i * 2, &vec!["a".repeat(1000); 2]);
+        }
+        assert!(
+            store.events_after("a1", 0, 1)[0].0 > 1,
+            "the first event is gone"
+        );
+        assert!(
+            !on_disk("capped-0123"),
+            "no copy left in the file or the log"
+        );
+        // Reopening drops the agent closed long ago.
+        drop(store);
+        let _store = Store::open(&path).unwrap();
+        assert!(
+            !on_disk("closed-0123"),
+            "no copy left in the file or the log"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
