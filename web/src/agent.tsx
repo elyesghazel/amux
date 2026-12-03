@@ -124,6 +124,11 @@ function toItems(events: AgentEvent[]): Item[] {
       case "decision": {
         const ask = asks.get(str(e.request_id));
         if (ask) ask.decision = str(e.behavior);
+        // A lost request's tool never runs and never gets a result.
+        const tool = ask && tools.get(str(ask.event.tool_use_id));
+        if (tool && !tool.result && e.behavior === "lost") {
+          tool.result = { text: "Not run: the agent stopped while waiting for approval.", error: true };
+        }
         break;
       }
       case "turn_end":
