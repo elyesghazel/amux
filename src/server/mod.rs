@@ -60,6 +60,8 @@ enum ServerEvent {
     AgentLine(PaneId, u64, agent::Line),
     /// An agent pane's process closed its output.
     AgentExited(PaneId, u64),
+    /// A worker thread finished a git worktree step (#40).
+    Worktree(Box<worktree::Job>),
 }
 
 /// `local` is the auto-started daemon, which never opens TCP.
@@ -222,29 +224,20 @@ fn run(
                 ClientMsg::Cmd {
                     id: request,
                     command,
-                } => {
-                    let result = server.command(id, command).map(|()| Value::Null);
-                    server.send_to(
-                        id,
-                        ServerMsg::Reply {
-                            id: request,
-                            result,
-                        },
-                    );
-                }
+                } => server.client_cmd(id, request, command),
                 ClientMsg::Request { id: request, req } => {
-                    let response = if req.refused_in_pane() && server.client_in_pane(id) {
-                        json!({"ok": false, "error": state::IN_PANE})
+                    if req.refused_in_pane() && server.client_in_pane(id) {
+                        let error = worktree::in_pane_error(&req);
+                        server.send_to(
+                            id,
+                            ServerMsg::Reply {
+                                id: request,
+                                result: Ok(json!({"ok": false, "error": error})),
+                            },
+                        );
                     } else {
-                        server.request(req)
-                    };
-                    server.send_to(
-                        id,
-                        ServerMsg::Reply {
-                            id: request,
-                            result: Ok(response),
-                        },
-                    );
+                        server.answer(req, worktree::Reply::Req(id, request));
+                    }
                 }
                 ClientMsg::ConfigSet { cfg } => server.config_set(id, *cfg),
                 ClientMsg::AgentSubscribe { panes } => server.agent_subscribe(id, panes),
@@ -267,6 +260,10 @@ fn run(
             Ok(ServerEvent::Request(Request::KillServer, reply)) => {
                 return Some((reply, json!({"ok": true})));
             }
+            Ok(ServerEvent::Request(req, reply)) if worktree::is_async(&req) => {
+                server.answer(req, worktree::Reply::Socket(reply))
+            }
+            Ok(ServerEvent::Worktree(job)) => server.worktree_done(*job),
             Ok(ServerEvent::Request(req, reply)) => {
                 let response = server.request(req);
                 if server.should_exit() {

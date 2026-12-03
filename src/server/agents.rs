@@ -35,6 +35,7 @@ impl Server {
             | Request::ScheduleEnable { .. }
             | Request::NewWorktree { .. }
             | Request::Worktrees
+            | Request::WorktreeInfo { .. }
             | Request::CloseWorkspace { .. } => (None, None),
         };
         if let Err(e) = self.verify_caller(from, token) {
@@ -91,20 +92,12 @@ impl Server {
                 (None, true) => self.agents_purge(None).unwrap_or_else(err),
                 _ => err("name one agent pane or all"),
             },
-            Request::NewWorktree {
-                cwd,
-                preset,
-                worktree,
-            } => self.new_worktree_request(&cwd, preset, &worktree),
+            // Answered by a worker thread (`Server::answer`).
+            Request::NewWorktree { .. } | Request::CloseWorkspace { .. } => {
+                err("worktree requests go through Server::answer")
+            }
             Request::Worktrees => self.worktrees_json(),
-            Request::CloseWorkspace {
-                ws,
-                remove_worktree,
-                force,
-            } => match self.close_workspace(ws, remove_worktree, force) {
-                Ok(()) => json!({ "ok": true }),
-                Err(e) => err(e),
-            },
+            Request::WorktreeInfo { pane } => self.worktree_info(pane),
             Request::List => {
                 let panes: Vec<Value> = self
                     .all_panes()

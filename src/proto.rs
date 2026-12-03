@@ -87,8 +87,10 @@ pub enum Command {
     },
     /// Close every pane of workspace `ws`. With `remove_worktree`, also remove
     /// the git worktree perch created for it, which is refused while it has
-    /// uncommitted changes or commits on no other branch or remote unless
-    /// `force`. The branch is never deleted. Removing is refused from inside a pane.
+    /// uncommitted, untracked or ignored files or commits on a detached HEAD
+    /// that no branch or remote has, unless `force`; such a refusal is an `Ok`
+    /// reply `{ok:false, refusal:"work_loss", error}`. The branch is never
+    /// deleted. Removing (not closing) is refused from inside a pane.
     CloseWorkspace {
         ws: WorkspaceId,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -735,7 +737,12 @@ pub enum Request {
     },
     /// The workspaces with a worktree perch created.
     Worktrees,
-    /// `Command::CloseWorkspace` for the CLI. Refused from inside a pane.
+    /// The repository of `pane` and whether it is trusted in perch.
+    WorktreeInfo {
+        pane: PaneId,
+    },
+    /// `Command::CloseWorkspace` for the CLI. Like it, refused from inside a
+    /// pane only with `remove_worktree`.
     CloseWorkspace {
         ws: WorkspaceId,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -757,7 +764,10 @@ impl Request {
                 | Request::ScheduleRun { .. }
                 | Request::ScheduleEnable { .. }
                 | Request::NewWorktree { .. }
-                | Request::CloseWorkspace { .. }
+                | Request::CloseWorkspace {
+                    remove_worktree: true,
+                    ..
+                }
         )
     }
 }

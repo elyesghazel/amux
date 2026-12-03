@@ -26,6 +26,10 @@ use super::{ClientId, ServerEvent};
 pub(super) const IN_PANE: &str = "refused inside a perch pane: a process a pane started must not \
      answer, start or configure agents. Use a perch client outside perch";
 
+/// Why a client inside a pane can't create or remove worktrees (#40).
+pub(super) const IN_PANE_WORKTREE: &str = "refused inside a perch pane: a process a pane started \
+     must not create or remove git worktrees. Use a perch client outside perch";
+
 const DEFAULT_NOMINAL: Rect = Rect::new(0, 0, 160, 48);
 const OUTPUT_FRAME_BYTES: usize = 64 * 1024;
 /// Minimum time between PTY resizes caused by a change of size owner.
@@ -404,14 +408,6 @@ impl Server {
                 | Command::TrustFolder { .. }
                 | Command::AgentHandoff { .. }
                 | Command::AgentResume { .. }
-                | Command::NewWorkspace {
-                    worktree: Some(_),
-                    ..
-                }
-                | Command::CloseWorkspace {
-                    remove_worktree: true,
-                    ..
-                }
         ) && self.client_in_pane(client)
         {
             return Err(IN_PANE.into());
@@ -426,20 +422,11 @@ impl Server {
                 argv,
                 worktree,
             } => {
-                if if_empty && !self.workspaces.is_empty() {
-                    return Ok(());
+                if worktree.is_some() {
+                    // Answered by a worker thread (`client_cmd`).
+                    return Err("worktree workspaces are created through client_cmd".into());
                 }
-                if let Some(spec) = worktree {
-                    // The repository is the given folder or the focused
-                    // pane's, never the daemon's own.
-                    let dir = cwd
-                        .or_else(|| self.pane_cwd(cwd_from))
-                        .ok_or("a worktree needs a folder in a git repository")?;
-                    let wi =
-                        self.new_worktree_workspace(&preset, &dir, &spec, argv, area.into())?;
-                    let pane = self.workspaces[wi].focus;
-                    self.own(client, pane);
-                    self.spawned(pane, wi, true, false);
+                if if_empty && !self.workspaces.is_empty() {
                     return Ok(());
                 }
                 let area = Rect::from(area);
@@ -485,11 +472,9 @@ impl Server {
                 self.spawned(id, wi, true, false);
             }
             Command::Close { pane } => self.close_pane(pane),
-            Command::CloseWorkspace {
-                ws,
-                remove_worktree,
-                force,
-            } => self.close_workspace(ws, remove_worktree, force)?,
+            Command::CloseWorkspace { .. } => {
+                return Err("closing a workspace goes through client_cmd".into());
+            }
             Command::Rename { ws, name } => {
                 if let Some(workspace) = self.workspaces.iter_mut().find(|w| w.id == ws) {
                     workspace.name = name;
@@ -569,7 +554,7 @@ impl Server {
     }
 
     /// The client created the pane at its own layout's size.
-    fn own(&mut self, client: ClientId, pane: PaneId) {
+    pub(super) fn own(&mut self, client: ClientId, pane: PaneId) {
         if self.clients.contains_key(&client) {
             self.active_client = Some(client);
             self.sizing.entry(pane).or_default().owner = Some(client);
@@ -903,6 +888,7 @@ impl Server {
             p.kill();
         }
         let ws = self.workspaces.remove(wi);
+        let worktree = ws.worktree.is_some();
         if let Some(root) = ws.root.remove(id) {
             let focus = if ws.focus == id {
                 let mut ids = vec![];
@@ -912,6 +898,11 @@ impl Server {
                 ws.focus
             };
             self.workspaces.insert(wi, Workspace { root, focus, ..ws });
+        } else if worktree {
+            // perch forgets the worktree now: drop its trust if it is gone.
+            if let Err(e) = self.trust.prune_worktrees() {
+                eprintln!("perch: {e}");
+            }
         }
         if self.focused == Some(id) {
             let next = wi.min(self.workspaces.len().saturating_sub(1));

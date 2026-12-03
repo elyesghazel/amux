@@ -748,18 +748,23 @@ fn legacy(mut stream: UnixStream, shared: &Shared) -> Result<()> {
             })
         }
         Ok(ref req) if req.refused_in_pane() && peer_in_pane(&stream, shared) => {
-            json!({"ok": false, "error": super::state::IN_PANE})
+            json!({"ok": false, "error": super::worktree::in_pane_error(req)})
         }
         Ok(req @ (Request::Pair { .. } | Request::Devices | Request::Revoke { .. })) => {
             devices_request(req, shared)
         }
         Ok(req) => {
+            // git for a worktree runs on a worker and may take a while.
+            let wait = match super::worktree::is_async(&req) {
+                true => super::worktree::ANSWER_WITHIN,
+                false => Duration::from_secs(10),
+            };
             let (send, reply) = mpsc::channel();
             if shared.events.send(ServerEvent::Request(req, send)).is_err() {
                 return Ok(());
             }
             reply
-                .recv_timeout(Duration::from_secs(10))
+                .recv_timeout(wait)
                 .unwrap_or_else(|_| json!({"ok": false, "error": "perch did not answer"}))
         }
         Err(error) => json!({"ok": false, "error": format!("bad request: {error}")}),
