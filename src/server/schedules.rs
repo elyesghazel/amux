@@ -43,6 +43,11 @@ pub struct Schedule {
     /// Every slot up to here (Unix seconds) was handled: run, skipped or
     /// missed. Set to now on create, on a cron change and when enabled.
     pub checked: i64,
+    /// The first slot after `.0` (the `checked` it was computed for), so the
+    /// once-a-second check doesn't search the calendar again each time.
+    /// Cleared when the cron or `enabled` changes.
+    #[serde(skip)]
+    due: Option<(i64, Option<i64>)>,
 }
 
 /// Schedules, runs and who watches them.
@@ -150,13 +155,15 @@ impl Server {
             .iter()
             .map(|s| {
                 let id = id_of(&s.spec);
-                let next_run = s
-                    .spec
-                    .enabled
-                    .then(|| Cron::parse(&s.spec.cron).ok())
-                    .flatten()
-                    .and_then(|c| c.next_after(s.checked.max(now), self.zone))
-                    .map(|t| t as u64 * 1000);
+                let next_run = match s.due {
+                    // Cached and still ahead: the same as searching from now.
+                    Some((key, Some(next))) if key == s.checked && next > now => Some(next),
+                    _ => Cron::parse(&s.spec.cron)
+                        .ok()
+                        .and_then(|c| c.next_after(s.checked.max(now), self.zone)),
+                }
+                .filter(|_| s.spec.enabled)
+                .map(|t| t as u64 * 1000);
                 let runs = self
                     .schedules
                     .runs
@@ -268,6 +275,7 @@ impl Server {
                     old.checked = now;
                 }
                 old.spec = spec;
+                old.due = None;
                 old.clone()
             }
             None => {
@@ -277,7 +285,11 @@ impl Server {
                 let id = self.new_schedule_id();
                 spec.id = Some(id);
                 spec.rev = 1;
-                let schedule = Schedule { spec, checked: now };
+                let schedule = Schedule {
+                    spec,
+                    checked: now,
+                    due: None,
+                };
                 self.schedules.list.push(schedule.clone());
                 schedule
             }
@@ -353,6 +365,7 @@ impl Server {
         if schedule.spec.enabled != enabled {
             schedule.spec.enabled = enabled;
             schedule.spec.rev += 1;
+            schedule.due = None;
         }
         let schedule = schedule.clone();
         self.save_schedule(&schedule);
@@ -523,17 +536,26 @@ impl Server {
         let grace = self.cfg.schedules.missed_grace_secs.min(MAX_GRACE_SECS) as i64;
         let zone = self.zone;
         for i in 0..self.schedules.list.len() {
-            let schedule = &self.schedules.list[i];
+            let schedule = &mut self.schedules.list[i];
             if !schedule.spec.enabled {
                 continue;
             }
-            let Ok(cron) = Cron::parse(&schedule.spec.cron) else {
+            let checked = schedule.checked;
+            let next = match schedule.due {
+                Some((key, next)) if key == checked => next,
+                _ => {
+                    let next = Cron::parse(&schedule.spec.cron)
+                        .ok()
+                        .and_then(|c| c.next_after(checked, zone));
+                    schedule.due = Some((checked, next));
+                    next
+                }
+            };
+            let Some(first) = next.filter(|&t| t <= now) else {
                 continue;
             };
-            let Some(first) = cron
-                .next_after(schedule.checked, zone)
-                .filter(|&t| t <= now)
-            else {
+            let schedule = &self.schedules.list[i];
+            let Ok(cron) = Cron::parse(&schedule.spec.cron) else {
                 continue;
             };
             // The newest slot within the grace window: all missed slots
@@ -967,6 +989,19 @@ mod tests {
         assert_eq!(reply["schedule"]["enabled"], true);
         assert_eq!(reply["schedule"]["prompt"], "edited");
         h.server.schedule_delete(a, Some(4)).unwrap();
+    }
+
+    #[test]
+    fn a_far_away_slot_is_not_searched_again_every_second() {
+        let mut h = harness("sched-yearly", false);
+        add(&mut h, "yearly", "@yearly", "happy new year");
+        let calls = || cron::NEXT_AFTER_CALLS.with(|c| c.get());
+        at(&mut h, T0);
+        let before = calls();
+        for secs in 1..=120 {
+            at(&mut h, T0 + secs);
+        }
+        assert_eq!(calls(), before, "the next slot comes from the cache");
     }
 
     #[test]

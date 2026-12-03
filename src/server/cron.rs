@@ -80,6 +80,12 @@ const MONTHS: [&str; 12] = [
 ];
 const DAYS: [&str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
+#[cfg(test)]
+thread_local! {
+    /// `next_after` calls on this thread, for tests that bound the work.
+    pub static NEXT_AFTER_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Upper bound on the minutes and hours `next_after` steps through: about
 /// five years of hours, enough for `0 0 29 2 *`.
 const MAX_STEPS: usize = 5 * 366 * 24 + 24 * 60;
@@ -173,6 +179,8 @@ impl Cron {
     /// seconds, within about five years. A wall-clock minute that repeats
     /// when the clocks go back runs once.
     pub fn next_after(&self, after: i64, zone: Zone) -> Option<i64> {
+        #[cfg(test)]
+        NEXT_AFTER_CALLS.with(|c| c.set(c.get() + 1));
         let mut t = after.div_euclid(60) * 60 + 60;
         for _ in 0..MAX_STEPS {
             let tm = zone(t);
