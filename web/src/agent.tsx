@@ -265,8 +265,9 @@ export function ChatView({
       {agent.untrusted === true && (
         <div className="trust-banner" role="status">
           <span>
-            Project settings of this folder are not loaded (hooks, permission rules, MCP servers): it is not trusted in
-            perch.
+            {agent.provider === "codex"
+              ? "Project settings of this folder are not loaded (.codex/config.toml, hooks, exec policies): it is not trusted in perch."
+              : "Project settings of this folder are not loaded (hooks, permission rules, MCP servers): it is not trusted in perch."}
           </span>
           <button type="button" className="button" disabled={!host.live} onClick={() => void trust()}>
             Trust folder
