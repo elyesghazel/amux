@@ -328,6 +328,7 @@ pub fn notify_from_hook() -> Result<()> {
         message,
         hook: true,
         reply,
+        token: own_token(),
     });
     Ok(())
 }

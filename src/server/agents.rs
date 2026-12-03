@@ -29,6 +29,14 @@ impl Server {
         if let Err(e) = self.verify_caller(from, token) {
             return err(e);
         }
+        // A notify that names a pane sets its ring, state and reply, which its
+        // parent reads: only that pane may send it.
+        if let Request::Notify(m) = &req
+            && let Some(pane) = m.pane
+            && let Err(e) = self.verify_caller(Some(pane), m.token.as_ref())
+        {
+            return err(format!("notify for pane {pane} refused: {e}"));
+        }
         match req {
             Request::KillServer => err("use perch kill-server to stop the daemon"),
             Request::Pair { .. } | Request::Devices | Request::Revoke { .. } => {

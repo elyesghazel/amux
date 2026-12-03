@@ -302,6 +302,9 @@ pub struct NotifyMsg {
     /// The agent's final message of the turn, if the hook could read it.
     #[serde(default)]
     pub reply: Option<String>,
+    /// PERCH_PANE_TOKEN of `pane`. Required whenever `pane` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<PaneToken>,
 }
 
 /// The secret a pane gets as `PERCH_PANE_TOKEN`: 256 random bits, base64url.

@@ -505,5 +505,6 @@ fn notify_cmd(args: &[String]) -> Result<()> {
         message,
         hook: false,
         reply: None,
+        token: ipc::own_token(),
     })
 }

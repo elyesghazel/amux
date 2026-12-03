@@ -196,12 +196,33 @@ printf '%s\n' "$PERCH_TITLE" "$PERCH_MESSAGE" "$PERCH_RING_KIND" "$PERCH_PANE" "
     })
 }
 
-fn capture_ring(daemon: &TestDaemon, message: &str) -> String {
-    let reply = daemon.legacy(r#"{"op":"spawn","command":"exec sleep 30","name":"ring test"}"#);
+/// Spawn a pane that hands its PERCH_PANE_TOKEN to the test through a file.
+fn spawn_with_token(daemon: &TestDaemon, name: &str) -> (u64, String) {
+    let file = daemon.socket.with_file_name(format!("{name}.token"));
+    let command = format!(
+        r#"sh -c 'printf %s "$PERCH_PANE_TOKEN" > "{}"; exec sleep 30'"#,
+        file.display()
+    );
+    let reply =
+        daemon.legacy(&json!({"op": "spawn", "command": command, "name": name}).to_string());
     let pane = reply["pane"]["id"].as_u64().unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        match std::fs::read_to_string(&file) {
+            Ok(token) if token.len() == 43 => return (pane, token),
+            _ => assert!(Instant::now() < deadline, "pane did not write its token"),
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn capture_ring(daemon: &TestDaemon, message: &str) -> String {
+    let (pane, token) = spawn_with_token(daemon, "ring test");
     assert_eq!(
-        daemon.legacy(&json!({"pane": pane, "kind": "attention", "message": message}).to_string())
-            ["ok"],
+        daemon.legacy(
+            &json!({"pane": pane, "kind": "attention", "message": message, "token": token})
+                .to_string()
+        )["ok"],
         true
     );
 
@@ -365,6 +386,38 @@ fn panes_get_a_token_and_legacy_from_without_one_is_rejected() {
         r#"{{"op":"read","from":{pane},"token":"bogus","pane":{pane}}}"#
     ));
     assert_eq!(reply["ok"], false);
+}
+
+#[test]
+fn notify_naming_a_pane_needs_that_panes_token() {
+    let daemon = TestDaemon::start(Config::default());
+    let (a, token_a) = spawn_with_token(&daemon, "a");
+    let (_, token_b) = spawn_with_token(&daemon, "b");
+    let reply_of = |pane: u64| {
+        daemon.legacy(&json!({"op": "read", "pane": pane}).to_string())["reply"].clone()
+    };
+
+    // Pane B forging a reply for pane A, with its own token or none at all.
+    for forged in [
+        json!({"pane": a, "kind": "done", "reply": "forged", "token": token_b}),
+        json!({"op": "notify", "pane": a, "kind": "done", "reply": "forged", "token": token_b}),
+        json!({"pane": a, "kind": "done", "reply": "forged"}),
+        json!({"pane": 999, "kind": "attention", "message": "forged", "token": token_b}),
+    ] {
+        let reply = daemon.legacy(&forged.to_string());
+        assert_eq!(reply["ok"], false, "{forged}");
+        let error = reply["error"].as_str().unwrap();
+        assert!(error.starts_with("notify for pane "), "{error}");
+    }
+    assert!(reply_of(a).is_null());
+
+    let ok = json!({"pane": a, "kind": "done", "reply": "real", "token": token_a});
+    assert_eq!(daemon.legacy(&ok.to_string())["ok"], true);
+    assert_eq!(reply_of(a), "real");
+
+    // A notify that names no pane rings the focused pane, as before.
+    let unnamed = json!({"kind": "attention", "message": "from outside"});
+    assert_eq!(daemon.legacy(&unnamed.to_string())["ok"], true);
 }
 
 #[test]
