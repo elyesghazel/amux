@@ -316,7 +316,7 @@ only that agent.
   Codex file change, see above), so a one-line summary can hide part of it (see `agent_answer`). The web
   inbox and overview offer a quick Allow only for requests without it. `description` is written by the agent, not by
   perch or Claude Code, and clients label it so. `id` is stable for the agent; event cursors belong to it.
-- `welcome.features` lists optional features (`["agents","schedules","worktrees"]`); older daemons leave it out, so a
+- `welcome.features` lists optional features (`["agents","schedules","files","worktrees"]`); older daemons leave it out, so a
   client only offers agent panes (subscribes to schedules, offers worktree workspaces) when it is there.
 - **Worktree workspaces (#40):** `cmd{op:"new_workspace", ..., worktree?:{branch, base?, path?}}` creates a
   new branch and a git worktree for it in the repository of `cwd` (or the `cwd_from` pane's folder; never
