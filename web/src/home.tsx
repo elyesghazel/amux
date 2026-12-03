@@ -160,6 +160,13 @@ export function Home({ projects, env, onStart, onOpen }: HomeProps) {
                   e.preventDefault();
                   const path = typed.trim();
                   if (!path) return;
+                  // The daemon resolves relative paths against its own folder
+                  // and does not expand ~, so only full paths are accepted.
+                  if (!path.startsWith("/")) {
+                    setError(`Use a full path on ${env}, starting with /`);
+                    return;
+                  }
+                  setError(null);
                   setFolder({ path, branch: null });
                   setTyped("");
                   setOpen(null);
