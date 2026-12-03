@@ -188,7 +188,7 @@ pub fn worktree(args: &[String]) -> Result<()> {
                 let base = wt["base"].as_str().unwrap_or("-");
                 println!(
                     "{:<4} {:<24} {:<10} {}",
-                    w["workspace"],
+                    w["workspace"].as_u64().unwrap_or(0),
                     wt["branch"].as_str().unwrap_or("-"),
                     &base[..base.len().min(10)],
                     wt["path"].as_str().unwrap_or("-")
