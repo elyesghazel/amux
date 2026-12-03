@@ -50,6 +50,10 @@ pub struct Schedule {
     due: Option<(i64, Option<i64>)>,
 }
 
+/// How far ahead of the clock `checked` may be before perch takes it that the
+/// clock went back.
+const CLOCK_SLACK_SECS: i64 = 120;
+
 /// Schedules, runs and who watches them.
 #[derive(Default)]
 pub struct Schedules {
@@ -537,6 +541,22 @@ impl Server {
         let zone = self.zone;
         for i in 0..self.schedules.list.len() {
             let schedule = &mut self.schedules.list[i];
+            // The clock went back (after a jump forward): slots up to the
+            // old `checked` would wait for it. Start from now instead.
+            if schedule.checked > now + CLOCK_SLACK_SECS {
+                schedule.checked = now;
+                schedule.due = None;
+                let schedule = schedule.clone();
+                self.save_schedule(&schedule);
+                if schedule.spec.enabled {
+                    let mut run = self.new_run(id_of(&schedule.spec), now as u64 * 1000, false);
+                    run.status = RunStatus::Skipped;
+                    run.ended_ms = Some(run.started_ms);
+                    run.reason = Some("clock moved back".into());
+                    self.put_run(run);
+                }
+                continue;
+            }
             if !schedule.spec.enabled {
                 continue;
             }
@@ -1002,6 +1022,30 @@ mod tests {
             at(&mut h, T0 + secs);
         }
         assert_eq!(calls(), before, "the next slot comes from the cache");
+    }
+
+    #[test]
+    fn a_clock_that_moved_back_does_not_silence_a_schedule() {
+        let mut h = harness("sched-clock", false);
+        let id = add(&mut h, "daily", "0 8 * * *", "daily");
+        // The clock jumps ten days ahead, then back.
+        at(&mut h, T0 + 10 * 86400 + 30);
+        wait_status(&mut h, id, RunStatus::Done);
+        at(&mut h, T0 - 1800);
+        let back = runs(&h, id).pop().unwrap();
+        assert_eq!(back.status, RunStatus::Skipped);
+        assert_eq!(back.reason.as_deref(), Some("clock moved back"));
+        assert_eq!(h.server.schedules.list[0].checked, (T0 - 1800) as i64);
+        // Today's 08:00 runs as usual.
+        at(&mut h, T0);
+        let run = runs(&h, id).pop().unwrap();
+        assert_eq!(run.scheduled_ms, T0 * 1000);
+        assert_eq!(run.status, RunStatus::Running);
+        // Small steps back (within the slack) change nothing.
+        let count = runs(&h, id).len();
+        at(&mut h, T0 + 100);
+        at(&mut h, T0 + 50);
+        assert_eq!(runs(&h, id).len(), count);
     }
 
     #[test]
