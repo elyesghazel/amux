@@ -267,7 +267,8 @@ impl Remote {
     /// `POST /pair` with `{"code": "...", "label": "..."}`. Unauthenticated, but
     /// Host and Origin are checked, codes are single use, and the store burns a
     /// code after repeated wrong guesses and rate-limits misses overall.
-    pub fn pair_http(&self, stream: &TcpStream) -> Result<()> {
+    /// `head_read` runs once the request head is complete.
+    pub fn pair_http(&self, stream: &TcpStream, head_read: impl FnOnce()) -> Result<()> {
         let mut reader = BufReader::new(stream.take(MAX_HEAD + MAX_BODY as u64));
         let mut line = String::new();
         reader.read_line(&mut line)?;
@@ -281,6 +282,7 @@ impl Remote {
             }
             let header = header.trim_end_matches(['\r', '\n']);
             if header.is_empty() {
+                head_read();
                 break;
             }
             let Some((name, value)) = header.split_once(':') else {

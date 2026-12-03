@@ -1644,21 +1644,31 @@ mod tcp {
         assert_eq!(request(&mut native, 1, big)["ok"], false);
     }
 
+    /// Assert a drip-fed connection was closed within `limit`, give or take.
+    fn closed_near(elapsed: Duration, limit: Duration) {
+        assert!(
+            elapsed >= limit - Duration::from_millis(500)
+                && elapsed <= limit + Duration::from_secs(1),
+            "closed after {elapsed:?}, expected about {limit:?}"
+        );
+    }
+
     #[test]
     fn slow_pre_auth_connections_are_closed_at_the_deadline() {
-        use super::listen::PRE_AUTH_DEADLINE;
+        use super::listen::{HEAD_DEADLINE, PRE_AUTH_DEADLINE};
 
         let daemon = TestDaemon::start_tcp();
         let (_, authority) = issue(&daemon, "phone", "full");
+        // Connections still sending their HTTP head get the short deadline.
         let drips = ["GET / HTTP/1.1\r\n", "POST /pair HTTP/1.1\r\n", "G"].map(|prefix| {
             let authority = authority.clone();
             thread::spawn(move || {
                 let mut stream = TcpStream::connect(&authority).unwrap();
                 let start = Instant::now();
                 stream.write_all(prefix.as_bytes()).unwrap();
-                // One byte every 500 ms keeps each read under its 2 s timeout.
+                // One byte every 200 ms keeps each read under its 2 s timeout.
                 loop {
-                    thread::sleep(Duration::from_millis(500));
+                    thread::sleep(Duration::from_millis(200));
                     if peer_closed(&stream) || stream.write_all(b"X").is_err() {
                         return start.elapsed();
                     }
@@ -1669,14 +1679,24 @@ mod tcp {
                 }
             })
         });
+        // An upgraded browser drip-feeding its `hello` gets the total deadline.
+        let start = Instant::now();
+        let mut socket = browser(&authority);
+        let mut header = vec![0x81, 0x80 | 126];
+        header.extend_from_slice(&1000u16.to_be_bytes());
+        header.extend_from_slice(&[1, 2, 3, 4]);
+        socket.get_mut().write_all(&header).unwrap();
+        let hello = loop {
+            thread::sleep(Duration::from_millis(200));
+            if peer_closed(socket.get_mut()) || socket.get_mut().write_all(b"X").is_err() {
+                break start.elapsed();
+            }
+            assert!(start.elapsed() < PRE_AUTH_DEADLINE * 2, "hello still open");
+        };
         for drip in drips {
-            let elapsed = drip.join().unwrap();
-            assert!(
-                elapsed >= PRE_AUTH_DEADLINE - Duration::from_millis(500)
-                    && elapsed <= PRE_AUTH_DEADLINE + Duration::from_secs(1),
-                "closed after {elapsed:?}"
-            );
+            closed_near(drip.join().unwrap(), HEAD_DEADLINE);
         }
+        closed_near(hello, PRE_AUTH_DEADLINE);
     }
 
     #[test]
@@ -1686,7 +1706,7 @@ mod tcp {
         let daemon = TestDaemon::start_tcp();
         let (token, authority) = pair(&daemon, "laptop", "full");
         let mut live = attach(&authority, &token);
-        let slow: Vec<TcpStream> = (0..20)
+        let slow: Vec<TcpStream> = (0..MAX_PRE_AUTH + 20)
             .map(|_| {
                 let mut stream = TcpStream::connect(&authority).unwrap();
                 stream.write_all(b"GET / HTTP/1.1\r\n").unwrap();
@@ -1707,6 +1727,101 @@ mod tcp {
             open < MAX_PRE_AUTH,
             "{open} unauthenticated connections open"
         );
+    }
+
+    #[test]
+    fn connections_in_the_head_phase_are_evicted_before_upgraded_ones() {
+        use super::listen::MAX_PRE_AUTH;
+
+        let daemon = TestDaemon::start_tcp();
+        let (token, authority) = pair(&daemon, "browser", "full");
+        // Upgraded browsers that have not sent their `hello` yet.
+        let mut upgraded: Vec<_> = (0..4).map(|_| browser(&authority)).collect();
+        thread::sleep(Duration::from_millis(100));
+        let idle: Vec<TcpStream> = (0..MAX_PRE_AUTH * 2)
+            .map(|_| {
+                let mut stream = TcpStream::connect(&authority).unwrap();
+                stream.write_all(b"GET / HTTP/1.1\r\n").unwrap();
+                stream
+            })
+            .collect();
+        thread::sleep(Duration::from_millis(200));
+
+        let open = idle.iter().filter(|stream| !peer_closed(stream)).count();
+        assert!(
+            open <= MAX_PRE_AUTH - upgraded.len(),
+            "{open} idle connections open"
+        );
+        for socket in &mut upgraded {
+            assert!(
+                !peer_closed(socket.get_mut()),
+                "upgraded connection evicted"
+            );
+            socket
+                .send(
+                    transport::encode_client(&ClientMsg::Hello {
+                        proto: PROTOCOL_VERSION,
+                        kind: "web".into(),
+                        name: "test".into(),
+                        token: Some(token.clone()),
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            assert!(matches!(receive(socket), ServerMsg::Welcome { .. }));
+        }
+    }
+
+    #[test]
+    fn pairing_and_upgrades_finish_during_a_flood_of_idle_connections() {
+        let daemon = TestDaemon::start_tcp();
+        let (token, authority) = pair(&daemon, "laptop", "full");
+        let stop = Arc::new(AtomicBool::new(false));
+        let flood = {
+            let (authority, stop) = (authority.clone(), Arc::clone(&stop));
+            thread::spawn(move || {
+                // About 400 connections per second, each sending nothing.
+                let mut open = std::collections::VecDeque::new();
+                let mut count = 0;
+                while !stop.load(Ordering::Relaxed) {
+                    if let Ok(stream) = TcpStream::connect(&authority) {
+                        open.push_back(stream);
+                        count += 1;
+                    }
+                    if open.len() > 200 {
+                        open.pop_front();
+                    }
+                    thread::sleep(Duration::from_micros(2500));
+                }
+                count
+            })
+        };
+        thread::sleep(Duration::from_millis(1500));
+
+        for round in 0..3 {
+            let (code, _) = issue(&daemon, &format!("phone{round}"), "view");
+            let (status, reply) = redeem(&authority, &authority, &code);
+            assert_eq!(status, 200, "pairing during the flood: {reply}");
+            let mut socket = attach(&authority, &token);
+            assert_eq!(request(&mut socket, 1, Request::Devices)["ok"], false);
+            let mut socket = browser(&authority);
+            socket
+                .send(
+                    transport::encode_client(&ClientMsg::Hello {
+                        proto: PROTOCOL_VERSION,
+                        kind: "web".into(),
+                        name: "test".into(),
+                        token: Some(token.clone()),
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            assert!(matches!(receive(&mut socket), ServerMsg::Welcome { .. }));
+            thread::sleep(Duration::from_millis(300));
+        }
+        stop.store(true, Ordering::Relaxed);
+        let count = flood.join().unwrap();
+        assert!(count > 500, "flood opened only {count} connections");
     }
 
     /// `POST /pair` with extra headers. Returns the status, the head and the body.

@@ -36,9 +36,16 @@ const PING_INTERVAL: Duration = Duration::from_secs(10);
 const MAX_TCP_SESSIONS: usize = 32;
 /// Concurrent TCP connections that have not authenticated yet: handshakes,
 /// pairing requests and browser upgrades waiting for their `hello`. A new
-/// connection closes the oldest one when this is full, so slow clients cannot
-/// lock paired devices out.
-pub(super) const MAX_PRE_AUTH: usize = 8;
+/// connection closes an older one when this is full, so slow clients cannot
+/// lock paired devices out. Connections still sending their HTTP head go
+/// first, so a flood of idle connections cannot starve requests in progress.
+pub(super) const MAX_PRE_AUTH: usize = 64;
+/// Time a TCP connection has to send its complete HTTP request head.
+pub(super) const HEAD_DEADLINE: Duration = if cfg!(test) {
+    Duration::from_secs(1)
+} else {
+    Duration::from_secs(2)
+};
 /// Total time a TCP connection has to authenticate or finish pairing.
 pub(super) const PRE_AUTH_DEADLINE: Duration = if cfg!(test) {
     Duration::from_secs(3)
@@ -182,11 +189,19 @@ struct Gate {
     next: AtomicU64,
 }
 
-/// An unauthenticated connection and the instant it is closed.
+/// An unauthenticated connection and the instants it is closed.
 struct Pending {
     id: u64,
     deadline: Instant,
+    /// Set until the HTTP request head has been read.
+    head_deadline: Option<Instant>,
     stream: TcpStream,
+}
+
+impl Pending {
+    fn live(&self, now: Instant) -> bool {
+        now < self.deadline && self.head_deadline.is_none_or(|head| now < head)
+    }
 }
 
 impl Gate {
@@ -204,20 +219,26 @@ impl Gate {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    /// Register a new connection, closing the oldest unauthenticated one when
-    /// the budget is full.
+    /// Register a new connection. When the budget is full, close the oldest
+    /// one still sending its HTTP head, or else the oldest one overall.
     fn admit(self: &Arc<Self>, stream: &TcpStream) -> io::Result<Ticket> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let now = Instant::now();
         let entry = Pending {
             id,
-            deadline: Instant::now() + PRE_AUTH_DEADLINE,
+            deadline: now + PRE_AUTH_DEADLINE,
+            head_deadline: Some(now + HEAD_DEADLINE),
             stream: stream.try_clone()?,
         };
         let mut pending = self.pending();
-        if pending.len() >= MAX_PRE_AUTH
-            && let Some(oldest) = pending.pop_front()
-        {
-            let _ = oldest.stream.shutdown(Shutdown::Both);
+        if pending.len() >= MAX_PRE_AUTH {
+            let victim = pending
+                .iter()
+                .position(|entry| entry.head_deadline.is_some())
+                .unwrap_or(0);
+            if let Some(victim) = pending.remove(victim) {
+                let _ = victim.stream.shutdown(Shutdown::Both);
+            }
         }
         pending.push_back(entry);
         Ok(Ticket {
@@ -230,7 +251,7 @@ impl Gate {
     /// worker blocked in any read or write.
     fn expire(&self, now: Instant) {
         self.pending().retain(|entry| {
-            let live = now < entry.deadline;
+            let live = entry.live(now);
             if !live {
                 let _ = entry.stream.shutdown(Shutdown::Both);
             }
@@ -246,6 +267,19 @@ struct Ticket {
 }
 
 impl Ticket {
+    /// The HTTP request head is complete: only the total deadline applies now,
+    /// and eviction prefers connections that have not got this far.
+    fn head_read(&self) {
+        if let Some(entry) = self
+            .gate
+            .pending()
+            .iter_mut()
+            .find(|entry| entry.id == self.id)
+        {
+            entry.head_deadline = None;
+        }
+    }
+
     /// Trade the unauthenticated slot for a session slot. `None` when the
     /// connection was already closed (deadline or eviction) or sessions are full.
     fn promote(self) -> Option<SessionSlot> {
@@ -341,12 +375,15 @@ fn serve_tcp(
         return Ok(());
     }
     if byte[0] == b'P' {
-        return remote.pair_http(&stream);
+        return remote.pair_http(&stream, || ticket.head_read());
     }
     let mut auth = None;
     let mut ticket = Some(ticket);
     let mut slot = None;
     let callback = |request: &HttpRequest, response: Response| {
+        if let Some(ticket) = &ticket {
+            ticket.head_read();
+        }
         // The query string is never consulted: tokens in URLs leak into logs.
         let pairs = request
             .headers()
