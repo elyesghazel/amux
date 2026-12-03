@@ -1,0 +1,161 @@
+# amux v2: daemon design
+
+Detail for the Architecture section of [v2-plan.md](v2-plan.md).
+
+## 0. Rendering: raw per-pane streams, emulator on each client
+
+Server-side ratatui rendering is rejected:
+
+- xterm.js needs VT bytes. Rendering a ratatui `Buffer` and re-encoding it as ANSI emulates twice and loses xterm's scrollback, selection, links, search and WebGL scaling.
+- It bakes the chrome (`ui::draw_sidebar`, overlays) into daemon output, while web/Tauri want a React sidebar from JSON state. Per-client UI state (`Overlay`, `prefix_armed`, `scroll_mode`, `caption`, `flash`) would have to live in the daemon.
+- Every workspace switch, scroll and overlay becomes a round-trip to the VPS.
+- The daemon would render once per client size instead of fanning out the same bytes.
+
+The daemon keeps a `vt100::Parser` per pane: `agents.rs` Read (`screen_text`), Send (`bracketed_paste()`), OSC/bell callbacks and idle detection need it, and it produces the attach snapshot.
+
+## 1. What moves where
+
+**Daemon (`src/server/`)**
+
+- `server/session.rs` `Session`: from `pane.rs` `Pane`. Keeps pty, `writer`, `master`, `child`, `size`, `parser`, agent + ring fields, `spawn/write/resize/process/reap/kill/refresh_info/screen_text/set_ring/title`, `Callbacks`, `git_branch`, `AgentState`/`RingKind`. **Drops `scroll`** (view state). The reader thread sends `ServerEvent::Output`.
+- `server/state.rs` `Server { cfg, sessions, workspaces, next_pane, claude, socket, clients }`: from `app.rs` take `spawn_with`, `close_pane`, `output`, `exited`, `notify`, `fire`, the heuristic half of `tick` (`refresh_info` + idle), `ws_name/ws_panes/ws_state/ws_message`, `rings`. `fire()` emits `ServerMsg::Ring` instead of writing `self.out`. `notify.command` stays here.
+- `server/agents.rs`: all of `agents.rs`. `pick_slot`/`spawn_agent` use `self.main_area`/`inner()` today; replace with a per-workspace `nominal: Rect` (the size owner's last report, or `[server] default_size = 160x48` when no client is attached).
+- `server/listen.rs`: `ipc::listen`, sniffing the first byte: `G` = WebSocket upgrade, `{` = the legacy line-JSON protocol, so old Claude hooks and `amux notify` keep working.
+- `server/claude.rs`: `ipc::claude_hooks_json`, `write_claude_files`, `allowed_tools`, `claude_mcp_json`. Files named per environment, not per pid.
+
+**Shared:** `proto.rs` (new; `Request`, `NotifyMsg`, `SpawnReq` move out of `ipc.rs`), `layout.rs` (`Node` gets Serialize/Deserialize for the `state` message).
+
+**Client (TUI):**
+
+- `ui.rs`, `keys.rs`, `settings.rs` and the terminal setup in `main.rs` stay.
+- `App` keeps input, keys, mouse, `run(Action)`, overlays and `layout()`, and gains `views: HashMap<PaneId, PaneView { parser, scroll, meta }>` plus per-client `active`, `focus`, `zoom`.
+- `App::layout()` sends `resize_report` instead of calling `p.resize()`.
+- `send_key`, paste and mouse still read `app_cursor()`, `bracketed_paste()` and `mouse_protocol_mode()` from the client's parser, then send raw bytes. The side effects in `send_key` (`ring=None`, `idle_armed` on `\r`) move into the daemon's input handler.
+
+**Config:** one `Config` struct and file format; each machine reads its own file.
+
+- The daemon owns `[agents]`, `[rings]`, `presets`, `scrollback`, `close_on_clean_exit`, `notify.command`, `inherit_cwd`.
+- Clients own `keys`, `prefix`, `theme`, `sidebar`, `mouse`, `keyboard_enhancement`, `show_keys`, `notify.terminal/only_unfocused`.
+- The settings overlay sends `config_set` for daemon-owned keys.
+
+## 2. Process model
+
+- **Socket:** `$XDG_RUNTIME_DIR/amux/<env>.sock`, falling back to `/tmp/amux-<uid>/`, in a 0700 directory. Replaces the per-pid `ipc::socket_path()`. Panes still get `AMUX_SOCKET`, `AMUX_PANE`, `AMUX_PARENT`.
+- **Environments:** `amux -L work` / `AMUX_ENV=work`, like `tmux -L`. Each has its own socket, Claude files and optional TCP port.
+- **Auto-start:**
+  1. `amux` connects to the socket.
+  2. On ENOENT/ECONNREFUSED it takes `flock(<env>.lock)` and checks again.
+  3. If there is still no daemon, it spawns `amux serve --env <env>` with `setsid`, logging to `~/.local/state/amux/<env>.log`.
+  4. It polls the socket for up to 2s, then attaches.
+
+  The start preset becomes a `new_workspace` command, sent only if the daemon has no workspaces.
+- **Lifetime:** quit becomes **detach** (also `ctrl+b d`). Panes die only through `amux kill-server`, or when every pane closes and `server.exit_when_empty = true` (the default for auto-started local daemons). On the VPS: a systemd user unit plus `loginctl enable-linger`, or logind kills a daemon that was auto-started from ssh.
+- `cli.rs`/`ipc::request` fall back to the default environment socket when `AMUX_SOCKET` is unset, so `amux ls` works from any shell.
+- **Windows daemon: not in v2.0.** All of the following goes behind `#[cfg(unix)]` for now:
+  - ConPTY repaints on resize, so snapshot and replay are weaker.
+  - The socket needs named pipes (`\\.\pipe\amux-<user>-<env>` with a current-user DACL).
+  - `refresh_info` reads `/proc` and needs a Toolhelp32 replacement.
+  - `claude_hooks_json` uses sh quoting, and `socket_path` calls `libc::getuid`.
+
+## 3. Wire protocol
+
+WebSocket everywhere: tokio-tungstenite over a `UnixStream` locally, axum on TCP remotely (the TCP listener also serves the web bundle). `Server` stays a single-owner actor fed by an mpsc channel, the same way `AppEvent` works today, so no locks around `sessions`. The TUI can use blocking tungstenite on a thread feeding its existing `mpsc::Receiver<AppEvent>`.
+
+**JSON text frames (`{"t": ...}`)**
+
+- Client to daemon:
+  - `hello{proto, token?, kind, name}`
+  - `subscribe{panes:[{id, resume?:{epoch, offset}}]}`, `unsubscribe`
+  - `resize_report{ws, area, panes:[{id, rows, cols}]}`
+  - `focus{pane, window_focused}`, `ack_ring{pane}`
+  - `cmd{op: new_workspace|split|close|rename|resize_split|zoom_hint|launch}`
+  - `request{id, req: proto::Request}`: the existing spawn/list/read/send/close/notify
+  - `config_get`, `config_set`
+- Daemon to client:
+  - `welcome{proto, version, env, client_id}`
+  - `state{rev, workspaces:[{name, root: Node}], panes:[PaneMeta]}`, then `patch{rev, ...}`. A gap in `rev` means the client re-requests `state`.
+  - `ring{pane, kind, title, message}`: each client picks how to show it (OSC for the TUI, native for Tauri, the Notification API on the web).
+  - `snapshot_begin{pane, epoch, offset, rows, cols}`, `size{pane, rows, cols, epoch, owner}`
+  - `reply{id, ...}`, `error`
+
+**Binary frames:** `[u8 kind][u32 pane][u64 offset][bytes]`, where kind `0` = output, `1` = snapshot body, `2` = input. Never put pty bytes in JSON or base64.
+
+**Snapshot:** `screen.state_formatted()` (contents, cursor, input modes) plus `title_formatted()`, plus the last 2000 or fewer scrollback rows (step through `set_scrollback()` with `rows_formatted()`, then restore the offset). The client resets its emulator to rows x cols, writes the snapshot, then applies live frames with an offset above the snapshot's.
+
+**Replay:** each session tracks `offset: u64` (total pty bytes read), `epoch` (bumped on every pty resize) and a raw ring of about 1 MiB. On reconnect with a matching epoch and the offset still in the ring, the daemon sends only the missing bytes. Otherwise it sends a full snapshot.
+
+**Backpressure:**
+
+- The pty reader and the vt100 parse never wait on clients.
+- Each client has a bounded queue per pane (about 2 MiB or 1s of lag). On overflow the daemon drops that client's frames for the pane, marks it stale, and sends a fresh snapshot once the socket drains.
+- Output is coalesced into frames every 8ms or less.
+- A client that is unresponsive for 30s is disconnected.
+
+**Resize:**
+
+- One pty size per pane, owned by the most recently active client (input to the pane, or `focus` with `window_focused`), like tmux `window-size latest`.
+- A phone that is only watching never takes the size. Typing makes it the owner.
+- Non-owners render at the pty size: the TUI clips or pads, xterm.js scales the font or letterboxes.
+- Background workspaces keep their last size.
+- Ownership changes are debounced by 300ms, so Claude Code doesn't reflow over and over.
+
+**Input:** every authenticated client may type. The actor writes each input frame whole, so frames never interleave, and agent `Send` uses the same path. `\r` clears `ring` and arms `idle_armed`. A per-pane view-only lock can come later.
+
+**Rings:** `ack_ring` from a client whose focused pane is visible and whose window has focus clears the ring for everyone.
+
+## 4. CLI, hooks, MCP
+
+- `cli.rs` and `mcp.rs` only call `ipc::request`, so they stay unchanged: `AMUX_SOCKET` now points at the daemon.
+- The legacy line-JSON path keeps hooks from older installs working.
+- The 10s `recv_timeout` in `listen` moves into the actor.
+- Optional: a daemon-side `Request::Wait` that subscribes to state changes, replacing the 500ms poll in `cli::wait`.
+- **Pane identity:** `may_control` trusts the `from` field today. Add `AMUX_PANE_TOKEN` (random per pane, passed in the env) and require it for any `from` claim. `from: None` stays "the user" on the local socket. The guardrails are policy for cooperative agents, not a sandbox; the docs say so.
+- Remote clients may send `request` with `from: None`. MCP stays local stdio.
+
+## 5. Remote security
+
+The daemon is a remote shell. One auth or Origin bug means remote code execution on the VPS.
+
+- **Unix socket:** 0700 directory plus an `SO_PEERCRED` uid check, no token needed.
+- **TCP is off by default.** It is enabled with `[server] listen = "127.0.0.1:7878"`. The recommended remote path is `tailscale serve --bg --https=<port> 7878`: real TLS (iOS needs a secure context for notifications and the clipboard), and it stays inside the tailnet. No TLS in the daemon for v2.0; rustls is optional later.
+- **Pairing:**
+  - `amux pair` prints a one-time code and a QR code for `https://host/#pair=CODE` (5 minutes, single use, rate-limited).
+  - The client exchanges it for a 256-bit device token, stored hashed in `~/.local/state/amux/devices.toml`, managed with `amux devices ls|revoke`.
+  - The token goes in `hello`, or in an HttpOnly, SameSite=Strict cookie for the served web app. Never in a URL query.
+  - Scopes: `full` and `view`.
+- **Origin and Host checks:** always check `Origin` against the daemon's own origin plus the Tauri origins (WebSocket upgrades are not covered by CORS), and check `Host` against an allowlist (against DNS rebinding).
+- `Tailscale-User-Login` may be logged, and is trusted only when the peer is 127.0.0.1 behind `tailscale serve`. It never replaces the token.
+- **Never the default:** binding 0.0.0.0, skipping auth for "trusted networks", tokens in query strings, `view` clients sending input, or the auto-started local daemon opening TCP.
+
+## 6. Migration steps
+
+The TUI keeps working after each step.
+
+1. **Extract `Server` in-process.** `App { server: Server, .. }`; `fire()` returns `Vec<RingEvent>` and the App turns them into OSC; `agents.rs` moves onto `Server` with `nominal`.
+   Check: `cargo test` passes, and `grep -n "ratatui::\(widgets\|Frame\)\|self.out" src/server/` finds nothing.
+2. **View state moves out of the server.** `scroll`, `active` and `zoom` go to the client; `Workspace.focus` becomes the server's "last focused" (still used by `ws_name` and as the default spawn target).
+   Check: `Session` has no `scroll` field and `Server` has no `active` field.
+3. **Channel boundary.** `Server` runs on its own thread and talks to the App only through `proto::{ClientMsg, ServerMsg}`. The App keeps its own parser per pane, fed raw bytes.
+   Check: the App holds no `&Server`, and a scripted-session test finds the daemon's `contents()` equal to the client's.
+4. **`amux serve`, stable socket, auto-start, detach.**
+   Check: start `top` in a pane, `kill -9` the TUI, run `amux` again: `top` is still live and the screen is restored. `amux ls` works from a plain shell.
+5. **Offsets, epochs, replay ring, backpressure.**
+   Check: run `cat /dev/urandom | base64` with a second client SIGSTOPped for 60s. Daemon RSS stays under 200 MB, the first client stays responsive, and the second resyncs after SIGCONT.
+6. **Multiple clients: size owner and `ack_ring`.**
+   Check: with two TUIs at 200x50 and 80x24, typing in either makes it the owner, and the other shows the pane clipped or padded without garbage.
+7. **TCP, pairing, Origin and Host checks.**
+   Check: `ss -ltn` shows only 127.0.0.1, and a connection without a token, or with `Origin: https://evil.test`, gets 401/403.
+8. **Web frontend embedded** (`rust-embed`).
+   Check: the iPhone attaches over `tailscale serve`, types into Claude and sees a ring.
+9. **Tauri around the same bundle**, with native notifications on `ring`.
+   Check: the Windows laptop pairs and attaches to the VPS.
+
+## 7. Risks
+
+1. **Snapshot fidelity.** vt100 0.18 misses some scroll regions, OSC 8 links, kitty keyboard flags and synchronized output (DEC 2026, which Claude Code uses), so a snapshot taken mid-frame tears. Defer snapshots while `CSI ?2026h` is open, and prefer replaying the raw ring when it covers the whole epoch.
+2. **Resize thrash** across clients of different sizes. The debounce and ownership rules need tuning in real use.
+3. **Remote shell.** Keep the auth code tiny and tested, keep TCP off by default, let Tailscale handle TLS.
+4. **iOS kills the WebSocket in the background**, so phone notifications cannot ride on it. `notify.command` (ntfy etc.) or Web Push for an installed PWA is the real channel.
+5. **Daemon upgrades kill every pty** (no fd handoff). The `proto` version goes in `hello` and clients warn on a mismatch; `amux serve --replace` comes later.
+6. **One actor parses every pane**, so a flooding pane delays the rest. If profiling shows it, move `process()` onto the reader threads with a `Mutex<Parser>` per session.
+7. **Refactoring `app.rs` (1555 lines)** is the risk in steps 1-3. Keep `ui.rs` compiling against a `PaneView` with the same accessors (`parser.screen()`, `title()`, `ring`, `state`).
