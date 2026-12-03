@@ -29,6 +29,8 @@ mod server;
 #[cfg(unix)]
 mod settings;
 #[cfg(unix)]
+mod transfer;
+#[cfg(unix)]
 mod transport;
 #[cfg(unix)]
 mod ui;
@@ -119,6 +121,14 @@ agents:
   perch hooks claude          print Claude Code hook settings (paste into
                              ~/.claude/settings.json to ring from any claude)
   perch config [path|default] show the config path or print the defaults
+
+files (into and out of an agent pane's folder; with -e or --url on a paired
+full-scope device, else the local daemon; refused from inside a pane):
+  perch upload ID FILE [--name NAME] [--into-folder] [--rename | --replace]
+                             put FILE into <folder>/.perch-uploads/, or into
+                             the folder itself, and print its path there
+  perch download ID PATH [-o DEST] [--force]
+                             fetch PATH, relative to the agent's folder
 
 devices (needs [server] listen = \"127.0.0.1:7878\" and perch serve):
   perch pair --label NAME [--scope full|view]
@@ -258,6 +268,21 @@ fn real_main() -> Result<()> {
         Some(c @ ("spawn" | "ls" | "list" | "read" | "send" | "wait" | "close")) => {
             attach_only(c)?;
             return cli::run(c, &args[1..]);
+        }
+        Some(c @ ("upload" | "download")) => {
+            // Local unless -e or --url names a paired daemon, never the
+            // environments file's default.
+            let remote = match (&url, &named) {
+                (Some(url), _) => Some((url.clone(), url.clone())),
+                (None, Some(name)) => {
+                    match environments::Environments::load()?.resolve(Some(name))? {
+                        environments::Target::Local => None,
+                        environments::Target::Remote { name, url } => Some((name, url)),
+                    }
+                }
+                (None, None) => None,
+            };
+            return transfer::run(c, &args[1..], remote);
         }
         Some("hooks") => {
             match args.get(1).map(String::as_str) {
