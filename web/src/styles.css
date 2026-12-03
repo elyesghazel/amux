@@ -1380,14 +1380,25 @@ kbd {
   overflow: hidden;
   animation: rise 180ms var(--ease);
 }
-.palette input {
-  height: 2.75rem;
+.pal-in {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  height: 3rem;
   flex: none;
-  padding: 0 1rem;
-  border: 0;
+  padding: 0 0.75rem 0 1rem;
   border-bottom: 1px solid var(--line);
+  color: var(--text-3);
+}
+.palette input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
   background: none;
   outline: none;
+  color: var(--text);
   font-size: 0.875rem;
 }
 .palette input::placeholder {
@@ -1396,12 +1407,23 @@ kbd {
 .palette ul {
   list-style: none;
   margin: 0;
-  padding: 0.375rem 0.5rem 0.5rem;
+  padding: 0 0.5rem 0.5rem;
   overflow-y: auto;
 }
+.palette .pal-g {
+  display: block;
+  min-height: 0;
+  padding: 0.75rem 0.5rem 0.25rem;
+  color: var(--text-3);
+  font-size: var(--fs-s);
+  font-weight: 500;
+  cursor: default;
+}
+.palette .pal-g:hover {
+  background: none;
+}
 .palette li {
-  display: grid;
-  grid-template-columns: 4.5rem minmax(0, 1fr) auto;
+  display: flex;
   align-items: center;
   gap: 0.75rem;
   min-height: 2rem;
@@ -1417,20 +1439,32 @@ kbd {
 .palette li.active {
   background: var(--sel);
 }
-.palette .group {
-  color: var(--text-3);
-  font-size: var(--fs-s);
-}
 .palette .label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .palette .hint {
-  max-width: 14rem;
+  max-width: 16rem;
+  margin-left: auto;
   color: var(--text-3);
   font-size: var(--fs-s);
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.pal-foot {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex: none;
+  height: 2.25rem;
+  padding: 0 1rem;
+  border-top: 1px solid var(--line);
+  color: var(--text-3);
+  font-size: 0.6875rem;
+}
+.pal-foot span {
+  margin-right: 0.5rem;
 }
 .palette li.none {
   display: block;
@@ -1445,7 +1479,12 @@ kbd {
   overflow-y: auto;
 }
 .settings h2 {
-  margin: 0 0 0.5rem;
+  display: flex;
+  align-items: center;
+  height: 3rem;
+  margin: -1rem -1.25rem 0.25rem;
+  padding: 0 1.25rem;
+  border-bottom: 1px solid var(--line);
   font-size: 0.9375rem;
   font-weight: 500;
 }
@@ -2048,14 +2087,13 @@ kbd {
     font-size: 16px; /* no iOS zoom on focus */
   }
   .palette li {
-    grid-template-columns: minmax(0, 1fr) auto;
     min-height: 2.5rem;
-  }
-  .palette .group {
-    display: none;
   }
   .palette .hint {
     max-width: 9rem;
+  }
+  .pal-foot {
+    display: none;
   }
 }
 

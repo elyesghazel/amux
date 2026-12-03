@@ -1,7 +1,8 @@
 // Ctrl+K: one list of everything you can do or jump to, filtered as you type.
 // Also the settings dialog it opens.
 
-import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Icon } from "./icons";
 import { type PrefsApi, ZOOM_MAX, ZOOM_MIN } from "./prefs";
 
 export interface PaletteItem {
@@ -98,42 +99,58 @@ export function Palette({ items, onClose }: { items: PaletteItem[]; onClose(): v
 
   return (
     <Dialog label="Command palette" onClose={onClose} className="palette" restore={restore}>
-      <input
-        ref={input}
-        value={query}
-        onChange={(event) => {
-          setQuery(event.target.value);
-          setIndex(0);
-        }}
-        onKeyDown={onKey}
-        placeholder="Type a command or an agent"
-        aria-label="Command or agent"
-        role="combobox"
-        aria-expanded="true"
-        aria-controls="palette-list"
-        aria-activedescendant={shown.length ? `palette-${shown[active].id}` : undefined}
-        autoComplete="off"
-        spellCheck={false}
-      />
+      <div className="pal-in">
+        <Icon name="search" />
+        <input
+          ref={input}
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setIndex(0);
+          }}
+          onKeyDown={onKey}
+          placeholder="Type a command or an agent"
+          aria-label="Command or agent"
+          role="combobox"
+          aria-expanded="true"
+          aria-controls="palette-list"
+          aria-activedescendant={shown.length ? `palette-${shown[active].id}` : undefined}
+          autoComplete="off"
+          spellCheck={false}
+        />
+        <kbd>Esc</kbd>
+      </div>
       <ul id="palette-list" ref={list} role="listbox" aria-label="Results">
         {shown.map((item, i) => (
-          <li
-            key={item.id}
-            id={`palette-${item.id}`}
-            role="option"
-            aria-selected={i === active}
-            data-index={i}
-            className={i === active ? "active" : undefined}
-            onPointerMove={() => i !== active && setIndex(i)}
-            onClick={() => run(item)}
-          >
-            <span className="group muted">{item.group}</span>
-            <span className="label">{item.label}</span>
-            {item.hint && <span className="hint muted">{item.hint}</span>}
-          </li>
+          <Fragment key={item.id}>
+            {(i === 0 || shown[i - 1].group !== item.group) && (
+              <li role="presentation" className="pal-g">
+                {item.group}
+              </li>
+            )}
+            <li
+              id={`palette-${item.id}`}
+              role="option"
+              aria-selected={i === active}
+              data-index={i}
+              className={i === active ? "active" : undefined}
+              onPointerMove={() => i !== active && setIndex(i)}
+              onClick={() => run(item)}
+            >
+              <span className="label">{item.label}</span>
+              {item.hint && <span className="hint muted">{item.hint}</span>}
+            </li>
+          </Fragment>
         ))}
         {!shown.length && <li className="none muted">Nothing matches.</li>}
       </ul>
+      <div className="pal-foot" aria-hidden="true">
+        <kbd>↑</kbd>
+        <kbd>↓</kbd>
+        <span>move</span>
+        <kbd>Enter</kbd>
+        <span>open</span>
+      </div>
     </Dialog>
   );
 }
