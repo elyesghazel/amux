@@ -4,117 +4,201 @@
 //!
 //! One JSON request per connection, one JSON reply line back.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Sender};
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
 pub use crate::proto::{NotifyMsg, Request, SpawnReq};
-use crate::server::ServerEvent;
 
-pub fn socket_path() -> PathBuf {
-    let base = std::env::var("XDG_RUNTIME_DIR")
+static ENV_OVERRIDE: OnceLock<String> = OnceLock::new();
+const START_TIMEOUT: Duration = Duration::from_secs(2);
+
+pub fn select_env(env: String) -> Result<()> {
+    validate_env(&env)?;
+    ENV_OVERRIDE
+        .set(env)
+        .expect("one environment per invocation");
+    Ok(())
+}
+
+pub fn selected_env() -> Result<String> {
+    let env = ENV_OVERRIDE
+        .get()
+        .cloned()
+        .or_else(|| std::env::var("AMUX_ENV").ok())
+        .unwrap_or_else(|| "default".into());
+    validate_env(&env)?;
+    Ok(env)
+}
+
+pub fn validate_env(env: &str) -> Result<()> {
+    ensure!(
+        !env.is_empty()
+            && !matches!(env, "." | "..")
+            && env
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)),
+        "invalid environment name '{env}' (use letters, digits, '.', '_' or '-')"
+    );
+    Ok(())
+}
+
+pub fn socket_path(env: &str) -> PathBuf {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            std::env::temp_dir().join(format!("amux-{}", unsafe { libc::getuid() }))
+        .filter(|path| path.is_absolute())
+        .map(|path| path.join("amux"))
+        .unwrap_or_else(|| PathBuf::from(format!("/tmp/amux-{}", uid())));
+    dir.join(format!("{env}.sock"))
+}
+
+pub fn uid() -> libc::uid_t {
+    // getuid takes no arguments and cannot fail.
+    unsafe { libc::getuid() }
+}
+
+pub fn ensure_socket_dir(path: &Path) -> Result<()> {
+    let dir = path.parent().context("missing socket directory")?;
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let meta = fs::symlink_metadata(dir)?;
+    ensure!(
+        meta.is_dir() && meta.uid() == uid(),
+        "socket directory is not a directory owned by this user: {}",
+        dir.display()
+    );
+    if meta.mode() & 0o7777 != 0o700 {
+        fs::set_permissions(dir, Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+pub fn lock(path: &Path, nonblocking: bool) -> Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    let flags = libc::LOCK_EX | if nonblocking { libc::LOCK_NB } else { 0 };
+    loop {
+        // The lock is held for the lifetime of this file descriptor.
+        if unsafe { libc::flock(file.as_raw_fd(), flags) } == 0 {
+            return Ok(file);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error).with_context(|| format!("locking {}", path.display()));
+        }
+    }
+}
+
+pub fn daemon_missing(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+    )
+}
+
+fn connect(path: &Path) -> Result<Option<UnixStream>> {
+    match UnixStream::connect(path) {
+        Ok(stream) => Ok(Some(stream)),
+        Err(error) if daemon_missing(&error) => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("connecting {}", path.display())),
+    }
+}
+
+pub fn connect_or_start(env: &str) -> Result<UnixStream> {
+    let path = socket_path(env);
+    if let Some(stream) = connect(&path)? {
+        return Ok(stream);
+    }
+    ensure_socket_dir(&path)?;
+    let _start_lock = lock(&path.with_extension("lock"), false)?;
+    if let Some(stream) = connect(&path)? {
+        return Ok(stream);
+    }
+
+    let state_dir = dirs::state_dir()
+        .or_else(|| dirs::home_dir().map(|dir| dir.join(".local/state")))
+        .context("cannot find the amux state directory")?
+        .join("amux");
+    fs::create_dir_all(&state_dir)?;
+    let log_path = state_dir.join(format!("{env}.log"));
+    let log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(&log_path)
+        .with_context(|| format!("opening {}", log_path.display()))?;
+
+    let mut child = Command::new(std::env::current_exe()?);
+    child
+        .args(["serve", "--env", env])
+        .env_remove("AMUX_SOCKET")
+        .env_remove("AMUX_PANE")
+        .env_remove("AMUX_PARENT")
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    // setsid is async-signal-safe and leaves the daemon without a controlling terminal.
+    unsafe {
+        child.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
         });
-    base.join("amux")
-        .join(format!("{}.sock", std::process::id()))
-}
-
-pub struct Listener {
-    path: PathBuf,
-    stop: Sender<()>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Drop for Listener {
-    fn drop(&mut self) {
-        let _ = self.stop.send(());
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-        let _ = std::fs::remove_file(&self.path);
     }
-}
-
-pub fn listen(path: &Path, tx: Sender<ServerEvent>) -> Result<Listener> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-    }
-    let _ = std::fs::remove_file(path);
-    let listener =
-        UnixListener::bind(path).with_context(|| format!("binding {}", path.display()))?;
-    if let Err(error) = listener.set_nonblocking(true) {
-        let _ = std::fs::remove_file(path);
-        return Err(error.into());
-    }
-    let (stop, shutdown) = mpsc::channel();
-    let thread = std::thread::spawn(move || {
-        while shutdown.try_recv().is_err() {
-            let stream = match listener.accept() {
-                Ok((stream, _)) => stream,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    if shutdown.recv_timeout(Duration::from_millis(20)).is_ok() {
-                        break;
-                    }
-                    continue;
-                }
-                Err(_) => break,
-            };
-            let tx = tx.clone();
+    let mut child = child.spawn().context("starting amux serve")?;
+    let deadline = Instant::now() + START_TIMEOUT;
+    loop {
+        if let Some(stream) = connect(&path)? {
+            // Reap the daemon if it exits while this TUI is still running.
             std::thread::spawn(move || {
-                let mut reader = BufReader::new(&stream);
-                let mut line = String::new();
-                if reader.read_line(&mut line).is_err() {
-                    return;
-                }
-                let has_op = serde_json::from_str::<Value>(&line)
-                    .ok()
-                    .is_some_and(|v| v.get("op").is_some());
-                let parsed = if has_op {
-                    serde_json::from_str::<Request>(&line)
-                } else {
-                    serde_json::from_str::<NotifyMsg>(&line).map(Request::Notify)
-                };
-                let reply = match parsed {
-                    Ok(req) => {
-                        let (rtx, rrx) = mpsc::channel();
-                        if tx.send(ServerEvent::Request(req, rtx)).is_err() {
-                            return;
-                        }
-                        rrx.recv_timeout(Duration::from_secs(10))
-                            .unwrap_or_else(
-                                |_| json!({"ok": false, "error": "amux did not answer"}),
-                            )
-                            .to_string()
-                    }
-                    Err(e) => {
-                        json!({"ok": false, "error": format!("bad request: {e}")}).to_string()
-                    }
-                };
-                let _ = (&stream).write_all(format!("{reply}\n").as_bytes());
+                let _ = child.wait();
             });
+            return Ok(stream);
         }
-    });
-    Ok(Listener {
-        path: path.to_path_buf(),
-        stop,
-        thread: Some(thread),
-    })
+        // A foreground `serve` can win the lifetime lock while our child
+        // starts. Give that listener the same readiness window.
+        if Instant::now() >= deadline {
+            let _ = child.try_wait();
+            bail!("amux serve did not start (see {})", log_path.display());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
-/// Send a request to the amux this process runs in. Errors carry amux's message.
+fn request_path() -> Result<PathBuf> {
+    if ENV_OVERRIDE.get().is_none()
+        && let Some(path) = std::env::var_os("AMUX_SOCKET")
+    {
+        return Ok(PathBuf::from(path));
+    }
+    Ok(socket_path(&selected_env()?))
+}
+
+/// Send a request to the pane's daemon or the selected environment.
 pub fn request(req: &Request) -> Result<Value> {
-    let path = std::env::var("AMUX_SOCKET").context("not inside amux (AMUX_SOCKET unset)")?;
-    let mut s = UnixStream::connect(&path).with_context(|| format!("connecting {path}"))?;
+    request_at(&request_path()?, req)
+}
+
+pub fn request_at(path: &Path, req: &Request) -> Result<Value> {
+    let mut s =
+        UnixStream::connect(path).with_context(|| format!("connecting {}", path.display()))?;
     let mut line = serde_json::to_string(req)?;
     line.push('\n');
     s.write_all(line.as_bytes())?;
@@ -139,8 +223,9 @@ pub fn request(req: &Request) -> Result<Value> {
 /// Ring a pane. Sent as a bare message (no "op"), which every amux version
 /// understands, so hooks keep working in sessions started with an older binary.
 pub fn send(msg: &NotifyMsg) -> Result<()> {
-    let path = std::env::var("AMUX_SOCKET").context("not inside amux (AMUX_SOCKET unset)")?;
-    let mut s = UnixStream::connect(&path).with_context(|| format!("connecting {path}"))?;
+    let path = request_path()?;
+    let mut s =
+        UnixStream::connect(&path).with_context(|| format!("connecting {}", path.display()))?;
     s.write_all(format!("{}\n", serde_json::to_string(msg)?).as_bytes())?;
     let mut reply = String::new();
     BufReader::new(s).read_line(&mut reply)?;
@@ -155,6 +240,11 @@ pub fn send(msg: &NotifyMsg) -> Result<()> {
 
 /// This process's pane, if it runs inside amux.
 pub fn own_pane() -> Option<u32> {
+    if let Some(env) = ENV_OVERRIDE.get()
+        && std::env::var_os("AMUX_SOCKET").as_deref() != Some(socket_path(env).as_os_str())
+    {
+        return None;
+    }
     std::env::var("AMUX_PANE").ok().and_then(|p| p.parse().ok())
 }
 
@@ -236,88 +326,4 @@ fn last_reply(path: &Path) -> Option<String> {
         }
     }
     None
-}
-
-/// Claude Code settings that wire its hooks to amux. Passed with `--settings`
-/// for panes started from a preset with `claude_hooks = true`, or printed by
-/// `amux hooks claude` to paste into ~/.claude/settings.json.
-pub fn claude_hooks_json() -> serde_json::Value {
-    let cmd = format!("'{}' notify --hook", exe().replace('\'', "'\\''"));
-    let hook =
-        serde_json::json!([{ "hooks": [{ "type": "command", "command": cmd, "timeout": 5 }] }]);
-    serde_json::json!({
-        "hooks": {
-            "Notification": hook,
-            "Stop": hook,
-            "UserPromptSubmit": hook,
-            "PostToolUse": hook,
-            "SessionEnd": hook,
-        }
-    })
-}
-
-fn exe() -> String {
-    std::env::current_exe()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| "amux".into())
-}
-
-/// MCP config that gives a Claude pane the amux tools (`amux mcp` over stdio).
-pub fn claude_mcp_json() -> Value {
-    json!({ "mcpServers": { "amux": { "command": exe(), "args": ["mcp"] } } })
-}
-
-/// Tools that only look, allowed without a prompt. The rest (spawn, send,
-/// close) go through Claude's permission prompt unless `ask` is off.
-pub fn allowed_tools(ask: bool) -> Vec<String> {
-    let all = [
-        "list_agents",
-        "read_agent",
-        "wait_for_agents",
-        "spawn_agent",
-        "send_to_agent",
-        "close_agent",
-    ];
-    let n = if ask { 3 } else { all.len() };
-    all[..n].iter().map(|t| format!("mcp__amux__{t}")).collect()
-}
-
-/// Files handed to Claude panes: `--settings` (hooks + tool permissions) and
-/// `--mcp-config`. Per amux process, since they depend on its config.
-pub struct ClaudeFiles {
-    pub settings: PathBuf,
-    pub mcp: Option<PathBuf>,
-}
-
-pub fn write_claude_files(
-    socket: &Path,
-    agents: &crate::config::AgentsConfig,
-) -> Result<ClaudeFiles> {
-    let dir = socket.parent().context("missing socket directory")?;
-    std::fs::create_dir_all(dir)?;
-    let pid = std::process::id();
-    let mut settings = claude_hooks_json();
-    if agents.enabled {
-        settings["permissions"] = json!({ "allow": allowed_tools(agents.ask_before_spawn) });
-    }
-    let settings_path = dir.join(format!("{pid}-claude-settings.json"));
-    std::fs::write(&settings_path, serde_json::to_string_pretty(&settings)?)?;
-    let mcp = if agents.enabled {
-        let p = dir.join(format!("{pid}-claude-mcp.json"));
-        std::fs::write(&p, serde_json::to_string_pretty(&claude_mcp_json())?)?;
-        Some(p)
-    } else {
-        None
-    };
-    Ok(ClaudeFiles {
-        settings: settings_path,
-        mcp,
-    })
-}
-
-pub fn remove_claude_files(f: &ClaudeFiles) {
-    let _ = std::fs::remove_file(&f.settings);
-    if let Some(m) = &f.mcp {
-        let _ = std::fs::remove_file(m);
-    }
 }

@@ -11,6 +11,7 @@ use crate::config::Config;
 use crate::layout::{Dir, Node, PaneId, Split};
 
 pub type WorkspaceId = u32;
+pub const PROTOCOL_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Area {
@@ -54,6 +55,12 @@ pub enum Command {
         preset: String,
         cwd_from: Option<PaneId>,
         area: Area,
+        #[serde(default)]
+        if_empty: bool,
+        #[serde(default)]
+        cwd: Option<PathBuf>,
+        #[serde(default)]
+        argv: Option<Vec<String>>,
     },
     Split {
         pane: PaneId,
@@ -75,11 +82,15 @@ pub enum Command {
     },
 }
 
-// Input and Output carry raw bytes in-process. Socket framing will encode
-// those variants as binary frames.
+// The transport frames PTY data as binary messages. Other messages use JSON.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ClientMsg {
+    Hello {
+        proto: u32,
+        kind: String,
+        name: String,
+    },
     #[serde(skip)]
     Input {
         pane: PaneId,
@@ -95,6 +106,7 @@ pub enum ClientMsg {
     },
     Cmd {
         id: u64,
+        #[serde(flatten)]
         command: Command,
     },
     Request {
@@ -104,12 +116,17 @@ pub enum ClientMsg {
     ConfigSet {
         cfg: Box<Config>,
     },
-    Shutdown,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ServerMsg {
+    Welcome {
+        proto: u32,
+        version: String,
+        env: String,
+        client_id: u64,
+    },
     State {
         rev: u64,
         workspaces: Vec<WorkspaceMeta>,
@@ -118,7 +135,24 @@ pub enum ServerMsg {
     #[serde(skip)]
     Output {
         pane: PaneId,
+        offset: u64,
         bytes: Vec<u8>,
+    },
+    SnapshotBegin {
+        pane: PaneId,
+        epoch: u64,
+        offset: u64,
+        rows: u16,
+        cols: u16,
+    },
+    #[serde(skip)]
+    Snapshot {
+        pane: PaneId,
+        offset: u64,
+        bytes: Vec<u8>,
+    },
+    Error {
+        message: String,
     },
     Ring {
         pane: PaneId,
@@ -256,6 +290,7 @@ pub struct SpawnReq {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
+    KillServer,
     Notify(NotifyMsg),
     Spawn(SpawnReq),
     List,

@@ -31,6 +31,15 @@ impl PaneView {
         self.meta = meta;
     }
 
+    pub fn reset_parser(&mut self, rows: u16, cols: u16) {
+        self.parser = vt100::Parser::new(
+            rows.max(1).try_into().unwrap(),
+            cols.max(1).try_into().unwrap(),
+            self.meta.scrollback,
+        );
+        self.scroll = 0;
+    }
+
     pub fn app_cursor(&self) -> bool {
         self.parser.screen().application_cursor()
     }

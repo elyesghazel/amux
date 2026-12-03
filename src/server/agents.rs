@@ -15,6 +15,7 @@ fn err(msg: impl Into<String>) -> Value {
 impl Server {
     pub fn request(&mut self, req: Request) -> Value {
         match req {
+            Request::KillServer => err("use amux kill-server to stop the daemon"),
             Request::Notify(m) => {
                 self.notify(m);
                 json!({ "ok": true })

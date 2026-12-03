@@ -832,7 +832,7 @@ fn draw_overlay(f: &mut Frame, app: &App) {
                     let name = app.views.get(id).map(|p| p.title()).unwrap_or_default();
                     format!("Close '{name}'? Its process is still running.")
                 }
-                Confirm::Quit => "Quit amux? All panes and agents stop.".to_string(),
+                Confirm::Quit => "Detach from amux?".to_string(),
             };
             let r = popup(area, 52, 5);
             f.render_widget(Clear, r);

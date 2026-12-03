@@ -8,7 +8,7 @@ use std::time::{Instant, SystemTime};
 use anyhow::{Context, Result};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
-use crate::proto::{AgentState, PaneMeta, Ring, RingKind};
+use crate::proto::{AgentState, PaneMeta, Ring, RingKind, ServerMsg};
 
 use super::ServerEvent;
 use crate::layout::PaneId;
@@ -83,6 +83,7 @@ pub struct Session {
     id: PaneId,
     scrollback: usize,
     pub parser: vt100::Parser<Callbacks>,
+    pub offset: u64,
     writer: Box<dyn Write + Send>,
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
@@ -158,6 +159,7 @@ impl Session {
         cmd.env("TERM_PROGRAM", "amux");
         cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
         cmd.env("AMUX_PANE", id.to_string());
+        cmd.env_remove("AMUX_PARENT");
         for (k, v) in spec.env {
             cmd.env(k, v);
         }
@@ -196,6 +198,7 @@ impl Session {
             id,
             scrollback,
             parser,
+            offset: 0,
             writer,
             master: pair.master,
             child,
@@ -246,6 +249,7 @@ impl Session {
     /// Feed output into the screen. Returns notifications and whether the title or directory changed.
     pub fn process(&mut self, bytes: &[u8]) -> (bool, Vec<(String, String)>, bool) {
         self.parser.process(bytes);
+        self.offset += bytes.len() as u64;
         self.last_output = Some(Instant::now());
         let cb = self.parser.callbacks_mut();
         let bell = std::mem::take(&mut cb.bell);
@@ -260,6 +264,48 @@ impl Session {
             self.cwd = Some(c);
         }
         (bell, notes, changed)
+    }
+
+    pub fn snapshot(&mut self) -> (ServerMsg, ServerMsg) {
+        let (rows, cols) = self.size;
+        let screen = self.parser.screen_mut();
+        let mut bytes = Vec::new();
+        if screen.alternate_screen() {
+            // Read the normal grid without disturbing the live parser or its
+            // partial input. When the alternate app exits the normal grid returns.
+            let mut normal =
+                vt100::Parser::new(rows.try_into().unwrap(), cols.try_into().unwrap(), 0);
+            *normal.screen_mut() = screen.clone();
+            normal.process(b"\x1b[?47l");
+            write_screen(normal.screen_mut(), &mut bytes);
+            bytes.extend_from_slice(b"\x1b[?1049h");
+        }
+        write_screen(screen, &mut bytes);
+        if let Some(title) = &self.osc_title {
+            bytes.extend_from_slice(b"\x1b]0;");
+            bytes.extend(
+                title
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .collect::<String>()
+                    .bytes(),
+            );
+            bytes.push(b'\x07');
+        }
+        (
+            ServerMsg::SnapshotBegin {
+                pane: self.id,
+                epoch: 0,
+                offset: self.offset,
+                rows,
+                cols,
+            },
+            ServerMsg::Snapshot {
+                pane: self.id,
+                offset: self.offset,
+                bytes,
+            },
+        )
     }
 
     pub fn reap(&mut self) -> u32 {
@@ -277,7 +323,9 @@ impl Session {
     }
 
     pub fn kill(&mut self) {
-        let _ = self.child.kill();
+        if self.exited.is_none() {
+            let _ = self.child.kill();
+        }
     }
 
     /// Refresh foreground process, cwd and git branch from /proc.
@@ -388,4 +436,27 @@ fn git_branch(start: &Path) -> Option<String> {
         dir = d.parent();
     }
     None
+}
+
+fn write_screen(screen: &mut vt100::Screen, bytes: &mut Vec<u8>) {
+    let count = screen.scrollback_len().min(2_000);
+    let previous = screen.scrollback();
+    let (rows, cols) = screen.size();
+    for offset in (1..=count).rev() {
+        screen.set_scrollback(offset);
+        // Format the first visible row independently, including its attributes.
+        if let Some(row) = screen.rows_formatted(0, cols.get()).next() {
+            bytes.extend_from_slice(row.as_bytes());
+        }
+        bytes.extend_from_slice(b"\x1b[m\r\n");
+    }
+    if count != 0 {
+        // Move the remaining history above the viewport before repainting the screen.
+        for _ in 1..rows.get() {
+            bytes.extend_from_slice(b"\r\n");
+        }
+    }
+    screen.set_scrollback(0);
+    bytes.extend_from_slice(screen.state_formatted().as_bytes());
+    screen.set_scrollback(previous);
 }

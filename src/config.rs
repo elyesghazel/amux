@@ -27,15 +27,31 @@ pub struct Config {
     pub close_on_clean_exit: bool,
     /// Show each hotkey you press as a caption, for screencasts and demos.
     pub show_keys: bool,
-    /// Ask before closing a pane or quitting.
+    /// Ask before closing a pane or quitting the TUI.
     pub confirm_close: bool,
     pub sidebar: SidebarConfig,
     pub rings: RingConfig,
     pub notify: NotifyConfig,
     pub agents: AgentsConfig,
+    pub server: ServerConfig,
     pub theme: Theme,
     pub presets: Vec<Preset>,
     pub keys: Keys,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServerConfig {
+    /// Stop the daemon after the last pane is closed.
+    pub exit_when_empty: bool,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            exit_when_empty: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -189,6 +205,7 @@ impl Default for Keys {
                 ("scroll_mode", &["["]),
                 ("toggle_sidebar", &["b"]),
                 ("help", &["?"]),
+                ("detach", &["d"]),
                 ("quit", &["q"]),
                 ("workspace_1", &["1"]),
                 ("workspace_2", &["2"]),
@@ -236,6 +253,7 @@ impl Default for Config {
             rings: RingConfig::default(),
             notify: NotifyConfig::default(),
             agents: AgentsConfig::default(),
+            server: ServerConfig::default(),
             theme: Theme::default(),
             presets: vec![
                 Preset {

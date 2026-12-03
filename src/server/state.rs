@@ -1,19 +1,22 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use ratatui::layout::Rect;
 
-use crate::config::Config;
-use crate::ipc::{self, ClaudeFiles};
+use crate::config::{Config, Preset};
 use crate::layout::{Node, PaneId, inner, workspace_name};
 use crate::proto::{
-    AgentState, Command, NotifyMsg, ResizeReport, RingKind, ServerMsg, WorkspaceId, WorkspaceMeta,
+    AgentState, Command, NotifyMsg, PROTOCOL_VERSION, ResizeReport, RingKind, ServerMsg,
+    WorkspaceId, WorkspaceMeta,
 };
 
-use super::ServerEvent;
+use super::claude::{self, ClaudeFiles};
+use super::listen::Client;
 use super::session::{Session, SpawnSpec};
+use super::{ClientId, ServerEvent};
 
 const DEFAULT_NOMINAL: Rect = Rect::new(0, 0, 160, 48);
 
@@ -32,11 +35,12 @@ pub(super) struct Server {
     pub(super) panes: HashMap<PaneId, Session>,
     pub(super) workspaces: Vec<Workspace>,
     focused: Option<PaneId>,
-    claude: Option<ClaudeFiles>,
+    claude: ClaudeFiles,
     next_pane: PaneId,
     events: Sender<ServerEvent>,
-    messages: Sender<ServerMsg>,
+    clients: HashMap<ClientId, Client>,
     socket: PathBuf,
+    env: String,
     last_info: Instant,
     rev: u64,
 }
@@ -45,9 +49,9 @@ impl Server {
     pub fn new(
         cfg: Config,
         events: Sender<ServerEvent>,
-        messages: Sender<ServerMsg>,
         socket: PathBuf,
-        claude: Option<ClaudeFiles>,
+        env: String,
+        claude: ClaudeFiles,
     ) -> Self {
         Self {
             cfg,
@@ -56,11 +60,12 @@ impl Server {
             claude,
             next_pane: 1,
             events,
-            messages,
+            clients: HashMap::new(),
             focused: None,
             socket,
+            env,
             last_info: Instant::now() - Duration::from_secs(10),
-            rev: 0,
+            rev: 1,
         }
     }
 
@@ -147,11 +152,29 @@ impl Server {
                 preset,
                 cwd_from,
                 area,
+                if_empty,
+                cwd,
+                argv,
             } => {
+                if if_empty && !self.workspaces.is_empty() {
+                    return Ok(());
+                }
                 let area = Rect::from(area);
                 let r = inner(area);
-                let cwd = self.focused_cwd(cwd_from);
-                let pane = self.spawn(&preset, cwd, r.height.max(10), r.width.max(20))?;
+                let cwd = cwd.or_else(|| self.focused_cwd(cwd_from));
+                let rows = r.height.max(10);
+                let cols = r.width.max(20);
+                let pane = if let Some(argv) = argv {
+                    let custom = Preset {
+                        name: preset,
+                        command: argv,
+                        claude_hooks: false,
+                        env: Default::default(),
+                    };
+                    self.spawn_preset(custom, cwd, rows, cols, None, None, None)?
+                } else {
+                    self.spawn(&preset, cwd, rows, cols)?
+                };
                 let wi = self.add_workspace(pane, None, area);
                 self.spawned(pane, wi, true, false);
             }
@@ -198,13 +221,66 @@ impl Server {
         });
     }
 
-    pub fn send(&self, message: ServerMsg) {
-        let _ = self.messages.send(message);
+    pub fn attach(&mut self, id: ClientId, client: Client) {
+        self.clients.insert(id, client);
+        self.send_to(
+            id,
+            ServerMsg::Welcome {
+                proto: PROTOCOL_VERSION,
+                version: env!("CARGO_PKG_VERSION").into(),
+                env: self.env.clone(),
+                client_id: id,
+            },
+        );
+        self.send_to(id, self.state_message());
+        // The actor enqueues state and snapshots before handling queued PTY output.
+        // Build snapshots one at a time so an overflowing client costs no more work.
+        let panes: Vec<_> = self.panes.keys().copied().collect();
+        for pane in panes {
+            if !self.clients.contains_key(&id) {
+                break;
+            }
+            let (header, snapshot) = self.panes.get_mut(&pane).unwrap().snapshot();
+            self.send_to(id, header);
+            self.send_to(id, snapshot);
+        }
+    }
+
+    pub fn detach(&mut self, id: ClientId) {
+        self.clients.remove(&id);
+    }
+
+    pub fn has_client(&self, id: ClientId) -> bool {
+        self.clients.contains_key(&id)
+    }
+
+    pub fn should_exit(&self) -> bool {
+        self.cfg.server.exit_when_empty && self.next_pane > 1 && self.panes.is_empty()
+    }
+
+    pub fn send_to(&mut self, id: ClientId, message: ServerMsg) {
+        if let Some(client) = self.clients.get(&id)
+            && client.queue.try_send(Arc::new(message)).is_err()
+        {
+            self.detach(id);
+        }
+    }
+
+    fn send(&mut self, message: ServerMsg) {
+        let message = Arc::new(message);
+        self.clients
+            .retain(|_, client| client.queue.try_send(Arc::clone(&message)).is_ok());
     }
 
     pub(super) fn publish_state(&mut self) {
         self.rev += 1;
-        self.send(ServerMsg::State {
+        if !self.clients.is_empty() {
+            self.send(self.state_message());
+        }
+    }
+
+    fn state_message(&self) -> ServerMsg {
+        ServerMsg::State {
             rev: self.rev,
             workspaces: self
                 .workspaces
@@ -217,7 +293,7 @@ impl Server {
                 })
                 .collect(),
             panes: self.panes.values().map(Session::meta).collect(),
-        });
+        }
     }
 
     pub fn update_config(&mut self, cfg: Config) {
@@ -270,6 +346,21 @@ impl Server {
             .preset(preset_name)
             .cloned()
             .ok_or_else(|| format!("no preset named '{preset_name}'"))?;
+        self.spawn_preset(preset, cwd, rows, cols, task, command, parent)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_preset(
+        &mut self,
+        preset: Preset,
+        cwd: Option<PathBuf>,
+        rows: u16,
+        cols: u16,
+        task: Option<&str>,
+        command: Option<&str>,
+        parent: Option<PaneId>,
+    ) -> Result<PaneId, String> {
+        let preset_name = &preset.name;
         let mut argv = match command {
             Some(c) => {
                 let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
@@ -291,10 +382,8 @@ impl Server {
                     .file_name()
                     .is_some_and(|n| n == "claude")
             });
-        if is_claude
-            && preset.claude_hooks
-            && let Some(files) = &self.claude
-        {
+        if is_claude && preset.claude_hooks {
+            let files = &self.claude;
             argv.push("--settings".into());
             argv.push(files.settings.display().to_string());
             if let Some(m) = &files.mcp {
@@ -308,6 +397,7 @@ impl Server {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         env.push(("AMUX_SOCKET".into(), self.socket.display().to_string()));
+        env.push(("AMUX_ENV".into(), self.env.clone()));
         env.push(("AMUX".into(), "1".into()));
         if let Some(pp) = parent {
             env.push(("AMUX_PARENT".into(), pp.to_string()));
@@ -414,7 +504,14 @@ impl Server {
             p.set_ring(RingKind::Attention, message.clone());
             changed = true;
         }
-        self.send(ServerMsg::Output { pane: id, bytes });
+        let offset = p.offset;
+        if !self.clients.is_empty() {
+            self.send(ServerMsg::Output {
+                pane: id,
+                offset,
+                bytes,
+            });
+        }
         if changed {
             self.publish_state();
         }
@@ -508,7 +605,7 @@ impl Server {
     }
 
     /// Report a ring and run the configured notification command.
-    fn fire(&self, id: PaneId) {
+    fn fire(&mut self, id: PaneId) {
         let Some(wi) = self.ws_of(id) else { return };
         let Some(ring) = self.panes.get(&id).and_then(|p| p.ring.as_ref()) else {
             return;
@@ -579,11 +676,10 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
+        self.clients.clear();
         for p in self.panes.values_mut() {
             p.kill();
         }
-        if let Some(files) = &self.claude {
-            ipc::remove_claude_files(files);
-        }
+        claude::remove_claude_files(&self.claude);
     }
 }

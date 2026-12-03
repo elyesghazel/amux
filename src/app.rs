@@ -42,6 +42,7 @@ pub enum Action {
     ScrollMode,
     ToggleSidebar,
     Help,
+    Detach,
     Quit,
 }
 
@@ -72,6 +73,7 @@ impl Action {
             "scroll_mode" => ScrollMode,
             "toggle_sidebar" => ToggleSidebar,
             "help" => Help,
+            "detach" => Detach,
             "quit" => Quit,
             n => Workspace(
                 n.strip_prefix("workspace_")?
@@ -104,7 +106,7 @@ impl Action {
             ScrollMode => "scroll back".into(),
             ToggleSidebar => "toggle sidebar".into(),
             Help => "help".into(),
-            Quit => "quit".into(),
+            Detach | Quit => "detach".into(),
         }
     }
 
@@ -127,7 +129,7 @@ impl Action {
             "scroll_mode" => "scroll back",
             "toggle_sidebar" => "toggle sidebar",
             "help" => "this help",
-            "quit" => "quit",
+            "detach" | "quit" => "detach from amux",
             _ => "switch to workspace",
         }
     }
@@ -401,6 +403,20 @@ impl App {
             preset: preset.to_string(),
             cwd_from: self.focused(),
             area: self.main_area.into(),
+            if_empty: false,
+            cwd: None,
+            argv: None,
+        })
+    }
+
+    pub fn start_workspace(&mut self, preset: &str, argv: Option<Vec<String>>) -> u64 {
+        self.command(Command::NewWorkspace {
+            preset: preset.to_string(),
+            cwd_from: None,
+            area: self.main_area.into(),
+            if_empty: true,
+            cwd: std::env::current_dir().ok(),
+            argv,
         })
     }
 
@@ -612,11 +628,20 @@ impl App {
                 self.apply_state(workspaces, panes);
             }
             ServerMsg::State { .. } => {}
-            ServerMsg::Output { pane, bytes } => {
+            ServerMsg::Output { pane, bytes, .. } | ServerMsg::Snapshot { pane, bytes, .. } => {
                 if let Some(p) = self.views.get_mut(&pane) {
                     p.parser.process(&bytes);
                 }
             }
+            ServerMsg::SnapshotBegin {
+                pane, rows, cols, ..
+            } => {
+                if let Some(p) = self.views.get_mut(&pane) {
+                    p.reset_parser(rows, cols);
+                }
+            }
+            ServerMsg::Welcome { .. } => {}
+            ServerMsg::Error { message } => self.flash(message, true),
             ServerMsg::Ring {
                 pane,
                 title,
@@ -708,12 +733,8 @@ impl App {
         });
         self.reports
             .retain(|ws, _| self.workspaces.iter().any(|w| w.id == *ws));
-        if closed {
-            if self.workspaces.is_empty() {
-                self.quit = true;
-            } else {
-                self.on_focus();
-            }
+        if closed && !self.workspaces.is_empty() {
+            self.on_focus();
         }
         if layout_changed {
             self.layout(self.area);
@@ -1032,6 +1053,7 @@ impl App {
             Action::ScrollMode => self.scroll_mode = !self.scroll_mode,
             Action::ToggleSidebar => self.cfg.sidebar.visible = !self.cfg.sidebar.visible,
             Action::Help => self.overlay = Overlay::Help { scroll: 0 },
+            Action::Detach => self.quit = true,
             Action::Quit => {
                 if self.cfg.confirm_close {
                     self.overlay = Overlay::Confirm(Confirm::Quit);
