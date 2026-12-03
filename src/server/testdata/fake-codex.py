@@ -9,8 +9,9 @@
 #
 # "touch NAME" asks to run a command and creates NAME when accepted, "patch
 # NAME" asks to apply a file change that creates NAME, "hang" asks and never
-# finishes; "limit" fails the turn with the usageLimitExceeded error; anything
-# else is echoed back as an agent message.
+# finishes; "limit" fails the turn with the usageLimitExceeded error; "meter N"
+# reports a context of N tokens; anything else is echoed back as an agent
+# message.
 import json, os, sys, uuid
 
 args = sys.argv[1:]
@@ -59,6 +60,18 @@ initialized = False
 thread = None
 count = 0
 pending = {}  # our request id -> (kind, item id, name, turn id)
+
+used = 0  # tokens of the thread so far
+
+def token_usage(turn, context):
+    global used
+    used += context
+    def breakdown(n):
+        return {"totalTokens": n, "inputTokens": n - 10, "cachedInputTokens": 0,
+                "cacheWriteInputTokens": 0, "outputTokens": 10, "reasoningOutputTokens": 0}
+    out({"method": "thread/tokenUsage/updated", "params": {"threadId": thread, "turnId": turn,
+         "tokenUsage": {"last": breakdown(context), "total": breakdown(used),
+                        "modelContextWindow": 200000}}})
 
 def item_note(method, item, turn):
     out({"method": method, "params": {"item": item, "threadId": thread, "turnId": turn,
@@ -134,7 +147,10 @@ for line in sys.stdin:
                 "codexErrorInfo": "usageLimitExceeded", "additionalDetails": None},
                 "startedAt": 1, "completedAt": 2, "durationMs": 5}}})
             continue
-        if word in ("touch", "patch") or text == "hang":
+        if word == "meter":
+            token_usage(turn, int(text.split()[1]))
+            finish(turn, "metered")
+        elif word in ("touch", "patch") or text == "hang":
             name = text.split()[1] if text != "hang" else "never"
             item = f"call_{count}"
             request = 100 + count
@@ -161,6 +177,13 @@ for line in sys.stdin:
             item_note("item/completed", {"type": "reasoning", "id": f"rs_{count}",
                       "summary": ["Echoing the prompt."], "content": []}, turn)
             finish(turn, "echo: " + (text[:60] if text.startswith("[perch]") else text))
+    elif method == "config/read":
+        if params.get("includeLayers") is not False:
+            fail("config/read with layers")
+        out({"id": message["id"], "result": {"origins": {}, "layers": None, "config": {
+             "model_context_window": None, "model_auto_compact_token_limit": 150000,
+             "model_auto_compact_token_limit_scope": None}
+             | json.loads(os.environ.get("FAKE_CODEX_CONFIG") or "{}")}})
     elif method == "turn/interrupt":
         need(params, "threadId", "turnId")
         out({"id": message["id"], "result": {}})

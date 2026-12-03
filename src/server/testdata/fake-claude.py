@@ -4,8 +4,9 @@
 # NAME when allowed; "hang" asks and never finishes; "limit" stops at a usage
 # limit the way Claude Code 2.1 reports one; "stuck N [S]" stops at a limit
 # that claims to reset at N and refuses every later prompt too, each time
-# reporting a reset S seconds later (default 0: a stale resetsAt); anything
-# else is echoed.
+# reporting a reset S seconds later (default 0: a stale resetsAt); "meter N"
+# reports a context of N tokens in the message shapes of Claude Code 2.1's
+# SDK; anything else is echoed.
 import json, os, sys, uuid
 
 args = sys.argv[1:]
@@ -32,11 +33,20 @@ def out(message):
     sys.stdout.write(json.dumps(message) + "\n")
     sys.stdout.flush()
 
-def finish(text):
+def finish(text, **result):
     out({"type": "assistant", "session_id": session,
          "message": {"content": [{"type": "text", "text": text}]}})
     out({"type": "result", "subtype": "success", "is_error": False, "result": text,
-         "session_id": session, "duration_ms": 5, "total_cost_usd": 0.0})
+         "session_id": session, "duration_ms": 5, "total_cost_usd": 0.0} | result)
+
+# Running totals of the session, as `total_cost_usd` and `modelUsage` are.
+spent = {"cost": 0.0, "read": 0}
+
+def usage(model, read, parent=None):
+    out({"type": "assistant", "session_id": session, "parent_tool_use_id": parent,
+         "message": {"model": model, "content": [], "usage": {
+             "input_tokens": 4, "cache_creation_input_tokens": 1000,
+             "cache_read_input_tokens": read, "output_tokens": 50}}})
 
 pending = {}
 count = 0
@@ -51,6 +61,12 @@ for line in sys.stdin:
                  "request_id": message["request_id"], "response": {}}})
             out({"type": "system", "subtype": "init", "session_id": session,
                  "model": "fake-model", "permissionMode": arg("--permission-mode")})
+        elif request["subtype"] == "get_context_usage":
+            record({"context_request": request})
+            out({"type": "control_response", "response": {"subtype": "success",
+                 "request_id": message["request_id"], "response": {
+                     "autoCompactThreshold": 167000, "isAutoCompactEnabled": True,
+                     "rawMaxTokens": 200000}}})
         elif request["subtype"] == "interrupt":
             out({"type": "control_response", "response": {"subtype": "success",
                  "request_id": message["request_id"], "response": {}}})
@@ -109,6 +125,19 @@ for line in sys.stdin:
             out({"type": "result", "subtype": "success", "is_error": True,
                  "result": "You've hit your limit \u00b7 resets 1am", "session_id": session,
                  "duration_ms": 5, "total_cost_usd": 0.0})
+        elif text.startswith("meter "):
+            used = int(text.split()[1])
+            usage("fake-model", used - 1004)
+            # A sub-agent's context is its own.
+            usage("fake-small", 90000, parent="toolu_sub")
+            spent["cost"] += 0.25
+            spent["read"] += used - 1004
+            model = {"inputTokens": 4, "outputTokens": 50, "cacheReadInputTokens": spent["read"],
+                     "cacheCreationInputTokens": 1000, "costUSD": spent["cost"],
+                     "contextWindow": 200000, "maxOutputTokens": 32000}
+            finish("metered", total_cost_usd=spent["cost"], modelUsage={
+                "fake-model": model,
+                "fake-small": model | {"cacheReadInputTokens": 0, "contextWindow": 100000}})
         elif text.startswith("flood "):
             # Many lines at once, as fast as perch takes them.
             for i in range(int(text.split()[1])):

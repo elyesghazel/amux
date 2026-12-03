@@ -404,6 +404,55 @@ pub struct AgentMeta {
     /// resumes when switching back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parked: Vec<String>,
+    /// Context, tokens, cost and run time, as far as they are known.
+    #[serde(default, skip_serializing_if = "AgentMeters::is_empty")]
+    pub meters: AgentMeters,
+}
+
+/// What an agent has used. Every number but the run times is the provider's
+/// own report; one it doesn't report is left out, never estimated by perch.
+/// The daemon stores this per agent, so it survives a restart.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentMeters {
+    /// Tokens in the context at the newest model request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u64>,
+    /// The model's context window in tokens.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    /// The context size in tokens at which the provider compacts on its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compact_at: Option<u64>,
+    /// Tokens the provider session used in total.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_tokens: Option<u64>,
+    /// The newest cost the provider reported for its session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost: Option<AgentCost>,
+    /// Time spent in finished turns, measured by perch (waiting for an
+    /// approval included).
+    pub run_ms: u64,
+    /// How long the newest finished turn took.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_turn_ms: Option<u64>,
+    /// When the running turn started (Unix ms).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_started_ms: Option<u64>,
+}
+
+impl AgentMeters {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A session cost, in millionths of a US dollar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentCost {
+    pub micro_usd: u64,
+    /// Who reported it: it stays after a handoff to another provider.
+    pub provider: String,
 }
 
 /// A usage-limit stop of an agent pane's provider.

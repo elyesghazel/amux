@@ -295,6 +295,20 @@ impl Server {
             .as_mut()
             .map(|s| s.tail(&stored.id, agent::MEMORY_EVENTS))
             .unwrap_or_default();
+        agent.meters = stored
+            .meters
+            .as_deref()
+            .and_then(|json| serde_json::from_str(json).ok())
+            .unwrap_or_default();
+        agent.saved_meters = agent.meters.clone();
+        // A turn the old daemon never saw end counts up to its last event.
+        let last_seen = tail
+            .last()
+            .and_then(|(_, json)| serde_json::from_str::<Value>(json).ok())
+            .and_then(|event| event["ts"].as_u64());
+        if let Some(start) = agent.meters.turn_started_ms {
+            agent.meters.end_turn(last_seen.unwrap_or(start));
+        }
         for (event, json) in tail {
             agent.remember(event, json);
         }
@@ -655,6 +669,9 @@ impl Server {
             {
                 limit.event = id;
             }
+            if event["kind"] == "turn_end" {
+                agent.meters.end_turn(ts);
+            }
             let request = event["request_id"].as_str().unwrap_or("").to_string();
             if event["kind"] == "permission"
                 && let Some(pending) = agent
@@ -678,6 +695,13 @@ impl Server {
                 screen.push_str("\r\n");
             }
         }
+        // A turn runs exactly while the agent is busy: this also starts the
+        // next queued one and ends one whose process was stopped.
+        if agent.busy {
+            agent.meters.begin_turn(now_ms());
+        } else {
+            agent.meters.end_turn(now_ms());
+        }
         screen.push_str(&agent.editor.line(cols));
         if let Some(store) = self.store.as_mut() {
             let rows: Vec<store::Row> = rows
@@ -693,7 +717,28 @@ impl Server {
             let closed: Vec<&str> = closed.iter().map(String::as_str).collect();
             store.append(&agent.id, &rows, &opened, &closed);
         }
+        self.save_meters(pane);
         self.output(pane, screen.into_bytes());
+    }
+
+    /// Write the agent's meters to the store when they changed.
+    pub(super) fn save_meters(&mut self, pane: PaneId) {
+        let Some(agent) = self
+            .panes
+            .get_mut(&pane)
+            .and_then(|p| p.agent.as_deref_mut())
+        else {
+            return;
+        };
+        if agent.meters == agent.saved_meters {
+            return;
+        }
+        agent.saved_meters = agent.meters.clone();
+        if let Some(store) = self.store.as_mut()
+            && let Ok(json) = serde_json::to_string(&agent.meters)
+        {
+            store.set_meters(&agent.id, &json);
+        }
     }
 
     /// A line from the agent process.
@@ -706,6 +751,7 @@ impl Server {
         }
         agent.line_handled();
         let before = (agent.busy, agent.pending.len(), agent.session_id.clone());
+        let meters = agent.meters.clone();
         let events = match line {
             Line::Json(message) => agent.ingest(message),
             Line::Invalid => Vec::new(),
@@ -717,14 +763,20 @@ impl Server {
         };
         let after = (agent.busy, agent.pending.len(), agent.session_id.clone());
         let session = (before.2 != after.2).then(|| (agent.id.clone(), after.2.clone()));
+        let metered = agent.meters != meters;
         if events.is_empty() && before == after {
+            // Only the numbers moved: nothing to record or draw.
+            if metered {
+                self.save_meters(pane);
+                self.publish_state();
+            }
             return;
         }
         if let (Some((agent, session)), Some(store)) = (session, self.store.as_mut()) {
             store.set_session(&agent, session.as_deref());
         }
         self.agent_emit(pane, events.clone());
-        self.agent_state(pane, &events, before != after);
+        self.agent_state(pane, &events, before != after || metered);
         if events.iter().any(|e| e["kind"] == "limit") {
             self.auto_fallback(pane);
             // Not handed over: parked until the limit resets (#31).

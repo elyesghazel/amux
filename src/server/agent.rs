@@ -21,11 +21,12 @@ use std::thread;
 use serde_json::{Value, json};
 
 use crate::layout::PaneId;
-use crate::proto::{AgentDecision, AgentLimit, AgentMeta, PendingPermission};
+use crate::proto::{AgentDecision, AgentLimit, AgentMeta, AgentMeters, PendingPermission};
 
 use super::ServerEvent;
 
 mod codex;
+mod meters;
 
 /// Longest stdout line read from an agent; longer lines are dropped.
 pub const MAX_LINE: usize = 4 << 20;
@@ -52,6 +53,8 @@ pub const MAX_PENDING: usize = 16;
 pub const MAX_MESSAGE: usize = 2 << 10;
 /// Events each agent keeps in memory for fast replay.
 pub const MEMORY_EVENTS: usize = 1000;
+/// The prefix of perch's `get_context_usage` request ids.
+const CONTEXT_REQUEST: &str = "perch-context-";
 const STDIN_QUEUE: usize = 64;
 const STDERR_TAIL: usize = 2048;
 
@@ -329,6 +332,15 @@ pub struct AgentPane {
     /// Claude reported a usage limit during the turn: `(reason, resets_at)`,
     /// turned into a `limit` event when the turn's result arrives.
     limit_hit: Option<(String, Option<u64>)>,
+    /// Context, tokens, cost and run time (see `meters.rs`).
+    pub meters: AgentMeters,
+    /// The meters as last written to the store.
+    pub saved_meters: AgentMeters,
+    /// Claude: the model of the newest main-loop message, the one whose
+    /// context the meter shows (sub-agents have their own).
+    main_model: Option<String>,
+    /// Claude: the model `meters.context_window` belongs to.
+    window_model: Option<String>,
 }
 
 impl AgentPane {
@@ -354,6 +366,10 @@ impl AgentPane {
             limit: None,
             auto_resumed: None,
             limit_hit: None,
+            meters: AgentMeters::default(),
+            saved_meters: AgentMeters::default(),
+            main_model: None,
+            window_model: None,
         }
     }
 
@@ -365,6 +381,8 @@ impl AgentPane {
         self.limit = None;
         self.auto_resumed = None;
         self.model = None;
+        self.main_model = None;
+        self.window_model = None;
     }
 
     /// The `limit` event for a usage-limit stop of the current provider; also
@@ -535,6 +553,7 @@ impl AgentPane {
         if self.spec.provider == "codex" {
             self.codex_prompt(text)?;
             self.busy = true;
+            self.meters.begin_turn(super::agent_panes::now_ms());
             return Ok(json!({"kind": "user", "text": text}));
         }
         self.send(&json!({
@@ -542,7 +561,119 @@ impl AgentPane {
             "message": {"role": "user", "content": text},
         }))?;
         self.busy = true;
+        self.meters.begin_turn(super::agent_panes::now_ms());
         Ok(json!({"kind": "user", "text": text}))
+    }
+
+    /// Claude: ask for the context report, which says where it compacts on
+    /// its own. `summary` answers from the last response's usage and local
+    /// estimates, with no model or token-count call. An agent that doesn't
+    /// know the request answers with an error, which is ignored.
+    fn ask_context(&mut self) {
+        let id = format!("{CONTEXT_REQUEST}{}", self.next_request);
+        self.next_request += 1;
+        let _ = self.send(&json!({
+            "type": "control_request",
+            "request_id": id,
+            "request": {"subtype": "get_context_usage", "detail": "summary"},
+        }));
+    }
+
+    /// The context of a main-loop assistant message: what its request sent to
+    /// the model, `input + cache creation + cache read` tokens, as Claude
+    /// Code's own status line counts it. Sub-agent messages
+    /// (`parent_tool_use_id`) and error messages say nothing about it.
+    fn claude_context(&mut self, message: &Value) {
+        if !message["parent_tool_use_id"].is_null() || !message["error"].is_null() {
+            return;
+        }
+        let inner = &message["message"];
+        let usage = &inner["usage"];
+        let Some(input) = meters::tokens(&usage["input_tokens"]) else {
+            return;
+        };
+        let used = input
+            + meters::tokens(&usage["cache_creation_input_tokens"]).unwrap_or(0)
+            + meters::tokens(&usage["cache_read_input_tokens"]).unwrap_or(0);
+        let model = str_at(inner, "model");
+        if used == 0 || model == Some("<synthetic>") {
+            return;
+        }
+        self.meters.context_tokens = Some(used);
+        if let Some(model) = model.map(|m| clip(m, 100)) {
+            // Another model than the window was reported for: unknown again.
+            if self
+                .window_model
+                .as_deref()
+                .is_some_and(|w| base_model(w) != base_model(&model))
+            {
+                self.window_model = None;
+                self.meters.context_window = None;
+                self.meters.compact_at = None;
+            }
+            self.main_model = Some(model);
+        }
+    }
+
+    /// A turn's `result`: `total_cost_usd` and `modelUsage` are running
+    /// totals of the session (the newest replaces the last, never summed),
+    /// and `modelUsage.<model>.contextWindow` is the model's window.
+    fn claude_result(&mut self, message: &Value) {
+        if let Some(cost) = message.get("total_cost_usd").and_then(Value::as_f64) {
+            // A crash or startup error may carry zeroed values.
+            if cost > 0.0 || message["is_error"] != true {
+                self.meters.set_cost(cost, "claude");
+            }
+        }
+        let Some(models) = message["modelUsage"].as_object() else {
+            return;
+        };
+        let total: u64 = models
+            .values()
+            .flat_map(|m| {
+                [
+                    "inputTokens",
+                    "outputTokens",
+                    "cacheReadInputTokens",
+                    "cacheCreationInputTokens",
+                ]
+                .map(|key| meters::tokens(&m[key]).unwrap_or(0))
+            })
+            .fold(0, u64::saturating_add);
+        if total > 0 {
+            self.meters.total_tokens = Some(total);
+        }
+        // The main model's entry: other models (sub-agents, internal calls)
+        // have their own windows.
+        let named = [self.model.as_deref(), self.main_model.as_deref()];
+        let entry = named
+            .iter()
+            .flatten()
+            .find_map(|name| models.get_key_value(*name))
+            .or_else(|| {
+                let main = self.main_model.as_deref()?;
+                models.iter().find(|(key, m)| {
+                    base_model(key) == base_model(main) || str_at(m, "canonicalModel") == Some(main)
+                })
+            })
+            .or_else(|| (models.len() == 1).then(|| models.iter().next()).flatten());
+        if let Some((model, usage)) = entry
+            && let Some(window) = meters::tokens(&usage["contextWindow"]).filter(|w| *w > 0)
+        {
+            self.window_model = Some(clip(model, 100));
+            self.meters.context_window = Some(window);
+        }
+    }
+
+    /// The answer to `get_context_usage`: `autoCompactThreshold` (tokens)
+    /// while `isAutoCompactEnabled`, and the window as `rawMaxTokens` in case
+    /// no result named it.
+    fn claude_context_report(&mut self, report: &Value) {
+        self.meters.compact_at = meters::tokens(&report["autoCompactThreshold"])
+            .filter(|t| *t > 0 && report["isAutoCompactEnabled"] == true);
+        if self.meters.context_window.is_none() {
+            self.meters.context_window = meters::tokens(&report["rawMaxTokens"]).filter(|w| *w > 0);
+        }
     }
 
     /// Ask the agent to stop its current turn.
@@ -692,6 +823,7 @@ impl AgentPane {
             },
             "assistant" => {
                 self.busy = true;
+                self.claude_context(&message);
                 // A usage or rate limit stop (Claude Code 2.1: the SDK
                 // assistant message's `error: "rate_limit"`, with `api_error`
                 // naming which, e.g. `usage_limit_reached`, and the limit's
@@ -743,6 +875,7 @@ impl AgentPane {
             "result" => {
                 self.busy = false;
                 self.take_session(&message, &mut out);
+                self.claude_result(&message);
                 out.push(json!({
                     "kind": "turn_end",
                     "subtype": str_at(&message, "subtype").map(|s| clip(s, 100)),
@@ -754,6 +887,7 @@ impl AgentPane {
                 if let Some((reason, resets)) = self.limit_hit.take() {
                     out.push(self.limit_event(&reason, resets));
                 }
+                self.ask_context();
             }
             "control_request" => {
                 let request_id = str_at(&message, "request_id").unwrap_or("");
@@ -770,7 +904,13 @@ impl AgentPane {
             }
             "control_response" => {
                 let response = message.get("response").unwrap_or(&Value::Null);
-                if str_at(response, "subtype") == Some("error") {
+                if str_at(response, "request_id")
+                    .is_some_and(|id| id.starts_with(CONTEXT_REQUEST))
+                {
+                    if str_at(response, "subtype") == Some("success") {
+                        self.claude_context_report(&response["response"]);
+                    }
+                } else if str_at(response, "subtype") == Some("error") {
                     out.push(json!({
                         "kind": "notice",
                         "level": "error",
@@ -967,6 +1107,7 @@ impl AgentPane {
                 .iter()
                 .map(|p| p.spec.provider.clone())
                 .collect(),
+            meters: self.meters.clone(),
         }
     }
 }
@@ -1011,6 +1152,11 @@ fn read_line(reader: &mut impl BufRead) -> std::io::Result<Option<Line>> {
         Ok(value) if value.is_object() => Line::Json(value),
         _ => Line::Invalid,
     }))
+}
+
+/// A model name without a `[1m]`-style suffix.
+fn base_model(model: &str) -> &str {
+    model.split_once('[').map_or(model, |(base, _)| base)
 }
 
 fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -1310,7 +1456,8 @@ pub fn render(event: &Value) -> String {
                 parts.push(format!("{:.1}s", ms as f64 / 1000.0));
             }
             if let Some(cost) = event["cost_usd"].as_f64() {
-                parts.push(format!("${cost:.4}"));
+                // The session's running total, as the provider reports it.
+                parts.push(format!("session ${cost:.4}"));
             }
             format!("{DIM}-- {}{RESET}", parts.join(", "))
         }

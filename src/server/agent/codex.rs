@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::{
-    AgentPane, AgentSpec, MAX_INPUT_JSON, MAX_PERMISSION_INPUT, MAX_TEXT, clip, clip_json,
+    AgentPane, AgentSpec, MAX_INPUT_JSON, MAX_PERMISSION_INPUT, MAX_TEXT, clip, clip_json, meters,
     result_text, str_at, valid_session_id, validate_model,
 };
 
@@ -46,7 +46,6 @@ const OPT_OUT: &[&str] = &[
     "item/commandExecution/outputDelta",
     "item/fileChange/outputDelta",
     "rawResponseItem/completed",
-    "thread/tokenUsage/updated",
 ];
 
 /// What one of perch's own requests to the app-server was for.
@@ -55,6 +54,7 @@ enum Call {
     Thread { resume: bool },
     Turn,
     Interrupt,
+    Config,
 }
 
 /// The state of one app-server process.
@@ -78,6 +78,9 @@ pub(super) struct Codex {
     requests: HashMap<String, Value>,
     /// The changes of file-change items, by item id, for their approvals.
     changes: HashMap<String, Value>,
+    /// `model_auto_compact_token_limit`, when the user's config sets one
+    /// that counts the whole context.
+    compact_limit: Option<u64>,
 }
 
 /// Codex's preset command is only the program: perch adds `app-server` and
@@ -479,12 +482,16 @@ impl AgentPane {
             (Call::Initialize, Some(e)) => {
                 out.push(notice("error", &format!("Codex refused to start: {e}")));
             }
-            (Call::Thread { .. }, None) => {
+            (call @ Call::Thread { .. }, None) => {
                 if let Some(why) = self.codex_thread_mismatch(result) {
                     self.codex_abort(&why, &mut out);
                     return out;
                 }
                 let thread = &result["thread"];
+                // A new thread (not a resumed one) starts with an empty context.
+                if matches!(call, Call::Thread { resume: false }) {
+                    self.meters.new_session();
+                }
                 match str_at(thread, "id") {
                     Some(id) if valid_session_id(id) => self.session_id = Some(id.into()),
                     _ => {
@@ -503,6 +510,7 @@ impl AgentPane {
                     "model": self.model,
                 }));
                 self.codex().ready = true;
+                self.codex_read_config();
                 if let Some(dir) = self.spec.workdir()
                     && let Some(what) = protected_folder(&dir)
                     && self.spec.project_settings
@@ -562,12 +570,65 @@ impl AgentPane {
                 }));
                 self.codex_next_prompt(&mut out);
             }
+            (Call::Config, None) => {
+                let config = &result["config"];
+                // `body_after_prefix` counts only part of the context, so it
+                // says nothing about where the meter stands.
+                let scope = &config["model_auto_compact_token_limit_scope"];
+                let limit = meters::tokens(&config["model_auto_compact_token_limit"])
+                    .filter(|n| *n > 0 && (scope.is_null() || scope == "total"));
+                self.codex().compact_limit = limit;
+                self.codex_compact_at();
+            }
+            // Only the compaction point is missing then.
+            (Call::Config, Some(_)) => {}
             (Call::Interrupt, None) => {}
             (Call::Interrupt, Some(e)) => {
                 out.push(notice("warn", &format!("Codex could not interrupt: {e}")));
             }
         }
         out
+    }
+
+    /// Ask for the effective config, for the configured compaction limit.
+    fn codex_read_config(&mut self) {
+        let mut params = json!({"includeLayers": false});
+        if let Some(dir) = self.spec.workdir() {
+            params["cwd"] = dir.to_string_lossy().into();
+        }
+        let _ = self.codex_call(Call::Config, "config/read", params);
+    }
+
+    /// Where Codex compacts, when known: the configured limit, as long as it
+    /// is under 90% of the reported window (above that Codex uses its own
+    /// bound). Its built-in default is not reported, so nothing is shown then.
+    fn codex_compact_at(&mut self) {
+        let limit = self.codex().compact_limit;
+        self.meters.compact_at = limit.filter(|limit| {
+            self.meters
+                .context_window
+                .is_some_and(|window| *limit <= window / 10 * 9)
+        });
+    }
+
+    /// `thread/tokenUsage/updated` (0.166 schema): `tokenUsage.last` is the
+    /// newest model request, so its `totalTokens` is the context;
+    /// `tokenUsage.total` sums the thread; `modelContextWindow` may be null.
+    /// Codex reports no cost.
+    fn codex_token_usage(&mut self, params: &Value) {
+        if str_at(params, "threadId") != self.session_id.as_deref() {
+            return;
+        }
+        let usage = &params["tokenUsage"];
+        if let Some(used) = meters::tokens(&usage["last"]["totalTokens"]) {
+            self.meters.context_tokens = Some(used);
+        }
+        if let Some(total) = meters::tokens(&usage["total"]["totalTokens"]) {
+            self.meters.total_tokens = Some(total);
+        }
+        self.meters.context_window =
+            meters::tokens(&usage["modelContextWindow"]).filter(|w| *w > 0);
+        self.codex_compact_at();
     }
 
     /// Why a thread/start or thread/resume answer can't be used: Codex runs
@@ -803,6 +864,7 @@ impl AgentPane {
             "configWarning" => {
                 out.push(notice("warn", str_at(params, "summary").unwrap_or("")));
             }
+            "thread/tokenUsage/updated" => self.codex_token_usage(params),
             "thread/compacted" => out.push(notice("info", "Codex compacted the conversation.")),
             _ => {}
         }

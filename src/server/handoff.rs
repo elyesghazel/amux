@@ -509,6 +509,8 @@ impl Server {
             return Err(error);
         }
 
+        // The new provider's context, tokens and compactions are its own.
+        agent.meters.new_session();
         let untrusted = !agent.spec.project_settings;
         let events = vec![json!({
             "kind": "handoff",
@@ -550,6 +552,7 @@ impl Server {
             agent.prompt(&text).map(drop)
         };
         let working = agent.busy;
+        self.save_meters(pane);
         let p = self.panes.get_mut(&pane).unwrap();
         if working {
             p.state = AgentState::Working;

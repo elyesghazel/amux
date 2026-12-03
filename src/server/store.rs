@@ -77,8 +77,9 @@ CREATE TABLE IF NOT EXISTS meta (
 const BUSY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Schema version: 2 added `agents.legs` (#55), 3 `agents.parked_limit`
-/// (#31), 4 the schedules (#26), 5 the search index (#29).
-const VERSION: i64 = 5;
+/// (#31), 4 the schedules (#26), 5 the search index (#29), 6 `agents.meters`
+/// (#45).
+const VERSION: i64 = 6;
 
 /// An agent that was open when the daemon stopped.
 pub struct StoredAgent {
@@ -93,6 +94,8 @@ pub struct StoredAgent {
     pub legs: Option<String>,
     /// The usage limit the agent is parked at (#31), as `AgentLimit` JSON.
     pub limit: Option<String>,
+    /// The agent's meters (`proto::AgentMeters`), as JSON.
+    pub meters: Option<String>,
 }
 
 pub struct Store {
@@ -175,12 +178,22 @@ impl Store {
             [],
         )
         .context("upgrading the agent store")?;
+        // Version 6 (#45): each agent's context, cost and run time.
+        let has_meters = db
+            .prepare("SELECT 1 FROM pragma_table_info('agents') WHERE name = 'meters'")?
+            .exists([])?;
+        if !has_meters {
+            db.execute_batch("ALTER TABLE agents ADD COLUMN meters TEXT;")
+                .context("upgrading the agent store")?;
+        }
         // Version 5 (#29): the search index, built from the events already
         // stored, in batches. The version is set once every event is in, so
         // a start cut short goes on at the next one; an older perch that set
         // the version back only makes the next start look over them again.
-        if version < VERSION {
+        if version < 5 {
             super::search::migrate(&mut db).context("building the search index")?;
+        }
+        if version < VERSION {
             db.pragma_update(None, "user_version", VERSION)?;
         }
         let store = Self {
@@ -237,6 +250,14 @@ impl Store {
             params![agent, session],
         );
         self.check("saving a session id", result);
+    }
+
+    pub fn set_meters(&mut self, agent: &str, meters: &str) {
+        let result = self.db.execute(
+            "UPDATE agents SET meters = ?2 WHERE id = ?1",
+            params![agent, meters],
+        );
+        self.check("saving an agent's meters", result);
     }
 
     /// The agent moved to another provider (#55): its current provider and
@@ -495,7 +516,7 @@ impl Store {
         let result = (|| {
             let mut query = self.db.prepare(
                 "SELECT id, label, provider, program, cwd, model, permission_mode, session_id,
-                        (SELECT MAX(id) FROM events WHERE agent = agents.id), legs, parked_limit
+                        (SELECT MAX(id) FROM events WHERE agent = agents.id), legs, parked_limit, meters
                  FROM agents WHERE closed_ms IS NULL ORDER BY created_ms, id",
             )?;
             let agents = query
@@ -518,6 +539,7 @@ impl Store {
                         pending: Vec::new(),
                         legs: row.get(9)?,
                         limit: row.get(10)?,
+                        meters: row.get(11)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -662,6 +684,7 @@ mod tests {
             .collect();
         store.append("a1", &rows, &[("req-1", 2)], &[]);
         store.set_session("a1", Some("sess-1"));
+        store.set_meters("a1", r#"{"run_ms":42}"#);
         drop(store);
         for file in [path.clone(), path.with_extension("sqlite-wal")] {
             if let Ok(meta) = std::fs::metadata(&file) {
@@ -676,6 +699,7 @@ mod tests {
         assert_eq!((a.id.as_str(), a.label.as_str()), ("a1", "claude-agent"));
         assert_eq!(a.session_id.as_deref(), Some("sess-1"));
         assert_eq!(a.last_id, 3);
+        assert_eq!(a.meters.as_deref(), Some(r#"{"run_ms":42}"#));
         assert_eq!(a.pending, vec!["req-1".to_string()]);
         assert!(a.spec.env.is_empty(), "preset env is never stored");
         assert_eq!(a.spec.program, vec!["claude".to_string()]);

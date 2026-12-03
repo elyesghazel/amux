@@ -1479,7 +1479,11 @@ mod tests {
                 [("a1".to_string(), 3), ("a1".to_string(), 1)],
                 "from version {from}"
             );
-            assert_eq!(version(&store), 5);
+            assert_eq!(version(&store), 6);
+            assert!(
+                store.db.prepare("SELECT meters FROM agents").is_ok(),
+                "the meters column (#45) is added too"
+            );
             integrity(&store);
             if from == 4 {
                 assert_eq!(store.schedules(), ["{}"], "schedules are kept");
@@ -1548,7 +1552,7 @@ mod tests {
         drop(db);
         // The next start finishes the rest: each event once.
         let mut store = Store::open(&path).unwrap();
-        assert_eq!(version(&store), 5);
+        assert_eq!(version(&store), 6);
         assert_eq!(docs(&store.db), 23, "24 events, one malformed");
         for agent in ["a0", "a2", "b"] {
             for id in 1..=7 {
