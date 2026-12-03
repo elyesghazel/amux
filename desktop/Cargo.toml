@@ -1,0 +1,34 @@
+# The desktop shell is its own workspace, so `cargo build` / `cargo test` at
+# the repository root never build Tauri or need its system libraries.
+[workspace]
+
+[package]
+name = "perch-desktop"
+version = "0.1.0"
+edition = "2024"
+description = "Desktop shell for perch: a window onto the web client a perch daemon serves"
+license = "MIT"
+repository = "https://github.com/elyesghazel/perch"
+publish = false
+
+[[bin]]
+name = "perch-desktop"
+path = "src/main.rs"
+
+[profile.release]
+strip = true
+lto = "thin"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1"
+dirs = "6"
+open = "5"
+serde = { version = "1", features = ["derive"] }
+tauri = { version = "2", features = [] }
+toml = "0.8"
+
+[dev-dependencies]
+tempfile = "3"

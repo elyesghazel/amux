@@ -1,0 +1,28 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "perch",
+  "version": "0.1.0",
+  "identifier": "io.github.elyesghazel.perch",
+  "build": {},
+  "app": {
+    "windows": [],
+    "withGlobalTauri": false,
+    "security": {
+      "csp": "default-src 'none'",
+      "freezePrototype": false,
+      "capabilities": []
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "DeveloperTool",
+    "shortDescription": "Desktop client for a perch daemon",
+    "icon": [
+      "../assets/icon-32.png",
+      "../assets/icon-192.png",
+      "../assets/icon-512.png",
+      "icons/icon.ico"
+    ]
+  }
+}
