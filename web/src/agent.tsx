@@ -17,6 +17,7 @@ import { AttachmentList, FileLinks, useAttachments, withAttachments } from "./at
 import { carriesFiles, inFolder } from "./files";
 import { Icon } from "./icons";
 import { Markdown } from "./md";
+import { BYPASS, ModePicker, modeLabel, nextSafeMode } from "./modes";
 import type { AgentDecision, AgentEvent, AgentLimit, PaneId, PaneMeta, PendingPermission, ReplyResult } from "./protocol";
 import { compactedHow, compactionSizes } from "./meters";
 
@@ -185,6 +186,8 @@ export interface AgentHost {
   handoff(pane: PaneId, provider: string): Promise<ReplyResult>;
   /** Resume a session parked at a usage limit now. */
   resume(pane: PaneId): Promise<ReplyResult>;
+  /** Switch the permission mode (#62); resolves to an error to show, or null. */
+  setMode(pane: PaneId, mode: string, confirmBypass: boolean): Promise<string | null>;
 }
 
 /** A provider's name for people. */
@@ -323,6 +326,7 @@ type Item =
   | { type: "session"; id: number; session: string; model: string }
   | { type: "limit"; id: number; event: AgentEvent }
   | { type: "handoff"; id: number; event: AgentEvent }
+  | { type: "mode"; id: number; event: AgentEvent }
   | { type: "compaction"; id: number; event: AgentEvent };
 
 /** Pair tool calls with their results and permission requests with answers. */
@@ -387,6 +391,9 @@ function toItems(events: AgentEvent[]): Item[] {
         break;
       case "compaction":
         items.push({ type: "compaction", id: e.id, event: e });
+        break;
+      case "mode":
+        items.push({ type: "mode", id: e.id, event: e });
         break;
     }
   }
@@ -533,6 +540,11 @@ export function ChatView({
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       void send();
+    }
+    // Shift+Tab cycles the safe modes, as in Claude Code; Bypass only from the picker.
+    if (event.key === "Tab" && event.shiftKey && host.live) {
+      event.preventDefault();
+      void host.setMode(pane, nextSafeMode(agent.provider, agent.permission_mode), false).then(setError);
     }
     // Esc stops a working agent, as in the provider's own CLI.
     if (event.key === "Escape" && agent.busy && host.live) {
@@ -730,6 +742,14 @@ export function ChatView({
           aria-label={`Prompt for ${meta.title}`}
           enterKeyHint="send"
         />
+        <ModePicker
+          provider={agent.provider}
+          mode={agent.permission_mode}
+          variant="chip"
+          disabled={!host.live}
+          cwd={meta.cwd}
+          onPick={(mode, confirm) => host.setMode(pane, mode, confirm)}
+        />
         {agent.busy && (
           <button type="button" className="button" disabled={!host.live} onClick={() => void host.interrupt(pane)}>
             Stop
@@ -841,6 +861,28 @@ function ChatItem({
             {compactedHow(e.trigger)}
             {sizes && <span className="muted"> · {sizes}</span>}
           </span>
+        </div>
+      );
+    }
+    case "mode": {
+      const e = item.event;
+      const provider = str(e.provider);
+      const to = str(e.to);
+      if (to === BYPASS) {
+        const at = typeof e.ts === "number" ? new Date(e.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+        return (
+          <div className="mode-mark is-bypass" data-event={item.id} role="separator">
+            <Icon name="alert" />
+            Bypass on
+            <span className="faint">{at ? `${at}, ` : ""}every tool runs without asking</span>
+          </div>
+        );
+      }
+      return (
+        <div className="mode-mark" data-event={item.id} role="separator">
+          <Icon name="shield" />
+          Mode changed: {modeLabel(provider, str(e.from))} &rarr; {modeLabel(provider, to)}
+          <span className="faint">from the next tool call on; a running command is not affected</span>
         </div>
       );
     }

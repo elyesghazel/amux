@@ -195,7 +195,11 @@ export type Command =
       cwd_from: PaneId | null;
       prompt?: string;
       area: { width: number; height: number };
+      /** Start in this mode instead of the preset's; Bypass needs `confirm_bypass`. */
+      permission_mode?: string;
+      confirm_bypass?: boolean;
     }
+  | { op: "agent_set_mode"; pane: PaneId; mode: string; confirm_bypass?: boolean }
   | { op: "agent_prompt"; pane: PaneId; text: string }
   | { op: "agent_interrupt"; pane: PaneId }
   | { op: "trust_folder"; pane: PaneId }

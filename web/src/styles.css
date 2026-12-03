@@ -3576,3 +3576,192 @@ button.search-hit:hover {
     display: none;
   }
 }
+
+/* Permission modes (21-23): the picker, the Bypass confirm and red badge. */
+.mode-pick {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+button.mode-chip {
+  cursor: pointer;
+}
+button.mode-chip:hover,
+button.mode-chip[aria-expanded="true"] {
+  background: var(--hover);
+  color: var(--text);
+}
+.mode-chip .cv {
+  width: 0.625rem;
+  height: 0.625rem;
+  opacity: 0.7;
+}
+.mode-chip.is-bypass,
+.mode-badge.is-bypass {
+  background: var(--bad-soft);
+  color: var(--bad);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bad) 45%, transparent);
+}
+.chip.is-bypass,
+.chip.is-bypass .icon {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+.mode-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.1875rem;
+  height: 1rem;
+  padding: 0 0.25rem;
+  border-radius: var(--r-sm);
+  font-size: 0.625rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.mode-badge .icon {
+  width: 0.625rem;
+  height: 0.625rem;
+}
+.pop.mode-pop {
+  top: calc(100% + 0.375rem);
+  left: 0;
+  width: 20.625rem;
+  max-width: calc(100vw - 2rem);
+}
+.pop.mode-pop.up {
+  top: auto;
+  bottom: calc(100% + 0.375rem);
+}
+.pop-o.tall {
+  align-items: flex-start;
+  height: auto;
+  padding: 0.4375rem 0.5rem;
+  white-space: normal;
+}
+.pop-o.tall > .icon:first-child {
+  margin-top: 0.125rem;
+}
+.pop-t {
+  display: grid;
+  flex: 1;
+  gap: 1px;
+  line-height: 1.35;
+  color: var(--text);
+}
+.pop-t .faint {
+  font-size: 0.71875rem;
+}
+.pop-o.is-danger,
+.pop-o.is-danger .pop-t,
+.pop-o.is-danger > .icon:first-child {
+  color: var(--bad);
+}
+.pop-o.is-danger .pop-t .faint {
+  color: color-mix(in srgb, var(--bad) 70%, var(--text-3));
+}
+.pop-sep {
+  height: 1px;
+  margin: 0.25rem 0;
+  background: var(--line);
+}
+.pop-f {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.375rem 0.5rem 0.25rem;
+  font-size: 0.6875rem;
+}
+.pop-f kbd {
+  font-size: 0.625rem;
+}
+.mode-err {
+  position: absolute;
+  top: calc(100% + 0.25rem);
+  left: 0;
+  z-index: 5;
+  width: max-content;
+  max-width: 18rem;
+  padding: 0.25rem 0.5rem;
+  border-radius: var(--r-sm);
+  background: var(--float);
+  box-shadow: var(--shadow);
+  color: var(--bad);
+  font-size: 0.75rem;
+  white-space: normal;
+}
+.dialog.bypass-dlg {
+  width: min(27.5rem, 100%);
+  padding: 0.75rem 1rem 1rem;
+}
+.dlg-warn {
+  display: grid;
+  gap: 0.625rem;
+}
+.dlg-warn h2 {
+  margin: 0;
+  color: var(--text);
+  font-size: 1rem;
+  font-weight: 600;
+}
+.dlg-warn p {
+  margin: 0;
+}
+.dlg-warn-ic {
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 50%;
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+.dlg-warn-ic .icon {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+.dlg-warn ul {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  padding-left: 1.125rem;
+  color: var(--text-2);
+  font-size: 0.8125rem;
+}
+.dlg-warn .dialog-actions {
+  margin-top: 0.25rem;
+}
+.bypass-dlg .button.danger {
+  background: var(--bad);
+  color: #fff;
+}
+.bypass-dlg .button.danger:hover {
+  opacity: 0.9;
+}
+.mode-mark {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 0.125rem 0.5rem;
+  margin: 0.5rem 0;
+  padding-top: 0.625rem;
+  border-top: 1px dashed var(--line-2);
+  color: var(--text-2);
+  font-size: var(--fs-s);
+}
+.mode-mark .icon {
+  width: 0.875rem;
+  height: 0.875rem;
+  color: var(--text-3);
+}
+.mode-mark .faint {
+  flex-basis: 100%;
+  text-align: center;
+  font-size: 0.6875rem;
+}
+.mode-mark.is-bypass,
+.mode-mark.is-bypass .icon {
+  color: var(--bad);
+}

@@ -5,6 +5,7 @@
 
 import { Icon } from "./icons";
 import { Avatar } from "./sidebar";
+import { BypassBadge } from "./modes";
 import { inputSummary, quickAllow, visible } from "./agent";
 import { type InboxActions } from "./inbox";
 import { Meters } from "./meters";
@@ -107,6 +108,7 @@ function AgentCard({ card, live, actions }: { card: Card; live: boolean; actions
       <button type="button" className="card-head" onClick={() => actions.open(pane.id)}>
         <Avatar pane={pane} state={card.activity} />
         <span className="title">{pane.title}</span>
+        <BypassBadge mode={pane.agent?.permission_mode} />
         <span className="faint">{pane.agent ? "chat" : "terminal"}</span>
         <span className="state">{activityLabel[card.activity]}</span>
       </button>

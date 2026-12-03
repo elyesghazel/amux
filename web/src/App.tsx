@@ -542,6 +542,10 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       trust: (pane) => command({ op: "trust_folder", pane }),
       handoff: (pane, provider) => command({ op: "agent_handoff", pane, provider }),
       resume: (pane) => command({ op: "agent_resume", pane }),
+      setMode: async (pane, mode, confirmBypass) => {
+        const result = await command({ op: "agent_set_mode", pane, mode, confirm_bypass: confirmBypass || undefined });
+        return "Err" in result ? result.Err : null;
+      },
     }),
     [agentLogs, live, files, command],
   );
@@ -663,6 +667,8 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       cwd_from: start.cwd ? null : focused,
       prompt: start.prompt,
       area: newArea(),
+      permission_mode: start.mode ?? undefined,
+      confirm_bypass: start.mode === "bypassPermissions" || undefined,
     });
     if ("Err" in result) {
       expectSpawn.current = false;

@@ -5,12 +5,15 @@
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Icon, Logo, ProviderMark } from "./icons";
 import { type ProjectView, activity, basename } from "./model";
+import { ModePicker } from "./modes";
 import type { PaneId, PaneMeta } from "./protocol";
 import { Avatar, shortPath } from "./sidebar";
 import { visible } from "./agent";
 
 export interface HomeStart {
   provider: "claude" | "codex";
+  /** A mode picked on the home prompt; null keeps the preset's. */
+  mode?: string | null;
   cwd: string | null;
   prompt: string;
 }
@@ -50,6 +53,7 @@ export function Home({ projects, env, onStart, onOpen }: HomeProps) {
   const [text, setText] = useState("");
   const [folder, setFolder] = useState<Folder | null>(null);
   const [provider, setProvider] = useState<"claude" | "codex">("claude");
+  const [mode, setMode] = useState<string | null>(null);
   const [open, setOpen] = useState<"folder" | "model" | null>(null);
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
@@ -64,7 +68,7 @@ export function Home({ projects, env, onStart, onOpen }: HomeProps) {
     if (!prompt || busy) return;
     setBusy(true);
     setError(null);
-    const err = await onStart({ provider, cwd: chosen?.path ?? null, prompt });
+    const err = await onStart({ provider, mode, cwd: chosen?.path ?? null, prompt });
     setBusy(false);
     if (err) setError(err);
     else setText("");
@@ -136,10 +140,17 @@ export function Home({ projects, env, onStart, onOpen }: HomeProps) {
               {provider === "claude" ? "Claude" : "Codex"}
               <Icon name="chevDown" className="cv" />
             </button>
-            <span className="chip is-static" title="Agents start in Ask mode: every tool call waits for you">
-              <Icon name="shield" />
-              Ask
-            </span>
+            <ModePicker
+              provider={provider}
+              mode={mode ?? "default"}
+              variant="chip"
+              below
+              cwd={chosen?.path ?? null}
+              onPick={async (picked) => {
+                setMode(picked);
+                return null;
+              }}
+            />
             <span className="spacer" />
             <button
               type="button"
@@ -213,6 +224,7 @@ export function Home({ projects, env, onStart, onOpen }: HomeProps) {
                   className="pop-o"
                   onClick={() => {
                     setProvider(p.id);
+                    if (p.id !== provider) setMode(null);
                     setOpen(null);
                   }}
                 >

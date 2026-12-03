@@ -7,6 +7,7 @@ import { type InboxItem, type ProjectView, activity, activityLabel } from "./mod
 import { PaneBox, type PaneHost } from "./panes";
 import type { PaneId, PaneMeta } from "./protocol";
 import { AgentTree } from "./sidebar";
+import { BypassBadge } from "./modes";
 
 export type PhoneView = "home" | "inbox" | "overview" | "schedules" | "agents" | "search" | "term";
 
@@ -87,7 +88,9 @@ export function Phone(props: PhoneProps) {
             <Icon name="back" />
           </button>
           <div className="ph-title-s">
-            <b>{current.title}</b>
+            <b>
+              {current.title} <BypassBadge mode={current.agent?.permission_mode} />
+            </b>
             <span>{[props.wsLabel, current.branch].filter(Boolean).join(" / ") || current.cwd || ""}</span>
           </div>
           <span className={`pill ${state}`}>{activityLabel[state]}</span>

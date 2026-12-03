@@ -12,6 +12,7 @@ import { type AgentHost, ChatView, type PermissionActions, visible } from "./age
 import { Icon } from "./icons";
 import { type Activity, activity, activityLabel } from "./model";
 import { Meters } from "./meters";
+import { ModePicker } from "./modes";
 import { Avatar } from "./sidebar";
 import type { Node, PaneId, PaneMeta } from "./protocol";
 import { PaneTerminal, type TermEvents, type Terminals } from "./terminal";
@@ -139,25 +140,6 @@ interface PaneBoxProps {
   bare?: boolean;
 }
 
-/** The provider's permission mode as the composer's mode chip names it. */
-function modeLabel(mode: string): string {
-  switch (mode) {
-    case "default":
-    case "untrusted":
-    case "on-request":
-      return "Ask";
-    case "acceptEdits":
-      return "Accept edits";
-    case "plan":
-      return "Plan";
-    case "bypassPermissions":
-    case "never":
-      return "Bypass";
-    default:
-      return mode || "Ask";
-  }
-}
-
 export function PaneBox({ pane, meta, focused, host, onFocus, bare }: PaneBoxProps) {
   const state: Activity = meta ? activity(meta) : "idle";
   return (
@@ -169,10 +151,14 @@ export function PaneBox({ pane, meta, focused, host, onFocus, bare }: PaneBoxPro
             <span className="title">{meta?.title ?? `pane ${pane}`}</span>
             {meta?.agent ? (
               <>
-                <span className="mode-chip" title="Permission mode">
-                  <Icon name="shield" />
-                  {modeLabel(meta.agent.permission_mode)}
-                </span>
+                <ModePicker
+                  provider={meta.agent.provider}
+                  mode={meta.agent.permission_mode}
+                  variant="badge"
+                  disabled={!host.agents.live}
+                  cwd={meta.cwd}
+                  onPick={(mode, confirm) => host.agents.setMode(pane, mode, confirm)}
+                />
                 {meta.agent.model && <span className="faint pane-model">{visible(meta.agent.model)}</span>}
               </>
             ) : (

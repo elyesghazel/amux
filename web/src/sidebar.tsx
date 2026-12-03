@@ -7,6 +7,7 @@ import { Icon, ProviderMark } from "./icons";
 import { type Activity, type InboxItem, type ProjectView, activity, activityLabel, parkedNote } from "./model";
 import type { PaneId, PaneMeta } from "./protocol";
 import { ContextHint } from "./meters";
+import { BypassBadge } from "./modes";
 
 /** The last two folders of a path: "~/src/perch" stays, "/a/b/c/d" is "…/c/d". */
 export function shortPath(path: string): string {
@@ -139,6 +140,7 @@ export function Sidebar(props: SidebarProps) {
             >
               <Avatar pane={pane} state="needs" />
               <span className="ag-name">{pane.title}</span>
+              <BypassBadge mode={pane.agent?.permission_mode} />
               <span className="ag-msg">{visible(pane.ring?.message || pane.last_message || "needs you")}</span>
             </button>
           ))}
@@ -226,6 +228,7 @@ export function AgentTree({ projects, selectedWs, focused, onWorkspace, onPane }
                             >
                               <Avatar pane={pane} state={state} />
                               <span className="ag-name">{pane.title}</span>
+                              <BypassBadge mode={pane.agent?.permission_mode} />
                               <span className="ag-msg">{note || activityLabel[state]}</span>
                               {note && <span className="sr">{activityLabel[state]}</span>}
                               <ContextHint meters={pane.agent?.meters} />
