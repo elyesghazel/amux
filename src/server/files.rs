@@ -106,9 +106,25 @@ type Checked<T> = Result<T, Refusal>;
 pub struct Guard {
     home: Option<PathBuf>,
     protected: Vec<PathBuf>,
+    /// Device and inode of each protected place that existed at start, so one
+    /// moved into an agent's folder later is still recognised.
+    pinned: Vec<(u64, u64)>,
 }
 
 impl Guard {
+    fn new(home: Option<PathBuf>, protected: Vec<PathBuf>) -> Self {
+        let pinned = protected
+            .iter()
+            .filter_map(|entry| fs::metadata(entry).ok())
+            .map(|meta| (meta.dev(), meta.ino()))
+            .collect();
+        Self {
+            home,
+            protected,
+            pinned,
+        }
+    }
+
     /// perch's own config, state and runtime folders, and the places that hold
     /// this user's keys and tokens.
     pub fn system() -> Self {
@@ -146,7 +162,7 @@ impl Guard {
                     .map(PathBuf::from),
             );
         }
-        Self { home, protected }
+        Self::new(home, protected)
     }
 
     /// Whether a canonical path is a protected place or lies inside one.
@@ -163,10 +179,12 @@ impl Guard {
         let Ok(opened) = file.metadata() else {
             return true;
         };
-        self.protected.iter().any(|entry| {
-            fs::metadata(entry)
-                .is_ok_and(|meta| meta.dev() == opened.dev() && meta.ino() == opened.ino())
-        })
+        let id = (opened.dev(), opened.ino());
+        self.pinned.contains(&id)
+            || self
+                .protected
+                .iter()
+                .any(|entry| fs::metadata(entry).is_ok_and(|meta| (meta.dev(), meta.ino()) == id))
     }
 
     /// The canonical folder transfers of an agent pane are confined to. `/`

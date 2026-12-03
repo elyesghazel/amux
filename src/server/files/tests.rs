@@ -29,10 +29,10 @@ impl Tree {
     }
 
     fn guard(&self) -> Guard {
-        Guard {
-            home: Some(self.at("home")),
-            protected: vec![self.at("home/.ssh"), self.at("agent/state")],
-        }
+        Guard::new(
+            Some(self.at("home")),
+            vec![self.at("home/.ssh"), self.at("agent/state")],
+        )
     }
 
     fn download(&self, path: &str) -> Checked<String> {
@@ -348,10 +348,7 @@ fn uploads_never_reach_protected_places() {
     fs::create_dir(tree.at("agent/state")).unwrap();
     let taken = tree.upload("state", Dest::Folder, Exists::Replace, "x");
     assert_eq!(status(taken), 403);
-    let guard = Guard {
-        home: None,
-        protected: vec![tree.at("agent/.perch-uploads")],
-    };
+    let guard = Guard::new(None, vec![tree.at("agent/.perch-uploads")]);
     let blocked = guard.upload(
         &tree.at("agent"),
         "abc123",
@@ -365,6 +362,15 @@ fn uploads_never_reach_protected_places() {
         .guard()
         .upload(&tree.at("agent"), "../..", "a", Dest::Uploads, Exists::Fail);
     assert_eq!(status(odd), 500);
+}
+
+#[test]
+fn a_protected_folder_moved_into_the_agents_folder_stays_protected() {
+    let tree = Tree::new();
+    let guard = tree.guard();
+    fs::rename(tree.at("home/.ssh"), tree.at("agent/notes")).unwrap();
+    let moved = guard.open_download(&tree.at("agent"), "notes/id_test", 1024);
+    assert_eq!(status(moved), 403);
 }
 
 #[test]
