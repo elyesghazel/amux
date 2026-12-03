@@ -2,7 +2,6 @@
 // with a key bar for the keys a phone keyboard lacks.
 
 import { type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
-import { Inbox } from "./inbox";
 import { type InboxItem, type ProjectView, activity, activityLabel } from "./model";
 import { PaneBox, type PaneHost } from "./panes";
 import type { PaneId, PaneMeta } from "./protocol";
@@ -25,7 +24,7 @@ interface PhoneProps {
   onKey(key: Key): void;
   onOpen(pane: PaneId): void;
   onWorkspace(ws: number): void;
-  inbox?: ReactNode;
+  inbox: ReactNode;
   banners: ReactNode;
   footer: ReactNode;
 }
@@ -74,7 +73,7 @@ export function Phone(props: PhoneProps) {
       </header>
       {props.banners}
 
-      {view === "inbox" && (props.inbox ?? <Inbox items={props.items} onOpen={props.onOpen} />)}
+      {view === "inbox" && props.inbox}
 
       {view === "agents" && (
         <div className="phone-agents">

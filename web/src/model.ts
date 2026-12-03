@@ -133,18 +133,38 @@ export interface InboxItem {
   wsLabel: string;
 }
 
-function ringTime(pane: PaneMeta): number {
+export function ringTime(pane: PaneMeta): number {
   const at = pane.ring?.at;
   return at ? at.secs_since_epoch * 1000 + at.nanos_since_epoch / 1e6 : 0;
 }
 
-/** Agents blocked on you, newest ring first. */
-export function inboxItems(projects: ProjectView[]): InboxItem[] {
+/** What a dismissal hides: the pane's state and ring at that moment. A new
+ * ring or a state change brings the pane back. */
+export interface Dismissal {
+  state: PaneMeta["state"];
+  ring: number;
+}
+
+export function dismissal(pane: PaneMeta): Dismissal {
+  return { state: pane.state, ring: ringTime(pane) };
+}
+
+function hiddenBy(pane: PaneMeta, d: Dismissal | undefined): boolean {
+  if (!d || pane.state !== d.state) return false;
+  return pane.ring?.kind !== "attention" || ringTime(pane) === d.ring;
+}
+
+/** Agents blocked on you (an attention ring or a needs-input state), newest
+ * ring first. */
+export function inboxItems(
+  projects: ProjectView[],
+  dismissed: Map<PaneId, Dismissal> = new Map(),
+): InboxItem[] {
   return projects
     .flatMap((project) =>
       project.workspaces.flatMap((w) =>
         w.agents
-          .filter((a) => activity(a.pane) === "needs")
+          .filter((a) => activity(a.pane) === "needs" && !hiddenBy(a.pane, dismissed.get(a.pane.id)))
           .map((a) => ({ pane: a.pane, ws: w.ws, wsLabel: w.label })),
       ),
     )

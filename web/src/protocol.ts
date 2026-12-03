@@ -67,6 +67,11 @@ export type Command =
   | { op: "close"; pane: PaneId }
   | { op: "rename"; ws: number; name: string | null };
 
+/** The control requests a browser uses (`proto::Request`), always as the user. */
+export type Request =
+  | { op: "read"; pane: PaneId; lines?: number }
+  | { op: "send"; pane: PaneId; text: string; enter: boolean };
+
 /** serde's `Result<Value, String>`. */
 export type ReplyResult = { Ok: unknown } | { Err: string };
 
@@ -82,7 +87,8 @@ export type ClientMsg =
     }
   | { t: "focus"; pane: PaneId; window_focused: boolean }
   | { t: "ack_ring"; pane: PaneId; dismiss?: boolean }
-  | ({ t: "cmd"; id: number } & Command);
+  | ({ t: "cmd"; id: number } & Command)
+  | { t: "request"; id: number; req: Request };
 
 export interface Frame {
   kind: number;

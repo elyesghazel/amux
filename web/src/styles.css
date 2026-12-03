@@ -343,12 +343,42 @@ textarea {
   color: var(--accent);
 }
 
+/* Sidebar view links (Inbox, Overview) */
+.views {
+  display: grid;
+  gap: 0.1rem;
+  padding: 0.2rem 0.4rem 0;
+}
+.view-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  width: 100%;
+  padding: var(--row-y) 0.5rem;
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  text-align: left;
+  cursor: pointer;
+}
+.view-link:hover,
+.view-link.active {
+  background: var(--raised);
+}
+.view-link.active {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
 /* The daemon's split tree */
 .layout {
   flex: 1;
   display: flex;
   min-height: 0;
   min-width: 0;
+}
+.layout[hidden] {
+  display: none;
 }
 .split {
   flex: 1;
@@ -487,6 +517,51 @@ textarea {
   margin: 0.45rem 0 0;
   overflow-wrap: anywhere;
 }
+.screen {
+  margin: 0.55rem 0 0;
+  padding: 0.5rem 0.6rem;
+  max-height: 14rem;
+  overflow: auto;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: 0.78rem/1.35 ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.reply {
+  display: flex;
+  gap: 0.4rem;
+  margin-top: 0.6rem;
+  min-width: 0;
+}
+.reply input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.45rem 0.6rem;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.reply input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.button.quiet {
+  background: none;
+  border-color: transparent;
+  color: var(--muted);
+}
+.button.quiet:hover {
+  color: var(--text);
+}
+.main > .inbox ul {
+  max-width: 52rem;
+}
 .actions {
   display: flex;
   flex-wrap: wrap;
@@ -610,7 +685,13 @@ textarea {
 .phone .inbox {
   padding-bottom: max(1rem, env(safe-area-inset-bottom));
 }
+.phone .reply input {
+  font-size: 16px; /* no iOS zoom on focus */
+}
 .phone .button {
   min-height: 2.5rem;
-  padding: 0.4rem 1rem;
+  padding: 0.4rem 0.9rem;
+}
+.phone .button.quiet {
+  padding: 0.4rem 0.5rem;
 }

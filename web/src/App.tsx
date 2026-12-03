@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Connection, type Status } from "./connection";
-import { buildTree, inboxItems, workspaceOf } from "./model";
+import { Inbox, type InboxActions } from "./inbox";
+import { type Dismissal, buildTree, dismissal, inboxItems, workspaceOf } from "./model";
 import { PairForm, Unpaired, defaultLabel, takePairCode } from "./pair";
 import { Layout, type PaneHost } from "./panes";
 import { type Key, Phone, type PhoneView, ctrlChar, keyBytes } from "./phone";
@@ -11,6 +12,7 @@ import {
   type PaneId,
   type PaneMeta,
   type ReplyResult,
+  type Request,
   type WorkspaceMeta,
   inputFrame,
   leaves,
@@ -87,6 +89,8 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
   const phone = usePhone();
   useVisualViewport();
   const [phoneView, setPhoneView] = useState<PhoneView>("inbox");
+  const [deskView, setDeskView] = useState<"panes" | "inbox">("panes");
+  const [dismissed, setDismissed] = useState<Map<PaneId, Dismissal>>(new Map());
   const [ctrl, setCtrl] = useState(false);
   const ctrlRef = useRef(false);
   ctrlRef.current = ctrl;
@@ -128,6 +132,18 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       }
       pending.current.set(id, resolve);
       conn.current.send({ t: "cmd", id, ...cmd });
+    });
+  }, []);
+
+  const request = useCallback((req: Request): Promise<ReplyResult> => {
+    const id = nextId.current++;
+    return new Promise((resolve) => {
+      if (!conn.current?.live) {
+        resolve({ Err: "not connected" });
+        return;
+      }
+      pending.current.set(id, resolve);
+      conn.current.send({ t: "request", id, req });
     });
   }, []);
 
@@ -271,6 +287,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       setWsId(ws.id);
       setFocusByWs((m) => new Map(m).set(ws.id, pane));
       setPhoneView("term");
+      setDeskView("panes");
       // An explicit pick on a phone counts as having seen the ring.
       if (coarse && panes.get(pane)?.ring) conn.current?.send({ t: "ack_ring", pane, dismiss: true });
     },
@@ -309,7 +326,31 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
   }, [live, focused, focusedRing]);
 
   const projects = useMemo(() => buildTree(workspaces, panes), [workspaces, panes]);
-  const items = useMemo(() => inboxItems(projects), [projects]);
+  const items = useMemo(() => inboxItems(projects, dismissed), [projects, dismissed]);
+
+  const panesRef = useRef(panes);
+  panesRef.current = panes;
+  const inboxActions: InboxActions = useMemo(
+    () => ({
+      request,
+      // Through the control request, not as typed input: answering from the
+      // inbox doesn't make this device the pane's size owner.
+      keys: (pane, bytes) =>
+        void request(
+          bytes === "\r"
+            ? { op: "send", pane, text: "", enter: true }
+            : { op: "send", pane, text: bytes, enter: false },
+        ),
+      dismiss: (pane) => {
+        const meta = panesRef.current.get(pane);
+        if (meta) setDismissed((m) => new Map(m).set(pane, dismissal(meta)));
+        conn.current?.send({ t: "ack_ring", pane, dismiss: true });
+      },
+      open: (pane) => window.dispatchEvent(new CustomEvent("perch-open", { detail: pane })),
+    }),
+    [request],
+  );
+  const inbox = <Inbox items={items} live={live} actions={inboxActions} />;
 
   const rings = [...panes.values()].filter((p) => p.ring).length;
   useEffect(() => {
@@ -404,6 +445,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
         onKey={pressKey}
         onOpen={openPane}
         onWorkspace={(id) => setWsId(id)}
+        inbox={inbox}
         banners={banners}
         footer={footer}
       />
@@ -417,15 +459,29 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
         projects={projects}
         selectedWs={wsId}
         focused={focused}
-        onWorkspace={(id) => setWsId(id)}
+        onWorkspace={(id) => {
+          setWsId(id);
+          setDeskView("panes");
+        }}
         onPane={(_, pane) => openPane(pane)}
         footer={footer}
-      />
+      >
+        <div className="views">
+          <button
+            type="button"
+            className={`view-link${deskView === "inbox" ? " active" : ""}`}
+            onClick={() => setDeskView(deskView === "inbox" ? "panes" : "inbox")}
+          >
+            Inbox
+            {items.length > 0 && <span className="count">{items.length}</span>}
+          </button>
+        </div>
+      </Sidebar>
 
       <section className="main">
         <div className="main-head">
-          <span className="ws-name">{wsLabel ?? "perch"}</span>
-          {current && (
+          <span className="ws-name">{deskView === "inbox" ? "Inbox" : (wsLabel ?? "perch")}</span>
+          {deskView === "panes" && current && (
             <span className="muted">
               {current.title}
               {current.branch ? ` on ${current.branch}` : ""}
@@ -433,13 +489,14 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
           )}
         </div>
         {banners}
-        {current?.ring && (
+        {deskView === "panes" && current?.ring && (
           <div className={`banner ring ${current.ring.kind}`}>
             {current.ring.kind === "attention" ? "Needs you" : "Done"}
             {current.ring.message ? `: ${current.ring.message}` : ""}
           </div>
         )}
-        <div className="layout" ref={layoutBox}>
+        {deskView === "inbox" && inbox}
+        <div className="layout" ref={layoutBox} hidden={deskView !== "panes"}>
           {workspace && (
             <Layout
               node={workspace.root}

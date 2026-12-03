@@ -111,6 +111,8 @@ export class PaneTerminal {
 
   /** The cells that fit the container, for `resize_report`. */
   proposed(): { rows: number; cols: number } | null {
+    // Hidden (another view is showing): keep the last size.
+    if (this.host.clientWidth === 0 || this.host.clientHeight === 0) return null;
     const dims = this.fit.proposeDimensions();
     if (!dims || !Number.isFinite(dims.cols) || !Number.isFinite(dims.rows)) return null;
     return { rows: Math.max(2, dims.rows), cols: Math.max(2, dims.cols) };
