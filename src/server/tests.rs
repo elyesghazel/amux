@@ -2387,7 +2387,10 @@ with open(sys.argv[2], "w") as out:
         assert_eq!(body["device"]["scope"], "full");
         let (pair, attributes) = set_cookie(&head).unwrap();
         assert!(pair.starts_with("perch_token="));
-        assert_eq!(attributes, "HttpOnly; SameSite=Strict; Path=/");
+        assert_eq!(
+            attributes,
+            "HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000"
+        );
         let cookie = format!("Cookie: {pair}\r\n{origin}");
         assert_eq!(upgrade(&authority, "/", &authority, &cookie), 101);
 
@@ -2398,9 +2401,16 @@ with open(sys.argv[2], "w") as out:
         assert!(body.get("token").is_none(), "{body}");
         let (pair, attributes) = set_cookie(&head).unwrap();
         assert!(pair.starts_with("__Host-perch_token="));
-        assert_eq!(attributes, "Secure; HttpOnly; SameSite=Strict; Path=/");
+        assert_eq!(
+            attributes,
+            "Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000"
+        );
         let cookie = format!("Cookie: {pair}\r\n{origin}");
         assert_eq!(upgrade(&authority, "/", PUBLIC, &cookie), 101);
+        // A cookie the browser still holds is dead once its device is revoked.
+        let revoke = json!({"op": "revoke", "device": body["device"]["id"]});
+        assert_eq!(daemon.legacy(&revoke.to_string())["ok"], true);
+        assert_eq!(upgrade(&authority, "/", PUBLIC, &cookie), 401);
 
         // A disallowed origin gets nothing.
         let (status, head, body) = redeem_raw(

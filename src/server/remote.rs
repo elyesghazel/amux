@@ -19,6 +19,9 @@ use crate::proto::ClientMsg;
 pub const COOKIE: &str = "perch_token";
 /// The same cookie over https: `Secure`, and the prefix pins it to this host.
 pub const HOST_COOKIE: &str = "__Host-perch_token";
+/// How long a browser keeps either cookie (30 days), so a pairing outlives a
+/// restart. Revoking the device ends it sooner: the daemon checks every token.
+const COOKIE_MAX_AGE: u32 = 30 * 24 * 60 * 60;
 const MAX_HEAD: u64 = 8 * 1024;
 const MAX_BODY: usize = 1024;
 const MAX_LABEL: usize = 64;
@@ -149,11 +152,15 @@ impl Remote {
     fn pairing_cookie(&self, origin: Option<&str>, token: &str) -> Option<String> {
         let origin = origin?;
         auth::check_origin(Some(origin), &self.own_origins, &[]).ok()?;
-        Some(if origin.to_ascii_lowercase().starts_with("https://") {
-            format!("Set-Cookie: {HOST_COOKIE}={token}; Secure; HttpOnly; SameSite=Strict; Path=/")
+        let (name, secure) = if origin.to_ascii_lowercase().starts_with("https://") {
+            (HOST_COOKIE, "Secure; ")
         } else {
-            format!("Set-Cookie: {COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/")
-        })
+            (COOKIE, "")
+        };
+        Some(format!(
+            "Set-Cookie: {name}={token}; {secure}HttpOnly; SameSite=Strict; Path=/; \
+             Max-Age={COOKIE_MAX_AGE}"
+        ))
     }
 
     fn check_host_origin(&self, head: &Head) -> Result<(), Reject> {

@@ -230,7 +230,8 @@ and localhost only, so a device token never crosses the network unencrypted.
 With `[server] listen` set, the daemon also serves a browser client at `/`.
 Open the link or scan the QR code that `perch pair` prints on the phone, pick a
 device name, and the page pairs itself: the token lands in an HttpOnly cookie
-that no script can read. Pages without a cookie show how to pair.
+that no script can read and that lasts 30 days. Pages without a cookie show how
+to pair.
 
 Release binaries carry the web client. A `cargo build` embeds `web/dist` if it
 exists and a placeholder page otherwise, so node is only needed for the web
@@ -279,8 +280,9 @@ commands (no capabilities, no shell or file plugins), its downloads and
 permission requests (camera, microphone, location, notifications) are refused,
 and it can't navigate away from the daemon's origin. A web link that asks for a
 new window opens in the system browser, at most one per second; any other
-attempt to leave is dropped. The daemon's cookie is a session cookie, so the app may have to pair again after
-a restart.
+attempt to leave is dropped. The daemon's cookie lasts 30 days, so the app
+stays paired across restarts and has to pair again after that, or once its
+device is revoked.
 
 ## Config
 
