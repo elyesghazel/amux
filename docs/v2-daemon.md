@@ -334,17 +334,30 @@ only that agent.
     200 bytes, and `git check-ref-format --branch` must return it unchanged; `base` (default: the folder's
     `HEAD`) must resolve with `rev-parse --verify --end-of-options <base>^{commit}`. Bare repositories are refused.
   - git runs as an argument vector, never through a shell, with `--` before the path in `worktree add` /
-    `worktree remove`, `GIT_*` variables cleared, `GIT_TERMINAL_PROMPT=0` and `core.fsmonitor=false`. For a
-    repository not trusted in perch, hooks are off (`core.hooksPath=/dev/null`), so creating a worktree
-    never runs the repository's `post-checkout` hook.
-  - Trust: the worktree folder is trusted in perch only when the main repository's folder is, at
-    creation (it is added to `trusted-folders.json`, and dropped when perch removes the worktree).
-    Trusting the repository later doesn't reach existing worktrees; trust the worktree itself then.
+    `worktree remove`, `GIT_*` variables cleared, `GIT_TERMINAL_PROMPT=0` and `core.fsmonitor=false`, on a
+    worker thread (never the daemon loop) in its own process group, killed with its children after 120 s.
+    For a repository not trusted in perch, hooks are off (`core.hooksPath=/dev/null`), and perch runs no
+    checkout or status there at all while the repository's own config (`--local` or `--worktree`) sets
+    `filter.*`, `include.*` or `includeIf.*`, which git would run or read. Other repository config (and
+    global/system config) is not inspected; trusting a repository in perch means trusting its config.
+  - After `worktree add` the folder is resolved again; if it is no longer where it was checked (a
+    symlink planted meanwhile), the new worktree is removed and creating fails. `[worktrees] dir` must not
+    be or contain `.git`.
+  - Trust: the worktree folder is trusted in perch only when the main repository's folder is and the base
+    is its `HEAD` or a local branch (not a commit id, tag, remote branch or expression), at creation (it is
+    added to `trusted-folders.json`, dropped when perch removes the worktree, and entries whose worktree
+    folder is gone are pruned). The web form says whether the repository is trusted
+    (`request{op:"worktree_info", pane}`). Trusting the repository later doesn't reach existing
+    worktrees; trust the worktree itself then.
   - `cmd{op:"close_workspace", ws, remove_worktree?, force?}` closes every pane of the workspace. With
     `remove_worktree` it also runs `git worktree remove`, but first refuses (leaving the workspace open)
-    when the worktree has uncommitted or untracked files or commits that no other branch or remote has
-    (`rev-list HEAD --not --exclude=<branch> --branches --remotes`), unless `force`. The branch is never
-    deleted. A workspace whose last pane closes any other way keeps its worktree.
+    when the worktree has uncommitted, untracked or ignored files (`.env`, build output: `git worktree
+    remove --force` would delete them) or, on a detached HEAD, commits that no branch or remote has,
+    unless `force`; it checks again once the panes are closed. A work-loss refusal is an `Ok` reply
+    `{ok:false, refusal:"work_loss", error}`; clients offer "Remove anyway" only for that, and the web
+    dialog stays bound to the workspace it was opened for (it closes when that workspace goes). A folder
+    already deleted by hand is pruned from git's list. The branch is never deleted. A workspace whose last
+    pane closes any other way keeps its worktree.
   - Creating a worktree workspace and removing a worktree need the full scope (they are `cmd`s) and are
     refused from inside a pane, like `new_agent`. So are `request{op:"new_worktree"}` and
     `request{op:"close_workspace"}` over the control socket (`perch new --worktree BRANCH`, `perch
