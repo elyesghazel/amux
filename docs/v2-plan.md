@@ -191,8 +191,8 @@ Decisions for agent panes:
   it (no fd handoff), so the inbox item is marked lost and the session resumes with `--resume <session_id>`.
 - Without the flag a stream-json session never asks, so the daemon must always pass it (or pick
   `--permission-mode` explicitly); never silently fall back to `bypassPermissions`.
-- [ ] An approval from the phone reaches a Claude agent pane and the tool runs
-- [ ] Reconnect sends only events after the client's last event id
+- [ ] An approval from the phone reaches a Claude agent pane and the tool runs (proven in headless Chromium at 390 px; a real iPhone is still open)
+- [x] Reconnect sends only events after the client's last event id
 
 ### Phase 4b - beyond code
 
