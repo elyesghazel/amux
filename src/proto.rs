@@ -98,6 +98,13 @@ pub enum Command {
         pane: PaneId,
         dir: Dir,
     },
+    /// Set one split's ratio (drag to resize). `path` walks from the root of
+    /// workspace `ws`, one `a` or `b` per step; the ratio is clamped to 0.1..0.9.
+    SetRatio {
+        ws: WorkspaceId,
+        path: String,
+        ratio: f32,
+    },
 }
 
 // The transport frames PTY data as binary messages. Other messages use JSON.
@@ -233,6 +240,10 @@ pub struct PaneMeta {
     pub name: Option<String>,
     pub cwd: Option<PathBuf>,
     pub branch: Option<String>,
+    /// Root of the git repository the pane is in; a linked worktree reports
+    /// its main repository. Groups workspaces by project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<PathBuf>,
     pub fg: String,
     pub ring: Option<Ring>,
     pub working: bool,

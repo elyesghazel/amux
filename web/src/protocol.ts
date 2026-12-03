@@ -11,7 +11,10 @@ const HEADER_LEN = 13;
 
 export type PaneId = number;
 
-export type Node = { Leaf: PaneId } | { Split: { split: string; ratio: number; a: Node; b: Node } };
+/** Horizontal: side by side (a | b). Vertical: stacked (a over b). */
+export type Split = "Horizontal" | "Vertical";
+
+export type Node = { Leaf: PaneId } | { Split: { split: Split; ratio: number; a: Node; b: Node } };
 
 export type RingKind = "attention" | "done";
 export type AgentState = "starting" | "working" | "done" | "needs_input" | "exited";
@@ -27,6 +30,8 @@ export interface PaneMeta {
   name: string | null;
   cwd: string | null;
   branch: string | null;
+  /** Git repository root; absent outside a repository or from older daemons. */
+  project?: string | null;
   fg: string;
   ring: Ring | null;
   working: boolean;
@@ -51,9 +56,17 @@ export type ServerMsg =
   | { t: "size"; pane: PaneId; rows: number; cols: number; epoch: number; owner: number | null }
   | { t: "error"; message: string }
   | { t: "ring"; pane: PaneId; kind: RingKind; title: string; message: string }
-  | { t: "reply"; id: number; result: unknown }
+  | { t: "reply"; id: number; result: ReplyResult }
   | { t: "spawned"; pane: PaneId; activate: boolean; agent: boolean }
   | { t: "exited"; pane: PaneId; code: number };
+
+export type Command =
+  | { op: "set_ratio"; ws: number; path: string; ratio: number }
+  | { op: "close"; pane: PaneId }
+  | { op: "rename"; ws: number; name: string | null };
+
+/** serde's `Result<Value, String>`. */
+export type ReplyResult = { Ok: unknown } | { Err: string };
 
 export type ClientMsg =
   | { t: "hello"; proto: number; kind: string; name: string }
@@ -66,7 +79,8 @@ export type ClientMsg =
       panes: { id: PaneId; rows: number; cols: number }[];
     }
   | { t: "focus"; pane: PaneId; window_focused: boolean }
-  | { t: "ack_ring"; pane: PaneId; dismiss?: boolean };
+  | { t: "ack_ring"; pane: PaneId; dismiss?: boolean }
+  | ({ t: "cmd"; id: number } & Command);
 
 export interface Frame {
   kind: number;

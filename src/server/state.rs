@@ -400,6 +400,17 @@ impl Server {
                     self.publish_state();
                 }
             }
+            Command::SetRatio { ws, path, ratio } => {
+                let workspace = self
+                    .workspaces
+                    .iter_mut()
+                    .find(|w| w.id == ws)
+                    .ok_or_else(|| format!("no workspace {ws}"))?;
+                if !workspace.root.set_ratio(&path, ratio) {
+                    return Err(format!("no split at \"{path}\" in workspace {ws}"));
+                }
+                self.publish_state();
+            }
         }
         Ok(())
     }
@@ -1048,7 +1059,7 @@ mod tests {
 
     use super::super::client::Packet;
     use super::*;
-    use crate::proto::{Area, PaneSize};
+    use crate::proto::{Area, ClientMsg, PaneMeta, PaneSize};
 
     const A: ClientId = 1;
     const B: ClientId = 2;
@@ -1200,6 +1211,62 @@ mod tests {
         f.server.resize_due(t1 + OWNER_DEBOUNCE);
         assert_eq!((f.size(), f.epoch()), ((48, 198), start + 2));
         assert_eq!(f.server.next_due(), None);
+    }
+
+    #[test]
+    fn set_ratio_command_moves_one_split_and_publishes_state() {
+        let mut f = fixture();
+        let ws = f.server.workspaces[0].id;
+        f.server.workspaces[0]
+            .root
+            .split(f.pane, 99, crate::layout::Split::Horizontal);
+        let rev = f.server.rev;
+        let set = |path: &str, ratio| Command::SetRatio {
+            ws,
+            path: path.into(),
+            ratio,
+        };
+        f.server.command(A, set("", 0.7)).unwrap();
+        assert!(matches!(
+            f.server.workspaces[0].root,
+            Node::Split { ratio, .. } if ratio == 0.7
+        ));
+        assert!(f.server.rev > rev);
+        assert!(f.server.command(A, set("a", 0.5)).is_err());
+        let missing = Command::SetRatio {
+            ws: ws + 100,
+            path: String::new(),
+            ratio: 0.5,
+        };
+        assert!(f.server.command(A, missing).is_err());
+    }
+
+    #[test]
+    fn web_messages_keep_their_wire_shape() {
+        let message: ClientMsg = serde_json::from_str(
+            r#"{"t":"cmd","id":7,"op":"set_ratio","ws":3,"path":"ab","ratio":0.25}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            message,
+            ClientMsg::Cmd { id: 7, command: Command::SetRatio { ws: 3, ref path, ratio } }
+                if path == "ab" && ratio == 0.25
+        ));
+        // Pane metadata from a daemon without `project` still parses, and a
+        // pane outside any repository leaves the field out.
+        let f = fixture();
+        let mut meta = serde_json::to_value(f.server.panes[&f.pane].meta()).unwrap();
+        assert!(meta.get("project").is_none());
+        meta["project"] = "/src/repo".into();
+        let parsed: PaneMeta = serde_json::from_value(meta.clone()).unwrap();
+        assert_eq!(parsed.project, Some(PathBuf::from("/src/repo")));
+        meta.as_object_mut().unwrap().remove("project");
+        assert!(
+            serde_json::from_value::<PaneMeta>(meta)
+                .unwrap()
+                .project
+                .is_none()
+        );
     }
 
     #[test]

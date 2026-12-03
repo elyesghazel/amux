@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Connection, type Status } from "./connection";
+import { buildTree, workspaceOf } from "./model";
 import { PairForm, Unpaired, defaultLabel, takePairCode } from "./pair";
+import { Layout, PaneBox, type PaneHost } from "./panes";
 import {
   OUTPUT,
   SNAPSHOT,
+  type Command,
   type PaneId,
   type PaneMeta,
+  type ReplyResult,
   type WorkspaceMeta,
   inputFrame,
   leaves,
 } from "./protocol";
-import { PaneTerminal } from "./terminal";
+import { Sidebar } from "./sidebar";
+import { type TermEvents, Terminals } from "./terminal";
 
 export function App() {
   const [code, setCode] = useState(takePairCode);
@@ -41,21 +46,18 @@ export function App() {
   return <Session key={session} name={name} onRetry={() => setSession((n) => n + 1)} />;
 }
 
-interface PaneState {
-  className: string;
-  text: string;
-}
-
-function paneState(pane: PaneMeta): PaneState {
-  if (pane.ring?.kind === "attention") return { className: "attention", text: "needs you" };
-  if (pane.ring?.kind === "done") return { className: "done", text: "done" };
-  if (pane.exited !== null) return { className: "exited", text: `exited ${pane.exited}` };
-  if (pane.state === "needs_input") return { className: "waiting", text: "waiting" };
-  if (pane.state === "done") return { className: "idle", text: "done" };
-  return { className: "running", text: "running" };
-}
-
 const coarse = window.matchMedia("(pointer: coarse)").matches;
+const phoneQuery = window.matchMedia("(max-width: 720px)");
+
+function usePhone(): boolean {
+  const [phone, setPhone] = useState(phoneQuery.matches);
+  useEffect(() => {
+    const change = () => setPhone(phoneQuery.matches);
+    phoneQuery.addEventListener("change", change);
+    return () => phoneQuery.removeEventListener("change", change);
+  }, []);
+  return phone;
+}
 
 /** Whether this window counts as looking at its pane. A phone that is only
  * watching never takes the PTY size: typing does (docs/v2-daemon.md). */
@@ -68,48 +70,97 @@ function notificationPermission(): NotificationPermission | "unsupported" {
 }
 
 function Session({ name, onRetry }: { name: string; onRetry(): void }) {
+  const phone = usePhone();
   const [status, setStatus] = useState<Status>({ kind: "connecting" });
   const [env, setEnv] = useState("");
   const [workspaces, setWorkspaces] = useState<WorkspaceMeta[]>([]);
   const [panes, setPanes] = useState<Map<PaneId, PaneMeta>>(new Map());
-  const [selected, setSelected] = useState<PaneId | null>(null);
+  const [wsId, setWsId] = useState<number | null>(null);
+  const [focusByWs, setFocusByWs] = useState<Map<number, PaneId>>(new Map());
   const [permission, setPermission] = useState(notificationPermission);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const host = useRef<HTMLDivElement>(null);
   const conn = useRef<Connection | null>(null);
-  const term = useRef<PaneTerminal | null>(null);
-  const selectedRef = useRef<PaneId | null>(null);
-  const workspacesRef = useRef<WorkspaceMeta[]>([]);
-  selectedRef.current = selected;
-  workspacesRef.current = workspaces;
+  const layoutBox = useRef<HTMLDivElement>(null);
+  const terms = useMemo(() => new Terminals(), []);
+  const nextId = useRef(1);
+  const pending = useRef(new Map<number, (result: ReplyResult) => void>());
 
-  const sendResize = useCallback(() => {
-    const pane = selectedRef.current;
-    const dims = term.current?.proposed();
-    const ws = workspacesRef.current.find((w) => leaves(w.root).includes(pane ?? -1));
-    if (pane === null || !dims || !ws || !conn.current?.live) return;
-    conn.current.send({
-      t: "resize_report",
-      ws: ws.id,
-      area: { width: dims.cols, height: dims.rows },
-      panes: [{ id: pane, rows: dims.rows, cols: dims.cols }],
+  const workspace = workspaces.find((w) => w.id === wsId);
+  const focused =
+    workspace && panes.size
+      ? (() => {
+          const ids = leaves(workspace.root);
+          const mine = focusByWs.get(workspace.id);
+          if (mine !== undefined && ids.includes(mine)) return mine;
+          return ids.includes(workspace.focus) ? workspace.focus : (ids[0] ?? null);
+        })()
+      : null;
+
+  const view = useRef({ workspace, focused, phone });
+  view.current = { workspace, focused, phone };
+
+  const command = useCallback((cmd: Command): Promise<ReplyResult> => {
+    const id = nextId.current++;
+    return new Promise((resolve) => {
+      if (!conn.current?.live) {
+        resolve({ Err: "not connected" });
+        return;
+      }
+      pending.current.set(id, resolve);
+      conn.current.send({ t: "cmd", id, ...cmd });
     });
   }, []);
 
+  // One report per layout change: every visible pane of the workspace.
+  const sendResize = useCallback(() => {
+    const { workspace } = view.current;
+    const connection = conn.current;
+    if (!workspace || !connection?.live) return;
+    const ids = new Set(leaves(workspace.root));
+    const sizes = terms
+      .all()
+      .filter((t) => ids.has(t.pane))
+      .map((t) => ({ t, dims: t.proposed() }))
+      .filter((s) => s.dims !== null);
+    if (!sizes.length) return;
+    const { t, dims } = sizes[0];
+    const box = layoutBox.current?.getBoundingClientRect();
+    const cellW = t.host.clientWidth / dims!.cols;
+    const cellH = t.host.clientHeight / dims!.rows;
+    const area =
+      box && cellW > 0 && cellH > 0
+        ? { width: Math.round(box.width / cellW), height: Math.round(box.height / cellH) }
+        : { width: dims!.cols, height: dims!.rows };
+    connection.send({
+      t: "resize_report",
+      ws: workspace.id,
+      area,
+      panes: sizes.map((s) => ({ id: s.t.pane, rows: s.dims!.rows, cols: s.dims!.cols })),
+    });
+  }, [terms]);
+
   const sendFocus = useCallback(() => {
-    const pane = selectedRef.current;
+    const pane = view.current.focused;
     if (pane === null) return;
     conn.current?.send({ t: "focus", pane, window_focused: windowFocused() });
   }, []);
 
-  // The terminal and the connection live as long as this session.
-  useEffect(() => {
-    const pane = new PaneTerminal(host.current!, {
+  const events: TermEvents = useMemo(
+    () => ({
       input: (id, data) => conn.current?.sendBinary(inputFrame(id, data)),
       resync: (id) => conn.current?.send({ t: "subscribe", panes: [{ id }] }),
-    });
-    term.current = pane;
+    }),
+    [],
+  );
+
+  // The connection lives as long as this session.
+  useEffect(() => {
+    let timer: number | undefined;
+    terms.onLayout = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(sendResize, 80);
+    };
     const connection = new Connection(name, {
       status: setStatus,
       message(message) {
@@ -122,118 +173,140 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
             setPanes(new Map(message.panes.map((p) => [p.id, p])));
             break;
           case "snapshot_begin":
-            pane.snapshotBegin(message.pane, message.epoch, message.offset, message.rows, message.cols);
+            terms
+              .get(message.pane)
+              ?.snapshotBegin(message.epoch, message.offset, message.rows, message.cols);
             break;
           case "size":
-            pane.size(message.pane, message.epoch, message.rows, message.cols);
+            terms.get(message.pane)?.size(message.epoch, message.rows, message.cols);
             break;
           case "ring":
             notify(message.pane, message.title, message.message);
             break;
+          case "reply": {
+            const resolve = pending.current.get(message.id);
+            pending.current.delete(message.id);
+            resolve?.(message.result);
+            if (!resolve && "Err" in message.result) setNotice(message.result.Err);
+            break;
+          }
           case "error":
             setNotice(message.message);
             break;
         }
       },
       frame(frame) {
-        if (frame.kind === OUTPUT) pane.frame(frame, false);
-        else if (frame.kind === SNAPSHOT) pane.frame(frame, true);
+        if (frame.kind === OUTPUT) terms.get(frame.pane)?.frame(frame, false);
+        else if (frame.kind === SNAPSHOT) terms.get(frame.pane)?.frame(frame, true);
       },
     });
     conn.current = connection;
     connection.open();
 
     function notify(id: PaneId, title: string, body: string) {
-      const looking = id === selectedRef.current && document.visibilityState === "visible";
+      const looking = id === view.current.focused && document.visibilityState === "visible";
       if (looking && document.hasFocus()) return;
       if (notificationPermission() !== "granted") return;
       try {
         const n = new Notification(title || "perch", { body, tag: `perch-${id}` });
         n.onclick = () => {
           window.focus();
-          setSelected(id);
           n.close();
+          window.dispatchEvent(new CustomEvent("perch-open", { detail: id }));
         };
       } catch {
         // Some mobile browsers only notify through a service worker.
       }
     }
 
-    let timer: number | undefined;
-    const observer = new ResizeObserver(() => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(sendResize, 80);
-    });
-    observer.observe(host.current!);
     const onFocus = () => sendFocus();
     window.addEventListener("focus", onFocus);
     window.addEventListener("blur", onFocus);
     document.addEventListener("visibilitychange", onFocus);
     return () => {
-      observer.disconnect();
       window.clearTimeout(timer);
+      terms.onLayout = () => {};
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("blur", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
       connection.close();
-      pane.dispose();
       conn.current = null;
-      term.current = null;
+      for (const resolve of pending.current.values()) resolve({ Err: "disconnected" });
+      pending.current.clear();
     };
-  }, [name, sendResize, sendFocus]);
+  }, [name, terms, sendResize, sendFocus]);
 
-  // Keep a valid selection: the daemon's last focus, else the first pane.
+  const openPane = useCallback(
+    (pane: PaneId) => {
+      const ws = workspaceOf(workspaces, pane);
+      if (!ws) return;
+      setWsId(ws.id);
+      setFocusByWs((m) => new Map(m).set(ws.id, pane));
+      // An explicit pick on a phone counts as having seen the ring.
+      if (coarse && panes.get(pane)?.ring) conn.current?.send({ t: "ack_ring", pane, dismiss: true });
+    },
+    [workspaces, panes],
+  );
+
   useEffect(() => {
-    if (selected !== null && panes.has(selected)) return;
-    const fallback = workspaces.map((w) => w.focus).find((id) => panes.has(id));
-    const next = fallback ?? panes.keys().next().value ?? null;
-    if (next !== selected) setSelected(next);
-  }, [panes, workspaces, selected]);
+    const open = (event: Event) => openPane((event as CustomEvent<PaneId>).detail);
+    window.addEventListener("perch-open", open);
+    return () => window.removeEventListener("perch-open", open);
+  }, [openPane]);
 
-  // Follow the selected pane: snapshot, then live output. Runs again after a
-  // reconnect, which starts with no subscriptions.
+  // Keep a valid workspace selected, else the first.
+  useEffect(() => {
+    if (wsId !== null && workspaces.some((w) => w.id === wsId)) return;
+    const next = workspaces[0]?.id ?? null;
+    if (next !== wsId) setWsId(next);
+  }, [workspaces, wsId]);
+
   const live = status.kind === "live";
+
+  // Tell the daemon which pane this window looks at, and re-report sizes
+  // when the workspace or the focus changes.
   useEffect(() => {
-    const connection = conn.current;
-    if (!live || selected === null || !connection) return;
-    term.current?.attach(selected);
-    connection.send({ t: "subscribe", panes: [{ id: selected }] });
+    if (!live || focused === null) return;
     sendFocus();
-    sendResize();
-    return () => connection.send({ t: "unsubscribe", panes: [selected] });
-  }, [live, selected, sendFocus, sendResize]);
+    terms.onLayout();
+  }, [live, focused, wsId, phone, sendFocus, terms]);
 
   // A ring on the pane you are looking at is seen.
-  const selectedRing = selected !== null ? panes.get(selected)?.ring?.kind : undefined;
+  const focusedRing = focused !== null ? panes.get(focused)?.ring?.kind : undefined;
   useEffect(() => {
-    if (live && selected !== null && selectedRing && windowFocused()) {
-      conn.current?.send({ t: "ack_ring", pane: selected });
+    if (live && focused !== null && focusedRing && windowFocused()) {
+      conn.current?.send({ t: "ack_ring", pane: focused });
     }
-  }, [live, selected, selectedRing]);
+  }, [live, focused, focusedRing]);
 
-  const ordered = useMemo(() => {
-    const seen = new Set<PaneId>();
-    const groups = workspaces.map((ws, index) => {
-      const ids = leaves(ws.root).filter((id) => panes.has(id));
-      ids.forEach((id) => seen.add(id));
-      const label = ws.name ?? `workspace ${index + 1}`;
-      return { key: String(ws.id), label, panes: ids.map((id) => panes.get(id)!) };
-    });
-    const rest = [...panes.values()].filter((p) => !seen.has(p.id));
-    if (rest.length) groups.push({ key: "other", label: "other", panes: rest });
-    return groups;
-  }, [workspaces, panes]);
+  const projects = useMemo(() => buildTree(workspaces, panes), [workspaces, panes]);
 
   const rings = [...panes.values()].filter((p) => p.ring).length;
   useEffect(() => {
     document.title = rings ? `(${rings}) perch` : "perch";
   }, [rings]);
 
-  function choose(id: PaneId) {
-    setSelected(id);
-    // An explicit pick on a phone counts as having seen the ring.
-    if (coarse && panes.get(id)?.ring) conn.current?.send({ t: "ack_ring", pane: id, dismiss: true });
-    if (!coarse) window.setTimeout(() => term.current?.focus(), 0);
+  const host: PaneHost = useMemo(
+    () => ({
+      terms,
+      events,
+      live,
+      fontSize: phone ? 12 : 13,
+      subscribe: (id) => conn.current?.send({ t: "subscribe", panes: [{ id }] }),
+      unsubscribe: (id) => conn.current?.send({ t: "unsubscribe", panes: [id] }),
+    }),
+    [terms, events, live, phone],
+  );
+
+  function focusPane(pane: PaneId) {
+    if (wsId === null) return;
+    if (focusByWs.get(wsId) !== pane) setFocusByWs((m) => new Map(m).set(wsId, pane));
+  }
+
+  async function setRatio(path: string, ratio: number) {
+    if (!workspace) return;
+    const result = await command({ op: "set_ratio", ws: workspace.id, path, ratio });
+    if ("Err" in result) setNotice(result.Err);
   }
 
   async function enableNotifications() {
@@ -248,77 +321,61 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     return <Unpaired reason={status.reason} onRetry={onRetry} />;
   }
 
-  const current = selected !== null ? panes.get(selected) : undefined;
+  const current = focused !== null ? panes.get(focused) : undefined;
+  const wsLabel = projects.flatMap((p) => p.workspaces).find((w) => w.ws.id === wsId)?.label;
+
   return (
     <div className="app">
-      <aside className="sidebar">
-        <div className="brand">
-          perch<span className="env">{env}</span>
-        </div>
-        <nav>
-          {ordered.map((group) => (
-            <section key={group.key}>
-              <h2>{group.label}</h2>
-              <ul>
-                {group.panes.map((p) => {
-                  const state = paneState(p);
-                  return (
-                    <li key={p.id}>
-                      <button
-                        type="button"
-                        className={`pane ${state.className}${p.id === selected ? " selected" : ""}`}
-                        onClick={() => choose(p.id)}
-                        title={p.ring?.message || p.title}
-                      >
-                        <span className="dot" aria-hidden="true" />
-                        <span className="title">
-                          {p.parent !== null && <span className="child">sub </span>}
-                          {p.title}
-                        </span>
-                        <span className="state">{state.text}</span>
-                        {p.ring?.message && <span className="message">{p.ring.message}</span>}
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-          ))}
-        </nav>
-        <footer>
-          {permission === "default" && (
-            <button type="button" className="link" onClick={enableNotifications}>
-              Enable notifications
-            </button>
-          )}
-          <StatusLine status={status} />
-        </footer>
-      </aside>
+      <Sidebar
+        env={env}
+        projects={projects}
+        selectedWs={wsId}
+        focused={focused}
+        onWorkspace={(id) => setWsId(id)}
+        onPane={(_, pane) => openPane(pane)}
+        footer={
+          <>
+            {permission === "default" && (
+              <button type="button" className="link" onClick={enableNotifications}>
+                Enable notifications
+              </button>
+            )}
+            <StatusLine status={status} />
+          </>
+        }
+      />
 
       <header className="topbar">
         <span className="brand">perch</span>
         <select
           aria-label="Pane"
-          value={selected ?? ""}
-          onChange={(event) => choose(Number(event.target.value))}
+          value={focused ?? ""}
+          onChange={(event) => openPane(Number(event.target.value))}
         >
-          {ordered.flatMap((group) =>
-            group.panes.map((p) => (
-              <option key={p.id} value={p.id}>
-                {(p.ring?.kind === "attention" ? "! " : p.ring ? "* " : "") + p.title} ({paneState(p).text})
-              </option>
-            )),
+          {projects.flatMap((project) =>
+            project.workspaces.flatMap((w) =>
+              w.agents.map(({ pane }) => (
+                <option key={pane.id} value={pane.id}>
+                  {(pane.ring?.kind === "attention" ? "! " : pane.ring ? "* " : "") +
+                    `${w.label}: ${pane.title}`}
+                </option>
+              )),
+            ),
           )}
         </select>
         {rings > 0 && <span className="badge">{rings}</span>}
-        {permission === "default" && (
-          <button type="button" className="link" onClick={enableNotifications}>
-            Notify
-          </button>
-        )}
       </header>
 
       <section className="main">
+        <div className="main-head">
+          <span className="ws-name">{wsLabel ?? "perch"}</span>
+          {current && (
+            <span className="muted">
+              {current.title}
+              {current.branch ? ` on ${current.branch}` : ""}
+            </span>
+          )}
+        </div>
         {status.kind !== "live" && (
           <div className="banner">
             <StatusLine status={status} />
@@ -335,13 +392,37 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
             {current.ring.message ? `: ${current.ring.message}` : ""}
           </div>
         )}
-        <div className="term" ref={host} />
+        <div className="layout" ref={layoutBox}>
+          {workspace && phone && focused !== null && (
+            <PaneBox
+              key={focused}
+              pane={focused}
+              meta={panes.get(focused)}
+              focused
+              host={host}
+              onFocus={focusPane}
+              bare
+            />
+          )}
+          {workspace && !phone && (
+            <Layout
+              node={workspace.root}
+              path=""
+              panes={panes}
+              focused={focused}
+              host={host}
+              onFocus={focusPane}
+              onRatio={setRatio}
+            />
+          )}
+          {!workspace && live && <p className="empty muted">No workspaces. Start one with perch.</p>}
+        </div>
       </section>
     </div>
   );
 }
 
-function StatusLine({ status }: { status: Status }) {
+export function StatusLine({ status }: { status: Status }) {
   switch (status.kind) {
     case "live":
       return <span className="status live">connected</span>;

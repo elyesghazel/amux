@@ -118,6 +118,8 @@ pub struct Session {
     pub osc_title: Option<String>,
     pub cwd: Option<PathBuf>,
     pub branch: Option<String>,
+    /// Git repository root, the main one for a linked worktree.
+    pub project: Option<PathBuf>,
     /// Name of the foreground process (claude, vim, fish, ...)
     pub fg: String,
     pub ring: Option<Ring>,
@@ -246,6 +248,7 @@ impl Session {
             osc_title: None,
             cwd: spec.cwd.map(Path::to_path_buf),
             branch: None,
+            project: None,
             fg: String::new(),
             ring: None,
             working: false,
@@ -451,7 +454,9 @@ impl Session {
                 self.cwd = Some(cwd);
             }
         }
-        self.branch = self.cwd.as_deref().and_then(git_branch);
+        let (branch, project) = self.cwd.as_deref().and_then(git_info).unzip();
+        self.branch = branch;
+        self.project = project;
     }
 
     /// The last `n` non-empty-trailing lines of the visible screen, as text.
@@ -492,6 +497,7 @@ impl Session {
             name: self.label.clone(),
             cwd: self.cwd.clone(),
             branch: self.branch.clone(),
+            project: self.project.clone(),
             fg: self.fg.clone(),
             ring: self.ring.clone(),
             working: self.working,
@@ -518,12 +524,16 @@ impl Session {
     }
 }
 
-fn git_branch(start: &Path) -> Option<String> {
+/// The branch (or short commit) checked out at `start` and the repository
+/// root; for a linked worktree the root of the repository it belongs to.
+fn git_info(start: &Path) -> Option<(String, PathBuf)> {
     let mut dir = Some(start);
     while let Some(d) = dir {
         let dotgit = d.join(".git");
-        let head = if dotgit.is_dir() {
-            std::fs::read_to_string(dotgit.join("HEAD")).ok()
+        let found = if dotgit.is_dir() {
+            std::fs::read_to_string(dotgit.join("HEAD"))
+                .ok()
+                .map(|head| (head, d.to_path_buf()))
         } else if dotgit.is_file() {
             // worktree: "gitdir: /path/to/.git/worktrees/x"
             let txt = std::fs::read_to_string(&dotgit).ok()?;
@@ -533,16 +543,26 @@ fn git_branch(start: &Path) -> Option<String> {
             } else {
                 d.join(gd)
             };
-            std::fs::read_to_string(gd.join("HEAD")).ok()
+            let main = gd
+                .parent()
+                .filter(|p| p.ends_with("worktrees"))
+                .and_then(Path::parent)
+                .filter(|p| p.file_name().is_some_and(|n| n == ".git"))
+                .and_then(Path::parent)
+                .map_or_else(|| d.to_path_buf(), Path::to_path_buf);
+            std::fs::read_to_string(gd.join("HEAD"))
+                .ok()
+                .map(|head| (head, main))
         } else {
             None
         };
-        if let Some(h) = head {
+        if let Some((h, root)) = found {
             let h = h.trim();
-            return Some(match h.strip_prefix("ref: refs/heads/") {
+            let branch = match h.strip_prefix("ref: refs/heads/") {
                 Some(b) => b.to_string(),
                 None => h.chars().take(7).collect(),
-            });
+            };
+            return Some((branch, root));
         }
         dir = d.parent();
     }
@@ -570,4 +590,33 @@ fn write_screen(screen: &mut vt100::Screen, bytes: &mut Vec<u8>) {
     screen.set_scrollback(0);
     bytes.extend_from_slice(screen.state_formatted().as_bytes());
     screen.set_scrollback(previous);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::git_info;
+
+    #[test]
+    fn git_info_reports_the_main_repository_of_a_worktree() {
+        let root = std::env::temp_dir().join(format!("perch-git-info-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        let gitdir = repo.join(".git/worktrees/feature");
+        std::fs::create_dir_all(&gitdir).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(gitdir.join("HEAD"), "ref: refs/heads/feature\n").unwrap();
+        let tree = root.join("trees/feature");
+        std::fs::create_dir_all(tree.join("src")).unwrap();
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+
+        assert_eq!(
+            git_info(&repo.join("sub")),
+            Some(("main".into(), repo.clone()))
+        );
+        assert_eq!(
+            git_info(&tree.join("src")),
+            Some(("feature".into(), repo.clone()))
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

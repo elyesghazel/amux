@@ -133,6 +133,29 @@ impl Node {
         }
     }
 
+    /// Set the ratio of the split at `path`: one `a` or `b` per step down from
+    /// this node. False when the path does not end on a split.
+    pub fn set_ratio(&mut self, path: &str, ratio: f32) -> bool {
+        if !ratio.is_finite() {
+            return false;
+        }
+        let mut node = self;
+        for step in path.chars() {
+            node = match (node, step) {
+                (Node::Split { a, .. }, 'a') => a,
+                (Node::Split { b, .. }, 'b') => b,
+                _ => return false,
+            };
+        }
+        match node {
+            Node::Split { ratio: r, .. } => {
+                *r = ratio.clamp(0.1, 0.9);
+                true
+            }
+            Node::Leaf(_) => false,
+        }
+    }
+
     /// Move the border of the nearest matching split around `target`.
     pub fn resize(&mut self, target: PaneId, dir: Dir, step: f32) -> bool {
         let want = match dir {
@@ -247,5 +270,34 @@ mod tests {
         n.panes(&mut ps);
         assert_eq!(ps, vec![1, 3]);
         assert!(n.remove(1).unwrap().remove(3).is_none());
+    }
+
+    #[test]
+    fn set_ratio_follows_the_path_and_clamps() {
+        let mut n = Node::Leaf(1);
+        n.split(1, 2, Split::Horizontal);
+        n.split(2, 3, Split::Vertical);
+        let ratio = |n: &Node, path: &str| {
+            let mut node = n;
+            for step in path.chars() {
+                let Node::Split { a, b, .. } = node else {
+                    panic!("leaf")
+                };
+                node = if step == 'a' { a } else { b };
+            }
+            match node {
+                Node::Split { ratio, .. } => *ratio,
+                Node::Leaf(_) => panic!("leaf"),
+            }
+        };
+        assert!(n.set_ratio("", 0.3));
+        assert!(n.set_ratio("b", 0.95));
+        assert_eq!(ratio(&n, ""), 0.3);
+        assert_eq!(ratio(&n, "b"), 0.9);
+        assert!(!n.set_ratio("a", 0.5), "a leaf has no ratio");
+        assert!(!n.set_ratio("bb", 0.5));
+        assert!(!n.set_ratio("x", 0.5));
+        assert!(!n.set_ratio("", f32::NAN));
+        assert_eq!(ratio(&n, ""), 0.3);
     }
 }

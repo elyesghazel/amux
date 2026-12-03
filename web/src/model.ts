@@ -1,0 +1,128 @@
+// What the UI derives from the daemon's state message: one state per agent,
+// and the project > workspace > agent tree for the sidebar.
+
+import { type PaneId, type PaneMeta, type WorkspaceMeta, leaves } from "./protocol";
+
+export type Activity = "needs" | "working" | "done" | "idle" | "exited";
+
+export const activityLabel: Record<Activity, string> = {
+  needs: "needs you",
+  working: "working",
+  done: "done",
+  idle: "idle",
+  exited: "exited",
+};
+
+/** Most urgent first, for sorting and for a workspace's summary dot. */
+const rank: Record<Activity, number> = { needs: 0, working: 1, done: 2, idle: 3, exited: 4 };
+
+export function activity(pane: PaneMeta): Activity {
+  if (pane.ring?.kind === "attention" || pane.state === "needs_input") return "needs";
+  if (pane.exited !== null || pane.state === "exited") return "exited";
+  if (pane.working || pane.state === "working") return "working";
+  if (pane.ring?.kind === "done" || pane.state === "done") return "done";
+  return "idle";
+}
+
+export function moreUrgent(a: Activity, b: Activity): Activity {
+  return rank[a] <= rank[b] ? a : b;
+}
+
+export function byUrgency(a: Activity, b: Activity): number {
+  return rank[a] - rank[b];
+}
+
+export function basename(path: string): string {
+  const trimmed = path.replace(/\/+$/, "");
+  return trimmed.slice(trimmed.lastIndexOf("/") + 1) || trimmed || "/";
+}
+
+export interface AgentNode {
+  pane: PaneMeta;
+  depth: number;
+}
+
+export interface WorkspaceView {
+  ws: WorkspaceMeta;
+  label: string;
+  activity: Activity;
+  /** Panes in layout order, each sub-agent right below its parent. */
+  agents: AgentNode[];
+}
+
+export interface ProjectView {
+  key: string;
+  label: string;
+  title: string;
+  workspaces: WorkspaceView[];
+}
+
+/** Like the TUI's `workspace_name`: the given name, else the folder of the
+ * focused pane, else its title. */
+export function workspaceLabel(ws: WorkspaceMeta, index: number, panes: Map<PaneId, PaneMeta>) {
+  if (ws.name) return ws.name;
+  const pane = panes.get(ws.focus) ?? panes.get(leaves(ws.root)[0]);
+  if (!pane) return `workspace ${index + 1}`;
+  if (pane.cwd) return basename(pane.cwd);
+  return pane.title;
+}
+
+function treeOrder(ids: PaneId[], panes: Map<PaneId, PaneMeta>): AgentNode[] {
+  const here = new Set(ids);
+  const children = new Map<PaneId, PaneId[]>();
+  const roots: PaneId[] = [];
+  for (const id of ids) {
+    const parent = panes.get(id)!.parent;
+    if (parent !== null && here.has(parent) && parent !== id) {
+      children.set(parent, [...(children.get(parent) ?? []), id]);
+    } else {
+      roots.push(id);
+    }
+  }
+  const out: AgentNode[] = [];
+  const seen = new Set<PaneId>();
+  const visit = (id: PaneId, depth: number) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    out.push({ pane: panes.get(id)!, depth });
+    for (const child of children.get(id) ?? []) visit(child, depth + 1);
+  };
+  roots.forEach((id) => visit(id, 0));
+  // A parent cycle would leave panes out; show them flat rather than lose them.
+  ids.forEach((id) => visit(id, 0));
+  return out;
+}
+
+export function buildTree(workspaces: WorkspaceMeta[], panes: Map<PaneId, PaneMeta>): ProjectView[] {
+  const projects = new Map<string, ProjectView>();
+  workspaces.forEach((ws, index) => {
+    const ids = leaves(ws.root).filter((id) => panes.has(id));
+    const agents = treeOrder(ids, panes);
+    const lead = agents.find((a) => a.pane.id === ws.focus && a.depth === 0)?.pane ?? agents[0]?.pane;
+    const root = lead?.project ?? null;
+    const key = root ?? "";
+    let project = projects.get(key);
+    if (!project) {
+      project = {
+        key,
+        label: root ? basename(root) : "other",
+        title: root ?? "Workspaces outside a git repository",
+        workspaces: [],
+      };
+      projects.set(key, project);
+    }
+    project.workspaces.push({
+      ws,
+      label: workspaceLabel(ws, index, panes),
+      activity: agents.reduce<Activity>((acc, a) => moreUrgent(acc, activity(a.pane)), "exited"),
+      agents,
+    });
+  });
+  // Projects keep the daemon's workspace order; "other" goes last.
+  return [...projects.values()].sort((a, b) => Number(a.key === "") - Number(b.key === ""));
+}
+
+/** The workspace that holds `pane`. */
+export function workspaceOf(workspaces: WorkspaceMeta[], pane: PaneId): WorkspaceMeta | undefined {
+  return workspaces.find((w) => leaves(w.root).includes(pane));
+}

@@ -114,6 +114,7 @@ mod tests {
             name: None,
             cwd: None,
             branch: None,
+            project: None,
             fg: String::new(),
             ring: None,
             working: false,

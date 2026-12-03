@@ -68,12 +68,13 @@ WebSocket everywhere: tokio-tungstenite over a `UnixStream` locally, axum on TCP
   - `subscribe{panes:[{id, resume?:{epoch, offset}}]}`, `unsubscribe`
   - `resize_report{ws, area, panes:[{id, rows, cols}]}`
   - `focus{pane, window_focused}`, `ack_ring{pane}`
-  - `cmd{op: new_workspace|split|close|rename|resize_split|zoom_hint|launch}`
+  - `cmd{op: new_workspace|split|close|rename|resize_split|set_ratio|zoom_hint|launch}`; `set_ratio{ws, path, ratio}` sets one split's ratio for drag-to-resize, `path` walking from the workspace root with one `a` or `b` per step (ratio clamped to 0.1..0.9, an unknown workspace or a path that doesn't end on a split is an error reply)
   - `request{id, req: proto::Request}`: the existing spawn/list/read/send/close/notify
   - `config_get`, `config_set`
 - Daemon to client:
   - `welcome{proto, version, env, client_id}`
   - `state{rev, workspaces:[{name, root: Node}], panes:[PaneMeta]}`, then `patch{rev, ...}`. A gap in `rev` means the client re-requests `state`.
+    - `PaneMeta.project` (optional, left out when unknown): the git repository root of the pane's cwd, for a linked worktree the main repository's root. The web sidebar groups workspaces by it. Clients ignore fields they don't know, so new optional fields stay compatible both ways.
   - `ring{pane, kind, title, message}`: each client picks how to show it (OSC for the TUI, native for Tauri, the Notification API on the web).
   - `snapshot_begin{pane, epoch, offset, rows, cols}`, `size{pane, rows, cols, epoch, owner}`
   - `reply{id, ...}`, `error`
