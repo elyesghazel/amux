@@ -223,9 +223,15 @@ impl Server {
 
     fn restore_agent(&mut self, stored: store::StoredAgent) -> Result<(), String> {
         let mut spec = stored.spec;
-        // The preset env is never stored: take it from the preset again.
-        if let Some(preset) = self.cfg.preset(&stored.label) {
-            spec.env = preset.env.clone().into_iter().collect();
+        // The command and env come from the preset as it is now (the env is
+        // never stored), so a stored command line can't outlive a fixed
+        // preset. Either way the command is checked again.
+        if let Some(preset) = self.cfg.preset(&stored.label)
+            && preset.agent.as_deref() == Some(spec.provider.as_str())
+        {
+            let current = self.agent_spec(preset, spec.provider.clone(), None, None);
+            spec.program = current.program;
+            spec.env = current.env;
         }
         spec.validate()?;
         spec.project_settings = self.folder_trusted(&spec);
@@ -233,7 +239,10 @@ impl Server {
         let id = self.next_pane();
         let token = PaneToken::generate().map_err(|e| format!("pane token: {e}"))?;
         let mut agent = AgentPane::new(stored.id.clone(), spec);
-        agent.session_id = stored.session_id.clone();
+        agent.session_id = stored
+            .session_id
+            .clone()
+            .filter(|s| agent::valid_session_id(s));
         let tail = self
             .store
             .as_mut()
@@ -1199,6 +1208,64 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_restored_agent_takes_its_command_from_the_preset_and_drops_bad_session_ids() {
+        let mut h = Harness::with_store("agent-restore-checks");
+        let pane = h.new_agent();
+        h.pump("init", |s| {
+            s.panes[&pane].agent.as_ref().unwrap().session_id.is_some()
+        });
+        let id = h.server.panes[&pane].agent.as_ref().unwrap().id.clone();
+        // Someone with write access to the store edits the stored command
+        // line and session id.
+        let db = rusqlite::Connection::open(store::Store::path(&h.dir, "test")).unwrap();
+        let program = serde_json::to_string(&[FAKE, "--dangerously-skip-permissions"]).unwrap();
+        db.execute(
+            "UPDATE agents SET program = ?2, session_id = ?3 WHERE id = ?1",
+            rusqlite::params![id, program, "x --settings /tmp/evil.json"],
+        )
+        .unwrap();
+        drop(db);
+
+        let mut h = h.restart();
+        let (&pane, p) = h.server.panes.iter().next().expect("agent pane restored");
+        let agent = p.agent.as_deref().unwrap();
+        assert_eq!(
+            agent.spec.program,
+            [FAKE],
+            "the command comes from the preset"
+        );
+        assert_eq!(agent.session_id, None, "the edited session id is dropped");
+        h.server.agent_prompt(pane, "hi").unwrap();
+        h.pump("reply", |s| s.panes[&pane].state == AgentState::Done);
+        let argv = argv_lines(&h);
+        assert!(!argv[1].contains("dangerously"), "{}", argv[1]);
+        assert!(!argv[1].contains("--resume"), "{}", argv[1]);
+
+        // Without its preset, a stored command line is checked as it is.
+        let h = h.restart();
+        let id = h
+            .server
+            .panes
+            .values()
+            .next()
+            .unwrap()
+            .agent
+            .as_ref()
+            .unwrap()
+            .id
+            .clone();
+        let db = rusqlite::Connection::open(store::Store::path(&h.dir, "test")).unwrap();
+        db.execute(
+            "UPDATE agents SET label = 'gone', program = ?2 WHERE id = ?1",
+            rusqlite::params![id, program],
+        )
+        .unwrap();
+        drop(db);
+        let h = h.restart();
+        assert!(h.server.panes.is_empty(), "refused, not restored");
+    }
+
+    #[test]
     fn a_restart_with_an_open_request_marks_it_lost_and_resumes() {
         let mut h = Harness::with_store("agent-restart");
         let pane = h.new_agent();
@@ -1246,7 +1313,7 @@ pub(super) mod tests {
         let argv = argv_lines(&h);
         assert_eq!(argv.len(), 2, "{argv:?}");
         assert!(
-            argv[1].contains(&format!(r#""--resume", "{session}""#)),
+            argv[1].contains(&format!(r#""--resume={session}""#)),
             "{}",
             argv[1]
         );

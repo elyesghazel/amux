@@ -99,6 +99,12 @@ impl AgentSpec {
         if self.program.first().is_none_or(|p| p.is_empty()) {
             return Err("agent command is empty".into());
         }
+        if let Some(arg) = self.program[1..].iter().find(|a| forbidden_arg(a)) {
+            return Err(format!(
+                "agent commands can't carry '{arg}': perch sets the permission mode, prompt tool and \
+                 setting sources itself, and never bypasses permissions"
+            ));
+        }
         if self.permission_mode == "bypassPermissions" {
             return Err("agent panes never run with bypassPermissions".into());
         }
@@ -149,12 +155,40 @@ impl AgentSpec {
             argv.push("--model".into());
             argv.push(model.clone());
         }
-        if let Some(session) = resume {
-            argv.push("--resume".into());
-            argv.push(session.into());
+        // One argument with `=`: an id can never be read as another flag.
+        if let Some(session) = resume.filter(|s| valid_session_id(s)) {
+            argv.push(format!("--resume={session}"));
         }
         argv
     }
+}
+
+/// Arguments a preset's command may not add: they would turn permission
+/// prompts off, answer them some other way, or load settings and MCP servers
+/// perch didn't choose. Checked as `--flag` and `--flag=value`.
+const FORBIDDEN_FLAGS: &[&str] = &[
+    "--permission-mode",
+    "--allowedTools",
+    "--allowed-tools",
+    "--disallowedTools",
+    "--disallowed-tools",
+    "--settings",
+    "--setting-sources",
+    "--mcp-config",
+    "--permission-prompt-tool",
+];
+
+fn forbidden_arg(arg: &str) -> bool {
+    let flag = arg.split_once('=').map_or(arg, |(flag, _)| flag);
+    arg.to_ascii_lowercase().contains("dangerously")
+        || FORBIDDEN_FLAGS.iter().any(|f| f.eq_ignore_ascii_case(flag))
+}
+
+/// Claude's session ids are UUIDs. perch keeps and passes on only ids made of
+/// letters, digits and `-`, at most 64 long, so one from a misbehaving agent
+/// can't become another argument or a path.
+pub fn valid_session_id(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 /// A random id for an agent, stable across daemon restarts.
@@ -450,6 +484,19 @@ impl AgentPane {
         }))
     }
 
+    /// Keep the message's session id when it is a valid one.
+    fn take_session(&mut self, message: &Value, out: &mut Vec<Value>) {
+        match str_at(message, "session_id") {
+            Some(session) if valid_session_id(session) => self.session_id = Some(session.into()),
+            Some(_) => out.push(json!({
+                "kind": "notice",
+                "level": "warn",
+                "text": "the agent reported a session id perch doesn't accept; it won't be resumed",
+            })),
+            None => {}
+        }
+    }
+
     /// Turn one message from the agent into events.
     pub fn ingest(&mut self, message: Value) -> Vec<Value> {
         let mut out = Vec::new();
@@ -457,9 +504,7 @@ impl AgentPane {
         match kind {
             "system" => match str_at(&message, "subtype") {
                 Some("init") => {
-                    if let Some(session) = str_at(&message, "session_id") {
-                        self.session_id = Some(clip(session, 200));
-                    }
+                    self.take_session(&message, &mut out);
                     self.model = str_at(&message, "model").map(|m| clip(m, 100));
                     out.push(json!({
                         "kind": "session",
@@ -508,9 +553,7 @@ impl AgentPane {
             }
             "result" => {
                 self.busy = false;
-                if let Some(session) = str_at(&message, "session_id") {
-                    self.session_id = Some(clip(session, 200));
-                }
+                self.take_session(&message, &mut out);
                 out.push(json!({
                     "kind": "turn_end",
                     "subtype": str_at(&message, "subtype").map(|s| clip(s, 100)),
@@ -1187,7 +1230,7 @@ mod tests {
             "{joined}"
         );
         assert!(joined.contains("--permission-mode default"), "{joined}");
-        assert!(joined.ends_with("--model haiku --resume abc"), "{joined}");
+        assert!(joined.ends_with("--model haiku --resume=abc"), "{joined}");
         assert!(!joined.contains("bypass"));
         let mut bad = spec.clone();
         bad.permission_mode = "bypassPermissions".into();
@@ -1201,6 +1244,89 @@ mod tests {
         bad.provider = "codex".into();
         assert!(bad.validate().is_err());
         assert!(spec.validate().is_ok());
+    }
+
+    #[test]
+    fn preset_commands_cannot_weaken_permission_prompts() {
+        let with = |arg: &str| AgentSpec {
+            program: vec!["claude".into(), arg.into()],
+            ..agent().spec.clone()
+        };
+        for arg in [
+            "--dangerously-skip-permissions",
+            "--allow-dangerously-skip-permissions",
+            "--DANGEROUSLY-skip-permissions",
+            "--permission-mode",
+            "--permission-mode=bypassPermissions",
+            "--allowedTools",
+            "--allowed-tools=Bash",
+            "--disallowedTools",
+            "--settings",
+            "--settings=/tmp/x.json",
+            "--setting-sources=project",
+            "--mcp-config",
+            "--permission-prompt-tool=mcp__x__y",
+        ] {
+            let err = with(arg).validate().unwrap_err();
+            assert!(err.contains(arg), "{arg}: {err}");
+        }
+        for arg in [
+            "--verbose",
+            "--add-dir=/srv",
+            "--append-system-prompt",
+            "--settingsx",
+        ] {
+            assert!(with(arg).validate().is_ok(), "{arg}");
+        }
+    }
+
+    #[test]
+    fn only_plain_session_ids_are_kept_and_resumed() {
+        for good in [
+            "0b9e1f3c-5c62-4ad5-9d3b-6a3f2a8e1c11",
+            "abc",
+            &"a".repeat(64),
+        ] {
+            assert!(valid_session_id(good), "{good}");
+        }
+        for bad in [
+            "",
+            "-x x",
+            "a/../b",
+            "a b",
+            "a;b",
+            "a\nb",
+            &"a".repeat(65),
+            "ä",
+        ] {
+            assert!(!valid_session_id(bad), "{bad}");
+        }
+        // Even an id that looks like a flag stays one argument.
+        let spec = agent().spec.clone();
+        assert_eq!(
+            spec.argv(Some("--model")).last().unwrap(),
+            "--resume=--model"
+        );
+        assert!(
+            !spec
+                .argv(Some("a b"))
+                .iter()
+                .any(|a| a.starts_with("--resume"))
+        );
+
+        let mut agent = agent();
+        let events =
+            agent.ingest(json!({"type": "system", "subtype": "init", "session_id": "../../etc x"}));
+        assert_eq!(agent.session_id, None);
+        assert_eq!(events[0]["level"], "warn");
+        agent.ingest(json!({"type": "result", "session_id": "good-1"}));
+        assert_eq!(agent.session_id.as_deref(), Some("good-1"));
+        agent.ingest(json!({"type": "result", "session_id": "bad id"}));
+        assert_eq!(
+            agent.session_id.as_deref(),
+            Some("good-1"),
+            "a bad id never replaces a good one"
+        );
     }
 
     #[test]

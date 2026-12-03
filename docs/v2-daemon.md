@@ -131,7 +131,13 @@ only that agent.
   trusted; to untrust, edit the file.
 - Config: a preset with `agent = "claude"` (plus optional `model`, `permission_mode`) starts an agent pane
   wherever a preset is used (`new_workspace`, `split`, `perch spawn --preset`). The default config has
-  `claude-agent`.
+  `claude-agent`. Its `command` may add arguments, but none that perch sets or that weaken prompting: an
+  argument containing `dangerously`, or `--permission-mode`, `--allowedTools`/`--allowed-tools`,
+  `--disallowedTools`/`--disallowed-tools`, `--settings`, `--setting-sources`, `--mcp-config` or
+  `--permission-prompt-tool` (alone or as `--flag=value`), makes the start fail with an error.
+- Session ids: perch keeps an agent's session id only when it matches `^[A-Za-z0-9-]{1,64}$` (Claude's are
+  UUIDs), when it comes from the agent, when it is stored and when it is read back. Another id gets a
+  warning notice and is not resumed. It is passed as one argument, `--resume=<id>`.
 - `PaneMeta.agent` (left out for terminal panes): `{id, provider, session_id?, model?, permission_mode,
   last_event, untrusted?, busy, running, pending:[{request_id, number, tool_use_id, tool_name, description, input, blocked_path,
   suggestions, event, truncated?, needs_review?}]}`. `number` counts the agent's requests from 1 (the
@@ -146,7 +152,7 @@ only that agent.
     workspace.
   - `cmd{op:"trust_folder", pane}`: see trusted folders above.
   - `cmd{op:"agent_prompt", pane, text}` (at most 64 KiB), `cmd{op:"agent_interrupt", pane}`. A prompt to an
-    agent whose process ended starts it again with `--resume <session_id>`. `request{op:"send"}` with
+    agent whose process ended starts it again with `--resume=<session_id>`. `request{op:"send"}` with
     `enter:true` to an agent pane is a prompt too.
   - `cmd{op:"agent_answer", pane, request_id, tool_use_id?, decision:"allow"|"deny"|"always", suggestion?,
     message?, full_view?}` answers an open permission request. It is a command, so view devices are refused (`view-only
@@ -213,8 +219,10 @@ only that agent.
 - Daemon restart: the agent panes that were open come back (each in its own workspace) with their history
   and ids. Their processes died with the old daemon, so each open permission request gets a
   `decision{behavior:"lost"}` event and the pane rings. An agent that was waiting on a request starts again
-  right away with `--resume <session_id>`; the others start on their next prompt. Closing a pane marks its
-  agent closed, so it doesn't come back.
+  right away with `--resume=<session_id>`; the others start on their next prompt. Closing a pane marks its
+  agent closed, so it doesn't come back. A restored agent takes its command and env from its preset as it
+  is now (when the preset still exists and is an agent preset), not from the store, and its command is
+  checked again like a new one; an agent that fails the check is not restored.
 
 ## 4. CLI, hooks, MCP
 

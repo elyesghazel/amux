@@ -145,6 +145,7 @@ impl Store {
     }
 
     pub fn set_session(&mut self, agent: &str, session: Option<&str>) {
+        let session = session.filter(|s| super::agent::valid_session_id(s));
         let result = self.db.execute(
             "UPDATE agents SET session_id = ?2 WHERE id = ?1",
             params![agent, session],

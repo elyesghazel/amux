@@ -6,7 +6,12 @@ import json, os, sys, uuid
 
 args = sys.argv[1:]
 def arg(flag):
-    return args[args.index(flag) + 1] if flag in args else None
+    for i, a in enumerate(args):
+        if a.startswith(flag + "="):
+            return a.split("=", 1)[1]
+        if a == flag:
+            return args[i + 1]
+    return None
 
 log = os.environ.get("FAKE_CLAUDE_LOG")
 def record(entry):
