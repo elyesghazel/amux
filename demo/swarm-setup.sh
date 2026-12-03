@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Throwaway HOME for the swarm demo: a small project with three buggy files and
-# an amux config whose claude preset uses $CLAUDE_CONFIG_DIR (if set).
-# Usage: demo/swarm-setup.sh /tmp/amuxdemo
+# an perch config whose claude preset uses $CLAUDE_CONFIG_DIR (if set).
+# Usage: demo/swarm-setup.sh /tmp/perchdemo
 set -e
 H=${1:?demohome}
-rm -rf "$H"; mkdir -p "$H/.config/amux" "$H/projects/shop/src"
+rm -rf "$H"; mkdir -p "$H/.config/perch" "$H/projects/shop/src"
 cd "$H/projects/shop"
 cat > src/cart.js <<'JS'
 export function total(items, discount = 0) {
@@ -45,5 +45,5 @@ git -c user.name=demo -c user.email=demo@example.com commit -qm "shop"
   echo 'command = ["claude"]'
   echo 'claude_hooks = true'
   [ -n "${CLAUDE_CONFIG_DIR:-}" ] && echo "env = { CLAUDE_CONFIG_DIR = \"$CLAUDE_CONFIG_DIR\" }"
-} > "$H/.config/amux/config.toml"
+} > "$H/.config/perch/config.toml"
 printf 'PS1="\\[\\e[2m\\]\\w\\[\\e[0m\\] \\$ "\n' > "$H/.bashrc"

@@ -1,6 +1,6 @@
-//! Control socket. `amux notify`, agent hooks, `amux spawn/ls/read/...` and the
-//! `amux mcp` tool server all talk to the running amux through it. Its path is
-//! exported to every pane as AMUX_SOCKET, the pane's id as AMUX_PANE.
+//! Control socket. `perch notify`, agent hooks, `perch spawn/ls/read/...` and the
+//! `perch mcp` tool server all talk to the running perch through it. Its path is
+//! exported to every pane as PERCH_SOCKET, the pane's id as PERCH_PANE.
 //!
 //! One JSON request per connection, one JSON reply line back.
 
@@ -35,7 +35,7 @@ pub fn selected_env() -> Result<String> {
     let env = ENV_OVERRIDE
         .get()
         .cloned()
-        .or_else(|| std::env::var("AMUX_ENV").ok())
+        .or_else(|| crate::compat::env_var("ENV"))
         .unwrap_or_else(|| "default".into());
     validate_env(&env)?;
     Ok(env)
@@ -57,8 +57,8 @@ pub fn socket_path(env: &str) -> PathBuf {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
-        .map(|path| path.join("amux"))
-        .unwrap_or_else(|| PathBuf::from(format!("/tmp/amux-{}", uid())));
+        .map(|path| path.join("perch"))
+        .unwrap_or_else(|| PathBuf::from(format!("/tmp/perch-{}", uid())));
     dir.join(format!("{env}.sock"))
 }
 
@@ -133,8 +133,8 @@ pub fn connect_or_start(env: &str) -> Result<UnixStream> {
 
     let state_dir = dirs::state_dir()
         .or_else(|| dirs::home_dir().map(|dir| dir.join(".local/state")))
-        .context("cannot find the amux state directory")?
-        .join("amux");
+        .context("cannot find the perch state directory")?
+        .join("perch");
     fs::create_dir_all(&state_dir)?;
     let log_path = state_dir.join(format!("{env}.log"));
     let log = OpenOptions::new()
@@ -145,11 +145,13 @@ pub fn connect_or_start(env: &str) -> Result<UnixStream> {
         .with_context(|| format!("opening {}", log_path.display()))?;
 
     let mut child = Command::new(std::env::current_exe()?);
+    child.args(["serve", "--env", env]);
+    for name in ["SOCKET", "PANE", "PARENT"] {
+        for var in crate::compat::env_names(name) {
+            child.env_remove(var);
+        }
+    }
     child
-        .args(["serve", "--env", env])
-        .env_remove("AMUX_SOCKET")
-        .env_remove("AMUX_PANE")
-        .env_remove("AMUX_PARENT")
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
@@ -162,7 +164,7 @@ pub fn connect_or_start(env: &str) -> Result<UnixStream> {
             Ok(())
         });
     }
-    let mut child = child.spawn().context("starting amux serve")?;
+    let mut child = child.spawn().context("starting perch serve")?;
     let deadline = Instant::now() + START_TIMEOUT;
     loop {
         if let Some(stream) = connect(&path)? {
@@ -176,7 +178,7 @@ pub fn connect_or_start(env: &str) -> Result<UnixStream> {
         // starts. Give that listener the same readiness window.
         if Instant::now() >= deadline {
             let _ = child.try_wait();
-            bail!("amux serve did not start (see {})", log_path.display());
+            bail!("perch serve did not start (see {})", log_path.display());
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -184,7 +186,7 @@ pub fn connect_or_start(env: &str) -> Result<UnixStream> {
 
 fn request_path() -> Result<PathBuf> {
     if ENV_OVERRIDE.get().is_none()
-        && let Some(path) = std::env::var_os("AMUX_SOCKET")
+        && let Some(path) = crate::compat::env_var_os("SOCKET")
     {
         return Ok(PathBuf::from(path));
     }
@@ -220,7 +222,7 @@ pub fn request_at(path: &Path, req: &Request) -> Result<Value> {
     Ok(v)
 }
 
-/// Ring a pane. Sent as a bare message (no "op"), which every amux version
+/// Ring a pane. Sent as a bare message (no "op"), which every perch version
 /// understands, so hooks keep working in sessions started with an older binary.
 pub fn send(msg: &NotifyMsg) -> Result<()> {
     let path = request_path()?;
@@ -238,22 +240,22 @@ pub fn send(msg: &NotifyMsg) -> Result<()> {
     }
 }
 
-/// This process's pane, if it runs inside amux.
+/// This process's pane, if it runs inside perch.
 pub fn own_pane() -> Option<u32> {
     if let Some(env) = ENV_OVERRIDE.get()
-        && std::env::var_os("AMUX_SOCKET").as_deref() != Some(socket_path(env).as_os_str())
+        && crate::compat::env_var_os("SOCKET").as_deref() != Some(socket_path(env).as_os_str())
     {
         return None;
     }
-    std::env::var("AMUX_PANE").ok().and_then(|p| p.parse().ok())
+    crate::compat::env_var("PANE").and_then(|p| p.parse().ok())
 }
 
-/// `amux notify --hook`: map a Claude Code hook payload (JSON on stdin) to a ring.
-/// Always exits quietly outside amux, so a globally installed hook is harmless.
+/// `perch notify --hook`: map a Claude Code hook payload (JSON on stdin) to a ring.
+/// Always exits quietly outside perch, so a globally installed hook is harmless.
 pub fn notify_from_hook() -> Result<()> {
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
-    if std::env::var("AMUX_SOCKET").is_err() {
+    if crate::compat::env_var("SOCKET").is_none() {
         return Ok(());
     }
     let v: serde_json::Value = serde_json::from_str(&input).unwrap_or(serde_json::Value::Null);

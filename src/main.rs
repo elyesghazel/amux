@@ -5,6 +5,8 @@ mod auth;
 #[cfg(unix)]
 mod cli;
 #[cfg(unix)]
+mod compat;
+#[cfg(unix)]
 mod config;
 #[cfg(unix)]
 mod event;
@@ -70,50 +72,50 @@ use crate::proto::ServerMsg;
 
 #[cfg(unix)]
 const HELP: &str = "\
-amux - a terminal multiplexer for coding agents
+perch - a terminal multiplexer for coding agents
 
 usage:
-  amux [-L ENV] [PRESET]     attach, starting PRESET if the server is empty
-  amux -- CMD [ARGS...]      attach, running CMD if the server is empty
-  amux serve [--env ENV]     run the daemon in the foreground
-  amux kill-server [-L ENV]  stop the daemon and close its panes
-  amux --show-keys ...       caption every hotkey you press (for demos)
+  perch [-L ENV] [PRESET]     attach, starting PRESET if the server is empty
+  perch -- CMD [ARGS...]      attach, running CMD if the server is empty
+  perch serve [--env ENV]     run the daemon in the foreground
+  perch kill-server [-L ENV]  stop the daemon and close its panes
+  perch --show-keys ...       caption every hotkey you press (for demos)
 
 agents:
-  amux spawn [OPTS] TASK     start an agent in a new pane, prints its id
+  perch spawn [OPTS] TASK     start an agent in a new pane, prints its id
       -n NAME  -p PRESET  --cwd DIR  -c 'SHELL CMD'  -w (own workspace)
-  amux ls [--json]           panes with agent state
-  amux wait [IDS] [--any] [--timeout S]
+  perch ls [--json]           panes with agent state
+  perch wait [IDS] [--any] [--timeout S]
                              block until agents are done or need input
-  amux read ID [--reply] [--lines N]
+  perch read ID [--reply] [--lines N]
                              an agent's screen, or its last reply
-  amux send ID TEXT [--no-enter]
-  amux close ID
-  amux mcp                   MCP server with these as tools (Claude panes get
+  perch send ID TEXT [--no-enter]
+  perch close ID
+  perch mcp                   MCP server with these as tools (Claude panes get
                              it automatically)
 
-  amux notify [OPTS] [MSG]   ring the pane this runs in
+  perch notify [OPTS] [MSG]   ring the pane this runs in
       --done                 green \"finished\" ring instead of attention
       --working | --clear    mark the pane busy / clear its ring
       --hook                 read a Claude Code hook payload from stdin
-  amux hooks claude          print Claude Code hook settings (paste into
+  perch hooks claude          print Claude Code hook settings (paste into
                              ~/.claude/settings.json to ring from any claude)
-  amux config [path|default] show the config path or print the defaults
-  amux --version
+  perch config [path|default] show the config path or print the defaults
+  perch --version
 
 inside: prefix (ctrl+b) then ? for keys, d to detach, a to launch an agent.
 ";
 
 #[cfg(not(unix))]
 fn main() {
-    eprintln!("amux requires Unix");
+    eprintln!("perch requires Unix");
     std::process::exit(1);
 }
 
 #[cfg(unix)]
 fn main() {
     if let Err(e) = real_main() {
-        eprintln!("amux: {e:#}");
+        eprintln!("perch: {e:#}");
         std::process::exit(1);
     }
 }
@@ -139,7 +141,7 @@ fn real_main() -> Result<()> {
             return Ok(());
         }
         Some("-V" | "--version") => {
-            println!("amux {}", env!("CARGO_PKG_VERSION"));
+            println!("perch {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
         Some("serve") => {
@@ -149,7 +151,7 @@ fn real_main() -> Result<()> {
                     ipc::validate_env(env)?;
                     env.clone()
                 }
-                _ => anyhow::bail!("usage: amux serve [--env ENV]"),
+                _ => anyhow::bail!("usage: perch serve [--env ENV]"),
             };
             return server::serve(env);
         }
@@ -160,7 +162,7 @@ fn real_main() -> Result<()> {
                     ipc::validate_env(env)?;
                     env.clone()
                 }
-                _ => anyhow::bail!("usage: amux kill-server [-L ENV]"),
+                _ => anyhow::bail!("usage: perch kill-server [-L ENV]"),
             };
             ipc::request_at(&ipc::socket_path(&env), &Request::KillServer)?;
             return Ok(());

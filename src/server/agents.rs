@@ -1,6 +1,6 @@
-//! Agents driving amux: spawning visible sub-agents, listing them, reading
+//! Agents driving perch: spawning visible sub-agents, listing them, reading
 //! their screens and replies, typing into them, closing them. Reached through
-//! the control socket (`amux spawn/ls/read/send/close` and the `amux mcp` tools).
+//! the control socket (`perch spawn/ls/read/send/close` and the `perch mcp` tools).
 
 use serde_json::{Value, json};
 
@@ -15,7 +15,7 @@ fn err(msg: impl Into<String>) -> Value {
 impl Server {
     pub fn request(&mut self, req: Request) -> Value {
         match req {
-            Request::KillServer => err("use amux kill-server to stop the daemon"),
+            Request::KillServer => err("use perch kill-server to stop the daemon"),
             Request::Notify(m) => {
                 self.notify(m);
                 json!({ "ok": true })

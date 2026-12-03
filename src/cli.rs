@@ -1,4 +1,4 @@
-//! `amux spawn / ls / read / send / wait / close`: drive the amux you run in
+//! `perch spawn / ls / read / send / wait / close`: drive the perch you run in
 //! from a shell or script. The MCP tools use the same functions.
 
 use std::time::{Duration, Instant};

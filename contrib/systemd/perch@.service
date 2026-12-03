@@ -1,9 +1,9 @@
 [Unit]
-Description=amux daemon (default environment)
+Description=perch daemon (%i environment)
 
 [Service]
 Type=exec
-ExecStart=%h/.local/bin/amux serve --env default
+ExecStart=%h/.local/bin/perch serve --env %i
 Restart=on-failure
 # Stop the daemon and all pane processes when the unit stops.
 KillMode=control-group

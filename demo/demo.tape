@@ -1,4 +1,4 @@
-# Record with: demo/setup.sh /tmp/amuxdemo && vhs demo/demo.tape
+# Record with: demo/setup.sh /tmp/perchdemo && vhs demo/demo.tape
 Output assets/demo.gif
 
 Set Shell bash
@@ -11,13 +11,13 @@ Set Theme "Catppuccin Mocha"
 Set WindowBar Colorful
 
 Hide
-Type "export HOME=/tmp/amuxdemo SHELL=/bin/bash && source ~/.bashrc && cd ~/projects/api && clear"
+Type "export HOME=/tmp/perchdemo SHELL=/bin/bash && source ~/.bashrc && cd ~/projects/api && clear"
 Enter
 Sleep 500ms
 Show
 
-# start amux with an agent in the first workspace
-Type "amux --show-keys claude"
+# start perch with an agent in the first workspace
+Type "perch --show-keys claude"
 Sleep 400ms
 Enter
 Sleep 1s

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Scripted stand-in for an agent CLI, used only to record the demo GIF.
-# Installed as "claude" in the demo PATH so amux treats it like the real one.
+# Installed as "claude" in the demo PATH so perch treats it like the real one.
 dim=$'\e[2m'; b=$'\e[1m'; r=$'\e[0m'; or=$'\e[38;5;209m'; gr=$'\e[32m'; bl=$'\e[34m'; yl=$'\e[33m'
 say() { printf '%s\n' "$*"; sleep "${2:-0.35}"; }
 line() { printf '%s\n' "$1"; sleep "${2:-0.4}"; }
@@ -14,7 +14,7 @@ printf '%s✻%s %sagent%s  %s%s%s\n\n' "$or" "$r" "$b" "$r" "$dim" "${PWD/#$HOME
 printf '%s>%s ' "$b" "$r"
 read -r task
 echo
-amux notify --working
+perch notify --working
 case "$task" in
   *navbar*)
     line "${bl}●${r} Read ${b}src/components/Navbar.tsx${r}"
@@ -24,15 +24,15 @@ case "$task" in
     spin 1 "Thinking"
     line ""
     line "${yl}?${r} Run ${b}npm test${r} ?  ${dim}[y/n]${r}"
-    amux notify "needs permission: Bash(npm test)"
+    perch notify "needs permission: Bash(npm test)"
     read -rsn1 _
-    amux notify --working
+    perch notify --working
     line "${bl}●${r} Bash ${b}npm test${r}"
     spin 2 "Running"
     line "  ${gr}✓ 24 passed${r}"
     line ""
     line "Navbar collapses on mobile, tests green."
-    amux notify --done "navbar is responsive, 24 tests pass"
+    perch notify --done "navbar is responsive, 24 tests pass"
     ;;
   *)
     line "${bl}●${r} Read ${b}src/routes/login.ts${r}"
@@ -46,7 +46,7 @@ case "$task" in
     line "  ${gr}✓ 31 passed${r}"
     line ""
     line "Added a 5 req/min limit per IP on /login."
-    amux notify --done "rate limit on /login done"
+    perch notify --done "rate limit on /login done"
     ;;
 esac
 printf '\n%s>%s ' "$b" "$r"

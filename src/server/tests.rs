@@ -34,7 +34,7 @@ impl TestDaemon {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = PathBuf::from(format!("/tmp/amux-test-{}-{stamp}", std::process::id()));
+        let dir = PathBuf::from(format!("/tmp/perch-test-{}-{stamp}", std::process::id()));
         let socket = dir.join("test.sock");
         let path = socket.clone();
         let cfg = configure(&dir);
@@ -156,7 +156,7 @@ fn notification_daemon() -> TestDaemon {
         std::fs::write(
             &script,
             r#"cd -- "$(dirname -- "$0")" || exit 1
-printf '%s\n' "$AMUX_TITLE" "$AMUX_MESSAGE" "$AMUX_RING_KIND" "$AMUX_PANE" "$AMUX_WORKSPACE" > ring.tmp &&
+printf '%s\n' "$PERCH_TITLE" "$PERCH_MESSAGE" "$PERCH_RING_KIND" "$PERCH_PANE" "$PERCH_WORKSPACE" > ring.tmp &&
     mv ring.tmp ring.env
 "#,
         )
@@ -198,7 +198,7 @@ fn notify_command_delivers_ring_without_attached_clients() {
     let daemon = notification_daemon();
     assert_eq!(
         capture_ring(&daemon, "approval needed"),
-        "amux · ring test\napproval needed\nattention\n1\nring test\n"
+        "perch · ring test\napproval needed\nattention\n1\nring test\n"
     );
 }
 

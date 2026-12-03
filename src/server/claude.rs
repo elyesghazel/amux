@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
-/// Claude Code settings that wire its hooks to amux. Passed with `--settings`
+/// Claude Code settings that wire its hooks to perch. Passed with `--settings`
 /// for panes started from a preset with `claude_hooks = true`, or printed by
-/// `amux hooks claude` to paste into ~/.claude/settings.json.
+/// `perch hooks claude` to paste into ~/.claude/settings.json.
 pub fn claude_hooks_json() -> serde_json::Value {
     let cmd = format!("'{}' notify --hook", exe().replace('\'', "'\\''"));
     let hook =
@@ -24,12 +24,12 @@ pub fn claude_hooks_json() -> serde_json::Value {
 fn exe() -> String {
     std::env::current_exe()
         .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| "amux".into())
+        .unwrap_or_else(|_| "perch".into())
 }
 
-/// MCP config that gives a Claude pane the amux tools (`amux mcp` over stdio).
+/// MCP config that gives a Claude pane the perch tools (`perch mcp` over stdio).
 pub fn claude_mcp_json() -> Value {
-    json!({ "mcpServers": { "amux": { "command": exe(), "args": ["mcp"] } } })
+    json!({ "mcpServers": { "perch": { "command": exe(), "args": ["mcp"] } } })
 }
 
 /// Tools that only look, allowed without a prompt. The rest (spawn, send,
@@ -44,7 +44,10 @@ pub fn allowed_tools(ask: bool) -> Vec<String> {
         "close_agent",
     ];
     let n = if ask { 3 } else { all.len() };
-    all[..n].iter().map(|t| format!("mcp__amux__{t}")).collect()
+    all[..n]
+        .iter()
+        .map(|t| format!("mcp__perch__{t}"))
+        .collect()
 }
 
 /// Files handed to Claude panes: `--settings` (hooks + tool permissions) and

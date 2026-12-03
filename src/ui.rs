@@ -223,7 +223,7 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
 
     let rings = app.rings().len();
     let mut header = vec![Span::styled(
-        " amux",
+        " perch",
         Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
     )];
     if rings > 0 {
@@ -815,7 +815,7 @@ fn draw_overlay(f: &mut Frame, app: &App) {
                 "rings: blue = agent needs you, green = agent finished.",
             )));
             lines.push(Line::from(dim(
-                "agents can ring a pane with `amux notify \"msg\"`.",
+                "agents can ring a pane with `perch notify \"msg\"`.",
             )));
             lines.push(Line::from(dim(&format!(
                 "keys live in {}",
@@ -832,7 +832,7 @@ fn draw_overlay(f: &mut Frame, app: &App) {
                     let name = app.views.get(id).map(|p| p.title()).unwrap_or_default();
                     format!("Close '{name}'? Its process is still running.")
                 }
-                Confirm::Quit => "Detach from amux?".to_string(),
+                Confirm::Quit => "Detach from perch?".to_string(),
             };
             let r = popup(area, 52, 5);
             f.render_widget(Clear, r);

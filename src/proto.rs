@@ -292,7 +292,7 @@ pub struct NotifyMsg {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SpawnReq {
-    /// Pane asking (AMUX_PANE of the caller). Becomes the parent.
+    /// Pane asking (PERCH_PANE of the caller). Becomes the parent.
     #[serde(default)]
     pub from: Option<u32>,
     #[serde(default)]

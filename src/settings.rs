@@ -151,7 +151,7 @@ pub const SECTIONS: &[(&str, &[Item])] = &[
                 key: "notify.command",
                 label: "Command",
                 kind: Kind::Text,
-                help: "Run on every ring, gets $AMUX_TITLE $AMUX_MESSAGE. e.g. notify-send \"$AMUX_TITLE\" \"$AMUX_MESSAGE\"",
+                help: "Run on every ring, gets $PERCH_TITLE $PERCH_MESSAGE. e.g. notify-send \"$PERCH_TITLE\" \"$PERCH_MESSAGE\"",
             },
         ],
     ),
@@ -162,7 +162,7 @@ pub const SECTIONS: &[(&str, &[Item])] = &[
                 key: "agents.enabled",
                 label: "Agent tools",
                 kind: Kind::Bool,
-                help: "Claude panes get amux tools to spawn and steer visible sub-agents. New panes only",
+                help: "Claude panes get perch tools to spawn and steer visible sub-agents. New panes only",
             },
             Item {
                 key: "agents.preset",

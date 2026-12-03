@@ -18,29 +18,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
-name = "amux"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64",
- "crossterm",
- "dirs",
- "getrandom 0.3.4",
- "libc",
- "portable-pty",
- "ratatui",
- "serde",
- "serde_json",
- "sha2",
- "subtle",
- "tempfile",
- "toml",
- "tungstenite",
- "unicode-width",
- "vt100",
-]
-
-[[package]]
 name = "anyhow"
 version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -934,6 +911,29 @@ dependencies = [
  "redox_syscall",
  "smallvec",
  "windows-link",
+]
+
+[[package]]
+name = "perch-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "crossterm",
+ "dirs",
+ "getrandom 0.3.4",
+ "libc",
+ "portable-pty",
+ "ratatui",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "toml",
+ "tungstenite",
+ "unicode-width",
+ "vt100",
 ]
 
 [[package]]

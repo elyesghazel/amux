@@ -1,4 +1,4 @@
-//! Config file (~/.config/amux/config.toml). Every field has a default, so an
+//! Config file (~/.config/perch/config.toml). Every field has a default, so an
 //! empty or partial file is fine. The settings overlay writes it back.
 
 use std::collections::BTreeMap;
@@ -94,15 +94,15 @@ pub struct NotifyConfig {
     /// Only forward terminal notifications while the pane is not focused.
     pub only_unfocused: bool,
     /// Optional shell command run by the daemon on every ring, even when detached.
-    /// Gets AMUX_TITLE, AMUX_MESSAGE, AMUX_RING_KIND, AMUX_PANE and AMUX_WORKSPACE.
+    /// Gets PERCH_TITLE, PERCH_MESSAGE, PERCH_RING_KIND, PERCH_PANE and PERCH_WORKSPACE.
     pub command: String,
 }
 
-/// Agents driving amux themselves (the `amux mcp` tools and `amux spawn`).
+/// Agents driving perch themselves (the `perch mcp` tools and `perch spawn`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentsConfig {
-    /// Give Claude panes the amux tools (spawn, list, read, send, wait, close).
+    /// Give Claude panes the perch tools (spawn, list, read, send, wait, close).
     pub enabled: bool,
     /// Preset a spawned agent runs when the caller names none.
     pub preset: String,
@@ -154,7 +154,7 @@ pub struct Preset {
     /// Empty = $SHELL.
     #[serde(default)]
     pub command: Vec<String>,
-    /// Launch claude with amux hooks (`--settings`), so rings come from
+    /// Launch claude with perch hooks (`--settings`), so rings come from
     /// Claude Code itself instead of heuristics.
     #[serde(default)]
     pub claude_hooks: bool,
@@ -346,23 +346,43 @@ impl Default for Theme {
     }
 }
 
+/// Where the config is saved: $PERCH_CONFIG_DIR or ~/.config/perch.
 pub fn config_dir() -> PathBuf {
-    if let Ok(d) = std::env::var("AMUX_CONFIG_DIR") {
+    if let Some(d) = crate::compat::env_var_os("CONFIG_DIR") {
         return PathBuf::from(d);
     }
-    dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("amux")
+    base_config_dir().join("perch")
+}
+
+fn base_config_dir() -> PathBuf {
+    dirs::config_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
 pub fn config_path() -> PathBuf {
     config_dir().join("config.toml")
 }
 
+/// Where the config is read from: like [`config_path`], but falls back to the
+/// legacy dir while the new one does not exist yet.
+fn read_config_path() -> PathBuf {
+    let new = config_dir();
+    if crate::compat::env_var_os("CONFIG_DIR").is_some() {
+        return new.join("config.toml");
+    }
+    let (dir, legacy) = crate::compat::read_config_dir(&base_config_dir(), &new);
+    if legacy {
+        crate::compat::hint_legacy_config(&dir, &new);
+    }
+    dir.join("config.toml")
+}
+
 impl Config {
     pub fn load() -> Result<(Config, Option<String>)> {
-        let path = config_path();
-        match std::fs::read_to_string(&path) {
+        Config::load_from(&read_config_path())
+    }
+
+    pub fn load_from(path: &Path) -> Result<(Config, Option<String>)> {
+        match std::fs::read_to_string(path) {
             Ok(text) => match toml::from_str::<Config>(&text) {
                 Ok(c) => Ok((c, None)),
                 // A broken config should not lock you out: run on defaults, say why.
@@ -376,15 +396,21 @@ impl Config {
         }
     }
 
+    /// Always writes to the new dir, never into a legacy one.
     pub fn save(&self) -> Result<PathBuf> {
         let path = config_path();
-        std::fs::create_dir_all(path.parent().unwrap())?;
+        self.save_to(&path)?;
+        Ok(path)
+    }
+
+    pub fn save_to(&self, path: &Path) -> Result<()> {
+        std::fs::create_dir_all(path.parent().context("config path has no parent")?)?;
         let body = toml::to_string_pretty(self)?;
         std::fs::write(
-            &path,
-            format!("# amux config - edit here or with prefix + s\n\n{body}"),
+            path,
+            format!("# perch config - edit here or with prefix + s\n\n{body}"),
         )?;
-        Ok(path)
+        Ok(())
     }
 
     pub fn preset(&self, name: &str) -> Option<&Preset> {
@@ -447,4 +473,34 @@ pub fn shorten_path(p: &Path) -> String {
         }
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_legacy_config_and_saves_to_new_dir() {
+        let base = tempfile::tempdir().unwrap();
+        let new = base.path().join("perch");
+        let legacy = base.path().join("amux");
+        std::fs::create_dir(&legacy).unwrap();
+        std::fs::write(legacy.join("config.toml"), "default_preset = \"legacy\"\n").unwrap();
+
+        let (dir, is_legacy) = crate::compat::read_config_dir(base.path(), &new);
+        assert!(is_legacy);
+        let (cfg, warning) = Config::load_from(&dir.join("config.toml")).unwrap();
+        assert!(warning.is_none());
+        assert_eq!(cfg.default_preset, "legacy");
+
+        cfg.save_to(&new.join("config.toml")).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(legacy.join("config.toml")).unwrap(),
+            "default_preset = \"legacy\"\n"
+        );
+        let (dir, is_legacy) = crate::compat::read_config_dir(base.path(), &new);
+        assert_eq!((dir.as_path(), is_legacy), (new.as_path(), false));
+        let (cfg, _) = Config::load_from(&dir.join("config.toml")).unwrap();
+        assert_eq!(cfg.default_preset, "legacy");
+    }
 }

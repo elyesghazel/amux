@@ -1,13 +1,17 @@
 [package]
-name = "amux"
+name = "perch-cli"
 version = "0.1.0"
 edition = "2024"
 description = "A terminal multiplexer for coding agents, with notification rings and agents that spawn sub-agents"
 license = "MIT"
-repository = "https://github.com/elyesghazel/amux"
+repository = "https://github.com/elyesghazel/perch"
 readme = "README.md"
 keywords = ["terminal", "multiplexer", "tui", "agents", "claude"]
 categories = ["command-line-utilities"]
+
+[[bin]]
+name = "perch"
+path = "src/main.rs"
 
 [profile.release]
 strip = true

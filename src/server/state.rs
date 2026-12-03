@@ -438,11 +438,11 @@ impl Server {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        env.push(("AMUX_SOCKET".into(), self.socket.display().to_string()));
-        env.push(("AMUX_ENV".into(), self.env.clone()));
-        env.push(("AMUX".into(), "1".into()));
+        env.push(("PERCH_SOCKET".into(), self.socket.display().to_string()));
+        env.push(("PERCH_ENV".into(), self.env.clone()));
+        env.push(("PERCH".into(), "1".into()));
         if let Some(pp) = parent {
-            env.push(("AMUX_PARENT".into(), pp.to_string()));
+            env.push(("PERCH_PARENT".into(), pp.to_string()));
         }
         let id = self.next_pane;
         let label = if command.is_some() {
@@ -710,7 +710,7 @@ impl Server {
             return;
         };
         let workspace = self.ws_name(wi);
-        let title = format!("amux · {workspace}");
+        let title = format!("perch · {workspace}");
         let message = ring.message.clone();
         let cmd = self.cfg.notify.command.trim();
         if !cmd.is_empty() {
@@ -722,11 +722,11 @@ impl Server {
             command
                 .arg("-c")
                 .arg(cmd)
-                .env("AMUX_TITLE", &title)
-                .env("AMUX_MESSAGE", &message)
-                .env("AMUX_RING_KIND", kind)
-                .env("AMUX_PANE", id.to_string())
-                .env("AMUX_WORKSPACE", workspace)
+                .env("PERCH_TITLE", &title)
+                .env("PERCH_MESSAGE", &message)
+                .env("PERCH_RING_KIND", kind)
+                .env("PERCH_PANE", id.to_string())
+                .env("PERCH_WORKSPACE", workspace)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());

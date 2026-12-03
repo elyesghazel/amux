@@ -36,7 +36,7 @@ fn binary_frame(kind: u8, pane: PaneId, offset: u64, bytes: &[u8]) -> Message {
 }
 
 fn binary_parts(frame: &[u8]) -> Result<(u8, PaneId, u64, Vec<u8>)> {
-    ensure!(frame.len() >= HEADER_LEN, "short amux binary header");
+    ensure!(frame.len() >= HEADER_LEN, "short perch binary header");
     let pane = PaneId::from_be_bytes(frame[1..5].try_into().unwrap());
     let offset = u64::from_be_bytes(frame[5..HEADER_LEN].try_into().unwrap());
     Ok((frame[0], pane, offset, frame[HEADER_LEN..].to_vec()))
@@ -104,7 +104,7 @@ pub fn open_client(stream: UnixStream, env: &str) -> Result<(WebSocket<UnixStrea
     socket.send(encode_client(&ClientMsg::Hello {
         proto: PROTOCOL_VERSION,
         kind: "tui".into(),
-        name: "amux".into(),
+        name: "perch".into(),
     })?)?;
     match decode_server(socket.read().context("waiting for daemon welcome")?)? {
         ServerMsg::Welcome {

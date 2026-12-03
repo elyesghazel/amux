@@ -1,6 +1,6 @@
-//! `amux mcp`: an MCP server (JSON-RPC over stdio) that gives an agent tools
-//! to run a swarm of sub-agents in visible amux panes. amux passes it to
-//! Claude panes with `--mcp-config`; any MCP client inside amux can use it.
+//! `perch mcp`: an MCP server (JSON-RPC over stdio) that gives an agent tools
+//! to run a swarm of sub-agents in visible perch panes. perch passes it to
+//! Claude panes with `--mcp-config`; any MCP client inside perch can use it.
 
 use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex};
@@ -13,7 +13,7 @@ use crate::cli;
 use crate::ipc::{self, Request, SpawnReq};
 
 const INSTRUCTIONS: &str = "\
-You run inside amux, a terminal multiplexer the user is watching. These tools \
+You run inside perch, a terminal multiplexer the user is watching. These tools \
 start sub-agents in their own panes next to yours: the user sees them work live \
 and can step in. Use them for independent subtasks that can run in parallel \
 (e.g. one agent per module, per failing test file, per research question).
@@ -34,13 +34,13 @@ fn tools() -> Value {
     json!([
         {
             "name": "spawn_agent",
-            "description": "Start a sub-agent (default: Claude Code) in a new visible amux pane with a task. Returns its pane id right away; the agent works in parallel. Use wait_for_agents to collect results.",
+            "description": "Start a sub-agent (default: Claude Code) in a new visible perch pane with a task. Returns its pane id right away; the agent works in parallel. Use wait_for_agents to collect results.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "task": { "type": "string", "description": "Complete instructions for the agent, sent as its first prompt. Self-contained: it does not see your conversation." },
                     "name": { "type": "string", "description": "Short label shown on its pane and in the sidebar, e.g. 'tests' or 'api-docs'." },
-                    "preset": { "type": "string", "description": "amux preset to run (default from config, usually 'claude'). Other presets e.g. 'codex' if configured." },
+                    "preset": { "type": "string", "description": "perch preset to run (default from config, usually 'claude'). Other presets e.g. 'codex' if configured." },
                     "command": { "type": "string", "description": "Instead of an agent: a shell command to run in the pane (dev server, test watcher). Leave task empty then." },
                     "cwd": { "type": "string", "description": "Working directory. Default: yours." },
                     "placement": { "type": "string", "enum": ["split", "workspace"], "description": "split (default): tile next to you. workspace: its own sidebar tab." }
@@ -49,7 +49,7 @@ fn tools() -> Value {
         },
         {
             "name": "list_agents",
-            "description": "List the agents you spawned with their state (starting, working, done, needs_input, exited) and last message. all=true lists every amux pane.",
+            "description": "List the agents you spawned with their state (starting, working, done, needs_input, exited) and last message. all=true lists every perch pane.",
             "inputSchema": { "type": "object", "properties": { "all": { "type": "boolean" } } }
         },
         {
@@ -204,7 +204,7 @@ fn handle(msg: &Value) -> Option<Value> {
         "initialize" => json!({
             "protocolVersion": params.get("protocolVersion").cloned().unwrap_or(json!("2025-06-18")),
             "capabilities": { "tools": { "listChanged": false } },
-            "serverInfo": { "name": "amux", "version": env!("CARGO_PKG_VERSION") },
+            "serverInfo": { "name": "perch", "version": env!("CARGO_PKG_VERSION") },
             "instructions": INSTRUCTIONS,
         }),
         "ping" => json!({}),
@@ -261,7 +261,7 @@ mod tests {
     fn initialize_and_list_tools() {
         let init = handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}})).unwrap();
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
-        assert_eq!(init["result"]["serverInfo"]["name"], "amux");
+        assert_eq!(init["result"]["serverInfo"]["name"], "perch");
         let list = handle(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).unwrap();
         let names: Vec<&str> = list["result"]["tools"]
             .as_array()

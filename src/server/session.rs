@@ -182,10 +182,12 @@ impl Session {
         }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
-        cmd.env("TERM_PROGRAM", "amux");
+        cmd.env("TERM_PROGRAM", "perch");
         cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
-        cmd.env("AMUX_PANE", id.to_string());
-        cmd.env_remove("AMUX_PARENT");
+        cmd.env("PERCH_PANE", id.to_string());
+        for var in crate::compat::env_names("PARENT") {
+            cmd.env_remove(var);
+        }
         for (k, v) in spec.env {
             cmd.env(k, v);
         }

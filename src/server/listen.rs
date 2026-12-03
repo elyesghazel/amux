@@ -59,7 +59,7 @@ pub fn listen(path: &Path, events: SyncSender<ServerEvent>) -> Result<Listener> 
                 path.display()
             );
             match UnixStream::connect(path) {
-                Ok(_) => anyhow::bail!("amux is already serving {}", path.display()),
+                Ok(_) => anyhow::bail!("perch is already serving {}", path.display()),
                 Err(error) if ipc::daemon_missing(&error) => std::fs::remove_file(path)?,
                 Err(error) => {
                     return Err(error).with_context(|| format!("checking {}", path.display()));
@@ -195,7 +195,7 @@ fn legacy(mut stream: UnixStream, events: &SyncSender<ServerEvent>) -> Result<()
             }
             reply
                 .recv_timeout(Duration::from_secs(10))
-                .unwrap_or_else(|_| json!({"ok": false, "error": "amux did not answer"}))
+                .unwrap_or_else(|_| json!({"ok": false, "error": "perch did not answer"}))
         }
         Err(error) => json!({"ok": false, "error": format!("bad request: {error}")}),
     };

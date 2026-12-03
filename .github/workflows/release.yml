@@ -1,4 +1,4 @@
-# Push a tag like v0.2.0: builds static amux binaries (musl) for x86_64 and
+# Push a tag like v0.2.0: builds static perch binaries (musl) for x86_64 and
 # aarch64 and attaches them to a release, which get.sh downloads.
 name: release
 on:
@@ -18,18 +18,18 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup target add ${{ matrix.arch }}-unknown-linux-musl
       - run: cargo test --locked --release
-      - run: cargo build --locked --release --target ${{ matrix.arch }}-unknown-linux-musl
+      - run: cargo build --locked --release --bin perch --target ${{ matrix.arch }}-unknown-linux-musl
       - name: Pack
         run: |
-          d=amux-${{ matrix.arch }}-linux
+          d=perch-${{ matrix.arch }}-linux
           mkdir $d
-          cp target/${{ matrix.arch }}-unknown-linux-musl/release/amux LICENSE README.md $d/
+          cp target/${{ matrix.arch }}-unknown-linux-musl/release/perch LICENSE README.md $d/
           tar czf $d.tar.gz $d
           sha256sum $d.tar.gz > $d.tar.gz.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: amux-${{ matrix.arch }}
-          path: amux-${{ matrix.arch }}-linux.tar.gz*
+          name: perch-${{ matrix.arch }}
+          path: perch-${{ matrix.arch }}-linux.tar.gz*
   release:
     needs: build
     runs-on: ubuntu-24.04
@@ -40,4 +40,4 @@ jobs:
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" amux-*.tar.gz* --repo "$GITHUB_REPOSITORY" --title "amux ${GITHUB_REF_NAME#v}" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" perch-*.tar.gz* --repo "$GITHUB_REPOSITORY" --title "perch ${GITHUB_REF_NAME#v}" --generate-notes

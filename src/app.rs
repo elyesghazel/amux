@@ -129,7 +129,7 @@ impl Action {
             "scroll_mode" => "scroll back",
             "toggle_sidebar" => "toggle sidebar",
             "help" => "this help",
-            "detach" | "quit" => "detach from amux",
+            "detach" | "quit" => "detach from perch",
             _ => "switch to workspace",
         }
     }

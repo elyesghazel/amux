@@ -37,7 +37,7 @@ enum ServerEvent {
 pub fn serve(env: String) -> Result<()> {
     let (cfg, warning) = Config::load()?;
     if let Some(warning) = warning {
-        eprintln!("amux: {warning}");
+        eprintln!("perch: {warning}");
     }
     let socket = ipc::socket_path(&env);
     serve_at(cfg, env, socket)

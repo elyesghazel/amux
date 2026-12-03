@@ -1,4 +1,4 @@
-# Record with: CLAUDE_CONFIG_DIR=~/.claude demo/swarm-setup.sh /tmp/amuxdemo && vhs demo/swarm.tape
+# Record with: CLAUDE_CONFIG_DIR=~/.claude demo/swarm-setup.sh /tmp/perchdemo && vhs demo/swarm.tape
 # Uses a real Claude Code; the folder must be trusted once beforehand.
 Output assets/swarm.mp4
 
@@ -14,17 +14,17 @@ Set Theme "Catppuccin Mocha"
 Set WindowBar Colorful
 
 Hide
-Type "unset $(env | grep -o '^CLAUDE[A-Z_]*'); export HOME=/tmp/amuxdemo SHELL=/bin/bash && source ~/.bashrc && cd ~/projects/shop && clear"
+Type "unset $(env | grep -o '^CLAUDE[A-Z_]*'); export HOME=/tmp/perchdemo SHELL=/bin/bash && source ~/.bashrc && cd ~/projects/shop && clear"
 Enter
 Sleep 500ms
 Show
 
-Type "amux --show-keys"
+Type "perch --show-keys"
 Sleep 400ms
 Enter
 Sleep 6s
 
-Type "Review src/ for bugs: spawn one amux agent per file (cart, auth, search). Read-only, each replies with a short bug list. Then wait for them and give me one combined list."
+Type "Review src/ for bugs: spawn one perch agent per file (cart, auth, search). Read-only, each replies with a short bug list. Then wait for them and give me one combined list."
 Sleep 500ms
 Enter
 Sleep 36s
