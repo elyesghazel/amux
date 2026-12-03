@@ -13,7 +13,7 @@ export function shortPath(path: string): string {
   return parts.length > 3 ? `…/${parts.slice(-2).join("/")}` : path;
 }
 
-export type DeskView = "panes" | "inbox" | "overview" | "schedules";
+export type DeskView = "panes" | "inbox" | "overview" | "schedules" | "search";
 
 /** A round avatar whose ring shows the state: amber needs you, a turning arc
  * while working, green when done. A chat bubble for agent panes, a prompt for
@@ -91,6 +91,16 @@ export function Sidebar(props: SidebarProps) {
             <span className="faint num">{props.schedules}</span>
           </button>
         )}
+        <button
+          type="button"
+          className="nav-row"
+          data-view="search"
+          aria-current={view === "search" ? "page" : undefined}
+          onClick={() => props.onView(view === "search" ? "panes" : "search")}
+        >
+          <Icon name="chat" />
+          <span className="nav-name">History</span>
+        </button>
       </nav>
       {items.length > 0 && (
         <section className="needs-list" aria-label="Needs you">

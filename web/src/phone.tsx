@@ -8,7 +8,7 @@ import { PaneBox, type PaneHost } from "./panes";
 import type { PaneId, PaneMeta } from "./protocol";
 import { AgentTree } from "./sidebar";
 
-export type PhoneView = "inbox" | "overview" | "schedules" | "agents" | "term";
+export type PhoneView = "inbox" | "overview" | "schedules" | "agents" | "search" | "term";
 
 interface PhoneProps {
   view: PhoneView;
@@ -30,6 +30,7 @@ interface PhoneProps {
   inbox: ReactNode;
   overview: ReactNode;
   schedules: ReactNode;
+  search: ReactNode;
   onPalette(): void;
   banners: ReactNode;
   footer: ReactNode;
@@ -58,6 +59,7 @@ export function Phone(props: PhoneProps) {
     { id: "overview", label: "Overview", icon: "grid" },
     { id: "schedules", label: "Schedules", icon: "clock" },
     { id: "agents", label: "Agents", icon: "users" },
+    { id: "search", label: "History", icon: "chat" },
     { id: "term", label: "Terminal", icon: "term" },
   ];
   const state = current ? activity(current) : "idle";
@@ -66,6 +68,7 @@ export function Phone(props: PhoneProps) {
     overview: "Overview",
     schedules: "Schedules",
     agents: "Agents",
+    search: "History",
     term: "Terminal",
   };
   const menu = (
@@ -104,6 +107,7 @@ export function Phone(props: PhoneProps) {
       {view === "inbox" && props.inbox}
       {view === "overview" && props.overview}
       {view === "schedules" && props.schedules}
+      {view === "search" && props.search}
 
       {view === "agents" && (
         <div className="phone-agents">

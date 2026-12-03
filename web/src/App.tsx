@@ -21,6 +21,7 @@ import {
   type CloseRefusal,
   type ScheduleMeta,
   type ScheduleSpec,
+  type SearchHit,
   type WorkspaceMeta,
   type WorktreeInfo,
   type WorktreeSpec,
@@ -29,6 +30,7 @@ import {
 } from "./protocol";
 import { usePrefs } from "./prefs";
 import { Icon, Logo } from "./icons";
+import { SearchView } from "./search";
 import { type DeskView, Sidebar, shortPath } from "./sidebar";
 import { type TermEvents, Terminals } from "./terminal";
 import { CloseWorkspace, NewWorktree } from "./worktree";
@@ -400,6 +402,16 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
   );
   openPaneRef.current = openPane;
 
+  // A search result: open its pane at the event.
+  const jump = useCallback(
+    (hit: SearchHit) => {
+      if (hit.pane === null) return;
+      if (panes.get(hit.pane)?.agent?.id === hit.agent) agentLogs.jump(hit.pane, hit.agent, hit.event);
+      openPane(hit.pane);
+    },
+    [panes, agentLogs, openPane],
+  );
+
   useEffect(() => {
     const open = (event: Event) => openPane((event as CustomEvent<PaneId>).detail);
     window.addEventListener("perch-open", open);
@@ -768,6 +780,13 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       : []),
     { id: "inbox", group: "View", label: "Inbox", hint: `${items.length} waiting`, run: () => show("inbox") },
     { id: "panes", group: "View", label: "Terminals", run: () => show("panes") },
+    {
+      id: "search",
+      group: "View",
+      label: "Search history",
+      hint: "prompts, replies, tool calls",
+      run: () => show("search"),
+    },
     { id: "settings", group: "Settings", label: "Settings", opens: true, run: () => setDialog("settings") },
     {
       id: "density",
@@ -828,6 +847,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       create={newSchedule}
     />
   );
+  const search = <SearchView projects={projects} live={live} request={request} onJump={jump} />;
 
   const banners = (
     <>
@@ -886,6 +906,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
         inbox={inbox}
         overview={overview}
         schedules={schedulesView}
+        search={search}
         onPalette={() => setDialog("palette")}
         banners={banners}
         footer={footer}
@@ -904,6 +925,8 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
         ? "All agents"
         : deskView === "schedules"
           ? "Schedules"
+        : deskView === "search"
+          ? "Search"
           : (wsLabel ?? "No workspace");
 
   return (
@@ -1030,6 +1053,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
             </div>
           )}
           {deskView === "schedules" && schedulesView}
+          {deskView === "search" && search}
           <div className="layout" ref={layoutBox} hidden={deskView !== "panes"}>
             {workspace && (
               <Layout

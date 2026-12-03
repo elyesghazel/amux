@@ -189,7 +189,8 @@ export type Request =
   | { op: "schedule_run"; id: number; rev?: number }
   | { op: "schedule_get"; id: number }
   | { op: "schedule_enable"; id: number; enabled: boolean; rev: number }
-  | { op: "worktree_info"; pane: PaneId };
+  | { op: "worktree_info"; pane: PaneId }
+  | ({ op: "search" } & SearchQuery);
 
 /** A schedule as created or edited (#26): an agent preset, a prompt and a
  * folder, on a five-field cron expression in the daemon's local time. */
@@ -246,6 +247,50 @@ export interface WorktreeInfo {
 export interface CloseRefusal {
   error: string;
   workLoss: boolean;
+}
+
+/** `proto::SearchReq`: full-text search over stored agent events. */
+export interface SearchQuery {
+  query: string;
+  /** "words" (default): the text as plain words; "fts": SQLite FTS5 syntax. */
+  mode?: "words" | "fts";
+  provider?: string;
+  agent?: string;
+  pane?: PaneId;
+  /** A workspace id or name. */
+  workspace?: string;
+  /** Unix milliseconds, inclusive / exclusive. */
+  since?: number;
+  until?: number;
+  /** `next` of the previous page. */
+  cursor?: string;
+  limit?: number;
+}
+
+/** One search result. Every string except `marks` is the agent's or the
+ * user's: untrusted, render as text only. */
+export interface SearchHit {
+  agent: string;
+  label: string;
+  provider: string;
+  kind: string;
+  event: number;
+  ts: number;
+  cwd: string | null;
+  /** The agent's pane is gone. */
+  closed: boolean;
+  pane: PaneId | null;
+  workspace: { id: number; name: string } | null;
+  snippet: string;
+  /** [start, end) UTF-16 offsets of the matches in `snippet`. */
+  marks: [number, number][];
+}
+
+/** The `search` reply. */
+export interface SearchReply {
+  ok: boolean;
+  results: SearchHit[];
+  next: string | null;
 }
 
 /** The `presets` reply. */

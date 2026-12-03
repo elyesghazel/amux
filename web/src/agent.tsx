@@ -19,43 +19,100 @@ import { Icon } from "./icons";
 import type { AgentDecision, AgentEvent, AgentLimit, PaneId, PaneMeta, PendingPermission, ReplyResult } from "./protocol";
 
 const KEEP_EVENTS = 2000;
+/** How many events a window opened at an older event (a search result) loads
+ * before it stops following the agent. */
+const ANCHOR_KEEP = 500;
+/** Events shown before the one a search result jumps to. */
+const ANCHOR_BEFORE = 20;
 
 interface Log {
   agent: string;
   events: AgentEvent[];
+  /** Set while the log shows older history from this event on, not the latest. */
+  anchor?: number;
+  /** The anchored window is full: no longer subscribed. */
+  paused?: boolean;
+  /** An event to scroll to once it is loaded. */
+  target?: number;
 }
 
 /** Every agent pane's events this page has seen, with the cursor to resume
  * from after a reconnect: (agent id, last event id). */
 export class AgentLogs {
   private logs = new Map<PaneId, Log>();
+  private gens = new Map<PaneId, number>();
   private listeners = new Set<() => void>();
 
   apply(pane: PaneId, agent: string, reset: boolean, events: AgentEvent[]) {
     const old = this.logs.get(pane);
+    if (old?.paused) return;
     const base = reset || !old || old.agent !== agent ? [] : old.events;
-    const last = base.length ? base[base.length - 1].id : 0;
+    const last = base.length ? base[base.length - 1].id : old?.anchor !== undefined ? old.anchor - 1 : 0;
     const fresh = events.filter((e) => typeof e.id === "number" && e.id > last);
     const merged = base.concat(fresh);
-    this.logs.set(pane, { agent, events: merged.slice(-KEEP_EVENTS) });
-    this.listeners.forEach((l) => l());
+    if (old?.anchor !== undefined && old.agent === agent) {
+      const paused = merged.length >= ANCHOR_KEEP;
+      this.logs.set(pane, { ...old, events: merged.slice(0, ANCHOR_KEEP), paused });
+    } else {
+      this.logs.set(pane, { agent, events: merged.slice(-KEEP_EVENTS), target: old?.target });
+    }
+    this.notify();
   }
 
   get(pane: PaneId): Log | undefined {
     return this.logs.get(pane);
   }
 
+  /** Bumped when the pane has to subscribe again from a new cursor. */
+  gen(pane: PaneId): number {
+    return this.gens.get(pane) ?? 0;
+  }
+
   cursor(pane: PaneId): { agent?: string; after?: number } {
     const log = this.logs.get(pane);
     if (!log) return {};
     const last = log.events[log.events.length - 1];
-    return { agent: log.agent, after: last ? last.id : 0 };
+    return { agent: log.agent, after: last ? last.id : log.anchor !== undefined ? log.anchor - 1 : 0 };
+  }
+
+  /** Show `event` of `agent` in `pane`: scroll to it when the log holds it,
+   * else load the history from a little before it. */
+  jump(pane: PaneId, agent: string, event: number) {
+    const log = this.logs.get(pane);
+    const first = log?.events[0];
+    if (log && log.agent === agent && first && first.id <= event) {
+      this.logs.set(pane, { ...log, target: event });
+    } else {
+      this.logs.set(pane, { agent, events: [], anchor: Math.max(1, event - ANCHOR_BEFORE), target: event });
+      this.gens.set(pane, this.gen(pane) + 1);
+    }
+    this.notify();
+  }
+
+  /** The target was shown (or can't be). */
+  reached(pane: PaneId) {
+    const log = this.logs.get(pane);
+    if (log?.target === undefined) return;
+    this.logs.set(pane, { ...log, target: undefined });
+    this.notify();
+  }
+
+  /** Leave older history and follow the agent again from the latest events. */
+  release(pane: PaneId) {
+    if (this.logs.get(pane)?.anchor === undefined) return;
+    this.logs.delete(pane);
+    this.gens.set(pane, this.gen(pane) + 1);
+    this.notify();
   }
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   };
+
+  private notify() {
+    this.listeners.forEach((l) => l());
+  }
 }
 
 export interface AgentHost {
@@ -204,7 +261,7 @@ type Item =
   | { type: "user"; id: number; text: string }
   | { type: "text"; id: number; text: string }
   | { type: "reasoning"; id: number; text: string }
-  | { type: "tool"; id: number; name: string; input: unknown; result?: { text: string; error: boolean }; useId: string | null }
+  | { type: "tool"; id: number; name: string; input: unknown; result?: { id?: number; text: string; error: boolean }; useId: string | null }
   | { type: "permission"; id: number; event: AgentEvent; decision?: string }
   | { type: "turn"; id: number; event: AgentEvent }
   | { type: "notice"; id: number; text: string; level: string }
@@ -236,7 +293,7 @@ function toItems(events: AgentEvent[]): Item[] {
       }
       case "tool_result": {
         const tool = tools.get(str(e.tool_use_id));
-        const result = { text: str(e.text), error: e.is_error === true };
+        const result = { id: e.id, text: str(e.text), error: e.is_error === true };
         if (tool) tool.result = result;
         else items.push({ type: "notice", id: e.id, text: result.text, level: result.error ? "error" : "info" });
         break;
@@ -313,18 +370,41 @@ export function ChatView({
 
   // Events from the last cursor on; again after every reconnect.
   const live = host.live;
+  // A jump to older history subscribes again from there (a new `gen`); a
+  // full older window stops following the agent (`paused`).
+  const gen = useSyncExternalStore(host.logs.subscribe, () => host.logs.gen(pane));
+  const paused = log?.paused === true;
   useEffect(() => {
-    if (!live) return;
+    if (!live || paused) return;
     const h = hostRef.current;
     h.subscribe(pane);
     return () => h.unsubscribe(pane);
-  }, [live, pane]);
+  }, [live, pane, paused, gen]);
 
-  // Follow new output unless the reader scrolled up.
+  // Follow new output unless the reader scrolled up, or scroll to the event
+  // a search result points at once it is loaded.
+  const target = log?.target;
   useEffect(() => {
     const el = list.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [items]);
+    if (!el) return;
+    if (target === undefined) {
+      if (stick.current) el.scrollTop = el.scrollHeight;
+      return;
+    }
+    const events = log?.events ?? [];
+    const found = el.querySelector<HTMLElement>(`[data-event="${target}"], [data-result="${target}"]`);
+    if (found) {
+      if (found instanceof HTMLDetailsElement) found.open = true;
+      stick.current = false;
+      found.scrollIntoView({ block: "center" });
+      found.classList.remove("flash");
+      void found.offsetWidth;
+      found.classList.add("flash");
+      hostRef.current.logs.reached(pane);
+    } else if (paused || (events.length > 0 && events[events.length - 1].id >= target)) {
+      hostRef.current.logs.reached(pane);
+    }
+  }, [items, target, paused, log, pane]);
 
   // Every attachment has to be through, or removed: none is dropped silently.
   const waiting = attached.list.some((a) => !a.path);
@@ -336,6 +416,7 @@ export function ChatView({
     const files = attached.list;
     setSending(true);
     setError(null);
+    host.logs.release(pane);
     const failed = failure(await host.prompt(pane, withAttachments(text, files)));
     setSending(false);
     if (failed) setError(failed);
@@ -435,6 +516,17 @@ export function ChatView({
           </span>
           <button type="button" className="button" disabled={!host.live} onClick={() => void trust()}>
             Trust folder
+          </button>
+        </div>
+      )}
+      {log?.anchor !== undefined && (
+        <div className="history-banner" role="status">
+          <span className="muted">
+            Older history from event {log.anchor}
+            {paused ? `, the next ${log.events.length} events` : ""}
+          </span>
+          <button type="button" className="button quiet" onClick={() => host.logs.release(pane)}>
+            Back to latest
           </button>
         </div>
       )}
@@ -568,7 +660,11 @@ function ChatItem({
       return <div className="msg reasoning muted" data-event={item.id}>{visible(item.text)}</div>;
     case "tool": {
       const card = (
-        <details className={`tool${item.result?.error ? " failed" : ""}`} data-event={item.id}>
+        <details
+          className={`tool${item.result?.error ? " failed" : ""}`}
+          data-event={item.id}
+          data-result={item.result?.id}
+        >
           <summary>
             <span className="tool-name">{visible(item.name)}</span>
             <span className="tool-what">{inputSummary(item.input, item.name)}</span>
