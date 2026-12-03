@@ -162,6 +162,12 @@ interface SettingsProps {
   onClose(): void;
 }
 
+const sections = [
+  { id: "appearance", name: "Appearance", icon: "sliders" },
+  { id: "notifications", name: "Notifications", icon: "inbox" },
+  { id: "shortcuts", name: "Shortcuts", icon: "search" },
+] as const;
+
 export function Settings({ prefs, notifications, onNotifications, onClose }: SettingsProps) {
   const first = useRef<HTMLButtonElement>(null);
   useEffect(() => first.current?.focus(), []);
@@ -172,7 +178,27 @@ export function Settings({ prefs, notifications, onNotifications, onClose }: Set
           if (event.key === "Escape") onClose();
         }}
       >
-        <h2>Settings</h2>
+        <div className="set-head">
+          <h2>Settings</h2>
+          <button type="button" className="icon-btn" aria-label="Close settings" onClick={onClose}>
+            <Icon name="x" />
+          </button>
+        </div>
+        <div className="set-body">
+          <nav className="set-nav" aria-label="Settings sections">
+            {sections.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => document.getElementById(`set-${s.id}`)?.scrollIntoView({ block: "start" })}
+              >
+                <Icon name={s.icon} />
+                {s.name}
+              </button>
+            ))}
+          </nav>
+          <div className="set-main">
+            <h3 id="set-appearance">Appearance</h3>
         <div className="setting">
           <span>Density</span>
           <div className="segmented" role="group" aria-label="Density">
@@ -216,6 +242,7 @@ export function Settings({ prefs, notifications, onNotifications, onClose }: Set
             </button>
           </div>
         </div>
+            <h3 id="set-notifications">Notifications</h3>
         <div className="setting">
           <span>Notifications</span>
           {notifications === "default" ? (
@@ -228,10 +255,13 @@ export function Settings({ prefs, notifications, onNotifications, onClose }: Set
             </span>
           )}
         </div>
+            <h3 id="set-shortcuts">Shortcuts</h3>
         <p className="muted small">
           Ctrl+K opens the palette. Ctrl+= and Ctrl+- zoom, Ctrl+0 resets. The theme follows the
           system.
         </p>
+          </div>
+        </div>
         <div className="dialog-actions">
           <button type="button" className="button quiet" onClick={onClose}>
             Close
