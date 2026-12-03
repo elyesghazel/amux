@@ -22,9 +22,9 @@ use super::client::Client;
 use super::session::{Session, SpawnSpec};
 use super::{ClientId, ServerEvent};
 
-/// Why a client inside a pane can't answer, start or configure agents.
+/// Why a client inside a pane can't answer, start, configure, purge or search agents.
 pub(super) const IN_PANE: &str = "refused inside a perch pane: a process a pane started must not \
-     answer, start or configure agents. Use a perch client outside perch";
+     answer, start, configure, purge or search agents. Use a perch client outside perch";
 
 /// Why a client inside a pane can't create or remove worktrees (#40).
 pub(super) const IN_PANE_WORKTREE: &str = "refused inside a perch pane: a process a pane started \

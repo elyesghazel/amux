@@ -80,7 +80,7 @@ pub(super) struct Client {
     subscriptions: HashMap<PaneId, Delivery>,
     agents: HashMap<PaneId, AgentSub>,
     /// The peer runs inside a pane (a process a pane started, or one of its
-    /// descendants): it may not answer, start or configure agents.
+    /// descendants): it may not answer, start, configure, purge or search agents.
     in_pane: bool,
     /// Agent subscriptions in the current window that replay history.
     replays: (Instant, u32),

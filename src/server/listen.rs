@@ -668,7 +668,7 @@ fn same_user(stream: &UnixStream) -> bool {
 const MAX_ANCESTORS: usize = 128;
 
 /// Whether the peer runs inside a pane, so must not mint or revoke network
-/// credentials, nor answer, start or configure agents. Fails closed when the
+/// credentials, nor answer, start, configure, purge or search agents. Fails closed when the
 /// peer or the panes cannot be read.
 #[cfg(target_os = "linux")]
 fn peer_in_pane(stream: &UnixStream, shared: &Shared) -> bool {

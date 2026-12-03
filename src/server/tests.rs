@@ -1447,7 +1447,7 @@ with open(sys.argv[2], "w") as out:
     }
 
     #[test]
-    fn purging_agent_history_is_refused_from_inside_a_pane() {
+    fn purging_and_searching_agent_history_are_refused_from_inside_a_pane() {
         let daemon = TestDaemon::start(Config::default());
         let dir = daemon.socket.parent().unwrap();
         let script = dir.join("purge.py");
@@ -1455,11 +1455,12 @@ with open(sys.argv[2], "w") as out:
         std::fs::write(
             &script,
             r#"import socket, sys
-s = socket.socket(socket.AF_UNIX)
-s.connect(sys.argv[1])
-s.sendall(b'{"op":"agents_purge","all":true}\n')
 with open(sys.argv[2], "w") as out:
-    out.write(s.makefile().readline())
+    for request in [b'{"op":"agents_purge","all":true}\n', b'{"op":"search","query":"anything"}\n']:
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(sys.argv[1])
+        s.sendall(request)
+        out.write(s.makefile().readline())
     out.write("end\n")
 "#,
         )
@@ -1481,17 +1482,34 @@ with open(sys.argv[2], "w") as out:
             assert!(Instant::now() < deadline, "pane did not finish");
             thread::sleep(Duration::from_millis(20));
         };
-        let refused: Value = serde_json::from_str(reply.lines().next().unwrap()).unwrap();
-        assert_eq!(refused["ok"], false, "{refused}");
-        assert!(
-            refused["error"]
-                .as_str()
-                .unwrap()
-                .contains("inside a perch pane")
-        );
-        // From outside, the same request purges.
+        let replies: Vec<Value> = reply
+            .lines()
+            .take(2)
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 2, "{reply}");
+        for refused in &replies {
+            assert_eq!(refused["ok"], false, "{refused}");
+            assert!(
+                refused["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("inside a perch pane"),
+                "{refused}"
+            );
+        }
+        // From outside, the same requests purge and reach the search (no
+        // store in the test daemon).
         let reply = daemon.legacy(r#"{"op":"agents_purge","all":true}"#);
         assert_eq!(reply["ok"], true, "{reply}");
+        let reply = daemon.legacy(r#"{"op":"search","query":"anything"}"#);
+        assert!(
+            !reply["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("inside a perch pane"),
+            "{reply}"
+        );
     }
 
     /// A minimal WebSocket client in Python: hello, then each message, and
@@ -1550,9 +1568,10 @@ with open(sys.argv[2], "w") as out:
             "area": {"width": 80, "height": 24}});
         let config = json!({"t": "config_set", "cfg": Config::default()});
         let purge = json!({"t": "request", "id": 4, "req": {"op": "agents_purge", "all": true}});
+        let search = json!({"t": "request", "id": 5, "req": {"op": "search", "query": "x"}});
         let quote = |v: &Value| format!("'{v}'");
         let command = format!(
-            "sh -c 'python3 -I \"{}\" \"{}\" \"{}\" {} {} {} {} {}; exec sleep 30'",
+            "sh -c 'python3 -I \"{}\" \"{}\" \"{}\" {} {} {} {} {} {}; exec sleep 30'",
             script.display(),
             daemon.socket.display(),
             out.display(),
@@ -1561,6 +1580,7 @@ with open(sys.argv[2], "w") as out:
             quote(&new_agent).replace('\'', "'\\''"),
             quote(&config).replace('\'', "'\\''"),
             quote(&purge).replace('\'', "'\\''"),
+            quote(&search).replace('\'', "'\\''"),
         );
         daemon.legacy(&json!({"op": "spawn", "command": command}).to_string());
         let deadline = Instant::now() + TIMEOUT;
@@ -1575,10 +1595,10 @@ with open(sys.argv[2], "w") as out:
         };
         let replies: Vec<Value> = replies
             .lines()
-            .take(4)
+            .take(5)
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(replies.len(), 4, "{replies:?}");
+        assert_eq!(replies.len(), 5, "{replies:?}");
         for refused in &replies[..2] {
             let error = refused["result"]["Err"].as_str().unwrap_or_default();
             assert!(error.contains("inside a perch pane"), "{refused}");
@@ -1590,14 +1610,17 @@ with open(sys.argv[2], "w") as out:
                 .unwrap()
                 .contains("inside a perch pane")
         );
-        let purge = &replies[3]["result"]["Ok"];
-        assert_eq!(purge["ok"], false, "{purge}");
-        assert!(
-            purge["error"]
-                .as_str()
-                .unwrap()
-                .contains("inside a perch pane")
-        );
+        for refused in &replies[3..5] {
+            let refused = &refused["result"]["Ok"];
+            assert_eq!(refused["ok"], false, "{refused}");
+            assert!(
+                refused["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("inside a perch pane"),
+                "{refused}"
+            );
+        }
 
         // The same answer from outside any pane reaches the pane check.
         let mut socket = daemon.connect();

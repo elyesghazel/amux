@@ -757,11 +757,13 @@ pub enum Request {
 
 impl Request {
     /// Requests a process inside a pane may not make: they start agents
-    /// somewhere new, change what is on disk or delete stored history.
+    /// somewhere new, change what is on disk, or delete or read every
+    /// agent's stored history (#29).
     pub fn refused_in_pane(&self) -> bool {
         matches!(
             self,
             Request::AgentsPurge { .. }
+                | Request::Search(_)
                 | Request::ScheduleSave { .. }
                 | Request::ScheduleDelete { .. }
                 | Request::ScheduleRun { .. }

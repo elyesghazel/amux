@@ -232,8 +232,13 @@ fn run(
                     id: request,
                     req: Request::Search(search),
                 } => {
-                    if let Some(response) =
-                        server.search_async(search, search::Reply::Client(id, request))
+                    // Stored history holds every agent's tool output: a
+                    // process in a pane must not read other agents' history.
+                    let refused = server
+                        .client_in_pane(id)
+                        .then(|| json!({"ok": false, "error": state::IN_PANE}));
+                    if let Some(response) = refused
+                        .or_else(|| server.search_async(search, search::Reply::Client(id, request)))
                     {
                         server.send_to(
                             id,

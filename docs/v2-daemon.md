@@ -472,6 +472,9 @@ only that agent.
     most 8 queued; more get `too many searches running, try again`. Without a store the reply is an error.
   - Scope: a remote client needs full scope (it is a `request`); view devices get `view-only device`, as
     for every request, since stored history includes tool output a view device doesn't otherwise see.
+    Refused from inside a pane like `agents_purge`, on both the WebSocket `request` and the legacy socket
+    (same `SO_PEERCRED` + `/proc` walk): history spans every agent, closed ones included, so an agent
+    must not read the others' prompts and tool output through `perch search`.
   - `perch search QUERY [--fts] [--provider P] [--agent ID] [--pane N] [-w WS] [--since D] [--until D]
     [--limit N] [--after NEXT] [--json]` prints time, provider, agent, place, kind and event id with the
     snippet, matches bold on a terminal and `[..]` otherwise, control characters made visible. `--since` /
