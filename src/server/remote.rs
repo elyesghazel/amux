@@ -476,6 +476,40 @@ mod tests {
     }
 
     #[test]
+    fn view_devices_watch_schedules_but_do_not_change_them() {
+        use crate::proto::{Command, Request, ScheduleSpec};
+        let watch = ClientMsg::ScheduleSubscribe;
+        assert!(Scope::View.check(access(&watch)).is_ok());
+        let spec = ScheduleSpec {
+            id: None,
+            name: "n".into(),
+            cron: "0 9 * * *".into(),
+            preset: "p".into(),
+            prompt: "x".into(),
+            cwd: "/".into(),
+            enabled: true,
+        };
+        for request in [
+            Request::ScheduleList,
+            Request::ScheduleSave { schedule: spec },
+            Request::ScheduleDelete { id: 1 },
+            Request::ScheduleRun { id: 1 },
+        ] {
+            let msg = ClientMsg::Request {
+                id: 1,
+                req: request,
+            };
+            assert!(Scope::View.check(access(&msg)).is_err());
+            assert!(Scope::Full.check(access(&msg)).is_ok());
+        }
+        let resume = ClientMsg::Cmd {
+            id: 1,
+            command: Command::AgentResume { pane: 1 },
+        };
+        assert!(Scope::View.check(access(&resume)).is_err());
+    }
+
+    #[test]
     fn listen_accepts_only_loopback_addresses() {
         assert_eq!(
             parse_listen("127.0.0.1:7878").unwrap(),
