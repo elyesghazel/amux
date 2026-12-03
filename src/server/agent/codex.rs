@@ -22,8 +22,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::{
-    AgentPane, AgentSpec, MAX_INPUT_JSON, MAX_TEXT, clip, clip_json, result_text, str_at,
-    valid_session_id, validate_model,
+    AgentPane, AgentSpec, MAX_INPUT_JSON, MAX_PERMISSION_INPUT, MAX_TEXT, clip, clip_json,
+    result_text, str_at, valid_session_id, validate_model,
 };
 
 /// Permission modes of a Codex pane: `default` (approval `on-request`, sandbox
@@ -65,7 +65,15 @@ pub(super) struct Codex {
     /// The thread exists: prompts go out as `turn/start` at once.
     ready: bool,
     queued: VecDeque<String>,
+    /// A `turn/start` went out or a turn runs: further prompts wait in
+    /// `queued` until `turn/completed`.
+    turn_active: bool,
     turn_id: Option<String>,
+    /// Ctrl+C came before the turn's id: interrupt it once the id arrives.
+    interrupt_wanted: bool,
+    /// The approval policy and sandbox the thread was opened with, to check
+    /// Codex's answer against.
+    sent: Option<(&'static str, &'static str)>,
     /// Open approval requests: perch's `request_id` to the JSON-RPC id.
     requests: HashMap<String, Value>,
     /// The changes of file-change items, by item id, for their approvals.
@@ -154,14 +162,76 @@ fn policy(mode: &str) -> (&'static str, &'static str) {
     }
 }
 
-/// A JSON-RPC id as perch's `request_id`: a string as it is, a number in decimal.
+/// Why Codex must run with the `read-only` sandbox in `dir` whatever the
+/// mode: home, `/`, or a folder holding (or inside) perch's config or state
+/// or Codex's own home. `workspace-write` there would let Codex change
+/// perch's trusted folders, presets or its own config without asking.
+pub(super) fn protected_folder(dir: &Path) -> Option<&'static str> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut guarded = vec![crate::config::config_dir()];
+    guarded.extend(dirs::config_dir().map(|d| d.join("amux")));
+    guarded.extend(crate::ipc::state_dir().ok());
+    match std::env::var_os("CODEX_HOME") {
+        Some(codex) => guarded.push(PathBuf::from(codex)),
+        None => guarded.extend(home.as_ref().map(|h| h.join(".codex"))),
+    }
+    protected_in(dir, home.as_deref(), &guarded)
+}
+
+fn protected_in(dir: &Path, home: Option<&Path>, guarded: &[PathBuf]) -> Option<&'static str> {
+    let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let dir = canon(dir);
+    if dir.parent().is_none() {
+        return Some("the root folder");
+    }
+    if home.is_some_and(|h| canon(h) == dir) {
+        return Some("your home folder");
+    }
+    guarded
+        .iter()
+        .map(|g| canon(g))
+        .any(|g| g.starts_with(&dir) || dir.starts_with(&g))
+        .then_some("a folder that holds perch's or Codex's own settings")
+}
+
+/// The sandbox Codex reports in a thread response for one perch sends.
+fn reported_sandbox(sent: &str) -> &'static str {
+    match sent {
+        "workspace-write" => "workspaceWrite",
+        _ => "readOnly",
+    }
+}
+
+/// A JSON-RPC id as perch's `request_id`: a number in decimal, a string with
+/// an `s:` prefix, so `7` and `"7"` are never the same request.
 fn request_key(id: &Value) -> Option<String> {
     match id {
-        Value::String(s) if !s.is_empty() && s.len() <= 200 => Some(s.clone()),
+        Value::String(s) if !s.is_empty() && s.len() <= 200 => Some(format!("s:{s}")),
         Value::Number(n) => Some(n.to_string()),
         _ => None,
     }
 }
+
+/// Fields of a command approval perch knows how to show. A non-null field
+/// outside this list could change what the command does unseen, so the
+/// request is declined (checked against Codex 0.166's generated schema).
+const COMMAND_FIELDS: &[&str] = &[
+    "threadId",
+    "turnId",
+    "itemId",
+    "approvalId",
+    "startedAtMs",
+    "environmentId",
+    "reason",
+    "command",
+    "cwd",
+    "kind",
+    "networkApprovalContext",
+    "commandActions",
+    "availableDecisions",
+    "proposedExecpolicyAmendment",
+    "proposedNetworkPolicyAmendments",
+];
 
 fn notice(level: &str, text: &str) -> Value {
     json!({"kind": "notice", "level": level, "text": clip(text, MAX_TEXT)})
@@ -204,9 +274,24 @@ impl AgentPane {
         )
     }
 
-    /// The settings every thread starts or resumes with.
-    fn codex_thread_params(&self) -> Value {
+    /// The approval policy and sandbox for this agent: `read-only` in a folder
+    /// not trusted in perch or a protected one (see `protected_folder`).
+    fn codex_policy(&self) -> (&'static str, &'static str) {
         let (approval, sandbox) = policy(&self.spec.permission_mode);
+        let protected = self
+            .spec
+            .workdir()
+            .is_none_or(|d| protected_folder(&d).is_some());
+        if !self.spec.project_settings || protected {
+            return (approval, "read-only");
+        }
+        (approval, sandbox)
+    }
+
+    /// The settings every thread starts or resumes with.
+    fn codex_thread_params(&mut self) -> Value {
+        let (approval, sandbox) = self.codex_policy();
+        self.codex().sent = Some((approval, sandbox));
         let mut params = json!({
             "approvalPolicy": approval,
             "approvalsReviewer": "user",
@@ -238,6 +323,7 @@ impl AgentPane {
             .session_id
             .clone()
             .ok_or("the Codex thread is not open")?;
+        self.codex().turn_active = true;
         self.codex_call(
             Call::Turn,
             "turn/start",
@@ -248,13 +334,19 @@ impl AgentPane {
         )
     }
 
+    /// Send a prompt as a turn, or hold it while the thread opens or a turn
+    /// runs (it goes out when that turn completes).
     pub(super) fn codex_prompt(&mut self, text: &str) -> Result<(), String> {
-        if self.codex().ready {
+        let codex = self.codex();
+        if codex.ready && !codex.turn_active {
             return self.codex_turn(text);
         }
-        let codex = self.codex();
         if codex.queued.len() >= MAX_QUEUED {
-            return Err("Codex is still starting; try again in a moment".into());
+            return Err(if codex.ready {
+                "Codex is busy and has prompts waiting; try again when this turn ends".into()
+            } else {
+                "Codex is still starting; try again in a moment".into()
+            });
         }
         codex.queued.push_back(text.to_owned());
         Ok(())
@@ -264,8 +356,11 @@ impl AgentPane {
         let codex = self.codex();
         codex.queued.clear();
         let Some(turn) = codex.turn_id.clone() else {
+            // The turn's id isn't known yet: interrupt it when it is.
+            codex.interrupt_wanted = codex.turn_active;
             return Ok(());
         };
+        codex.interrupt_wanted = false;
         let thread = self
             .session_id
             .clone()
@@ -275,6 +370,39 @@ impl AgentPane {
             "turn/interrupt",
             json!({"threadId": thread, "turnId": turn}),
         )
+    }
+
+    /// A turn's id arrived: keep it, and send an interrupt asked for before.
+    fn codex_turn_id(&mut self, turn: &str, out: &mut Vec<Value>) {
+        let codex = self.codex();
+        codex.turn_id = Some(clip(turn, 200));
+        codex.turn_active = true;
+        if codex.interrupt_wanted
+            && let Err(e) = self.codex_interrupt()
+        {
+            out.push(notice("warn", &format!("Codex could not interrupt: {e}")));
+        }
+    }
+
+    /// Send the next prompt that waited for the thread or the last turn.
+    fn codex_next_prompt(&mut self, out: &mut Vec<Value>) {
+        if let Some(text) = self.codex().queued.pop_front() {
+            self.busy = true;
+            if let Err(e) = self.codex_turn(&text) {
+                self.codex().turn_active = false;
+                out.push(notice("error", &e));
+            }
+        }
+    }
+
+    /// Stop the process: Codex answered with settings perch didn't ask for.
+    fn codex_abort(&mut self, why: &str, out: &mut Vec<Value>) {
+        self.kill();
+        let codex = self.codex();
+        codex.ready = false;
+        codex.queued.clear();
+        codex.turn_active = false;
+        out.push(notice("error", why));
     }
 
     /// Answer approval `request_id` with the decision `response` (Claude's
@@ -311,6 +439,12 @@ impl AgentPane {
         }));
     }
 
+    /// Decline an approval at once, with a notice saying why.
+    fn codex_decline(&mut self, id: Value, why: &str) -> Vec<Value> {
+        let _ = self.send(&json!({"id": id, "result": {"decision": "decline"}}));
+        vec![notice("warn", why)]
+    }
+
     /// Turn one message from the app-server into events.
     pub(super) fn codex_ingest(&mut self, message: Value) -> Vec<Value> {
         let method = str_at(&message, "method").map(str::to_owned);
@@ -343,6 +477,10 @@ impl AgentPane {
                 out.push(notice("error", &format!("Codex refused to start: {e}")));
             }
             (Call::Thread { .. }, None) => {
+                if let Some(why) = self.codex_thread_mismatch(result) {
+                    self.codex_abort(&why, &mut out);
+                    return out;
+                }
                 let thread = &result["thread"];
                 match str_at(thread, "id") {
                     Some(id) if valid_session_id(id) => self.session_id = Some(id.into()),
@@ -362,11 +500,19 @@ impl AgentPane {
                     "model": self.model,
                 }));
                 self.codex().ready = true;
-                while let Some(text) = self.codex().queued.pop_front() {
-                    if let Err(e) = self.codex_turn(&text) {
-                        out.push(notice("error", &e));
-                    }
+                if let Some(dir) = self.spec.workdir()
+                    && let Some(what) = protected_folder(&dir)
+                    && self.spec.project_settings
+                {
+                    out.push(notice(
+                        "info",
+                        &format!(
+                            "Codex runs read-only in {}: it is {what}, so edits there always ask.",
+                            dir.display()
+                        ),
+                    ));
                 }
+                self.codex_next_prompt(&mut out);
             }
             (Call::Thread { resume: true }, Some(e)) => {
                 let old = self.session_id.take().unwrap_or_default();
@@ -388,11 +534,21 @@ impl AgentPane {
             }
             (Call::Turn, None) => {
                 if let Some(turn) = str_at(&result["turn"], "id") {
-                    self.codex().turn_id = Some(clip(turn, 200));
+                    self.codex_turn_id(turn, &mut out);
                 }
+            }
+            (Call::Turn, Some(e)) if self.codex().turn_id.is_some() => {
+                // A turn still runs: the pane stays busy until it completes.
+                out.push(notice(
+                    "warn",
+                    &format!("Codex did not take the prompt: {e}"),
+                ));
             }
             (Call::Turn, Some(e)) => {
                 self.busy = false;
+                let codex = self.codex();
+                codex.turn_active = false;
+                codex.interrupt_wanted = false;
                 out.push(json!({
                     "kind": "turn_end",
                     "subtype": "failed",
@@ -401,6 +557,7 @@ impl AgentPane {
                     "duration_ms": null,
                     "cost_usd": null,
                 }));
+                self.codex_next_prompt(&mut out);
             }
             (Call::Interrupt, None) => {}
             (Call::Interrupt, Some(e)) => {
@@ -410,51 +567,107 @@ impl AgentPane {
         out
     }
 
+    /// Why a thread/start or thread/resume answer can't be used: Codex runs
+    /// the thread with another approval policy, sandbox or reviewer than
+    /// perch sent (or one perch never sends).
+    fn codex_thread_mismatch(&mut self, result: &Value) -> Option<String> {
+        let (approval, sandbox) = self.codex().sent?;
+        let got_approval = &result["approvalPolicy"];
+        let got_sandbox = str_at(&result["sandbox"], "type");
+        let got_reviewer = str_at(result, "approvalsReviewer");
+        let ok = got_approval.as_str() == Some(approval)
+            && got_sandbox == Some(reported_sandbox(sandbox))
+            && matches!(got_sandbox, Some("readOnly" | "workspaceWrite"))
+            && got_reviewer == Some("user");
+        (!ok).then(|| {
+            format!(
+                "Codex opened the thread with other settings than perch asked for (approval {}, \
+                 sandbox {}, reviewer {}; asked {approval}, {sandbox}, user), so perch stopped it. \
+                 Check your Codex config.",
+                clip(&got_approval.to_string(), 100),
+                clip(got_sandbox.unwrap_or("?"), 100),
+                clip(got_reviewer.unwrap_or("?"), 100),
+            )
+        })
+    }
+
     /// A request from the app-server: an approval, or something perch refuses.
     fn codex_request(&mut self, method: &str, id: Value, params: &Value) -> Vec<Value> {
         let Some(key) = request_key(&id) else {
             self.codex_refuse(id, method);
             return Vec::new();
         };
+        if self.codex().requests.contains_key(&key)
+            || self.pending.iter().any(|p| p.meta.request_id == key)
+        {
+            return self.codex_duplicate(id, &key);
+        }
         let item = str_at(params, "itemId").map(|s| clip(s, 200));
         let reason = str_at(params, "reason").map(|s| clip(s, MAX_TEXT));
-        let (tool_name, input, offers_session) = match method {
+        let (tool_name, input, needs_review) = match method {
             "item/commandExecution/requestApproval" => {
-                let mut input = json!({
-                    "command": str_at(params, "command").unwrap_or(""),
-                    "cwd": str_at(params, "cwd"),
-                });
-                if let Some(kind) = str_at(params, "kind").filter(|k| *k != "command") {
-                    input["kind"] = kind.into();
+                let unknown: Vec<&str> = params
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(k, v)| !v.is_null() && !COMMAND_FIELDS.contains(&k.as_str()))
+                    .map(|(k, _)| k.as_str())
+                    .collect();
+                if !unknown.is_empty() {
+                    let fields = clip(&unknown.join(", "), 200);
+                    return self.codex_decline(
+                        id,
+                        &format!("Declined a Codex command: it came with fields perch can't show ({fields})."),
+                    );
+                }
+                let Some(command) = str_at(params, "command").filter(|c| !c.trim().is_empty())
+                else {
+                    return self.codex_decline(
+                        id,
+                        "Declined a Codex command approval without a command to show.",
+                    );
+                };
+                let cwd = str_at(params, "cwd");
+                let mut input = json!({"command": command, "cwd": cwd});
+                let mut review = cwd.is_some_and(|c| !self.codex_in_folder(c));
+                if let Some(kind) = params
+                    .get("kind")
+                    .filter(|k| !k.is_null() && *k != "command")
+                {
+                    input["kind"] = kind.clone();
+                    review = true;
                 }
                 if let Some(network) = params
                     .get("networkApprovalContext")
                     .filter(|v| !v.is_null())
                 {
                     input["network"] = network.clone();
+                    review = true;
                 }
-                ("shell", input, true)
+                ("shell", input, review)
             }
             "item/fileChange/requestApproval" => {
+                if let Some(root) = params.get("grantRoot").filter(|v| !v.is_null()) {
+                    // Write access under a root for the rest of the session
+                    // is more than any change perch can show.
+                    let root = clip(root.as_str().unwrap_or("?"), 500);
+                    return self.codex_decline(
+                        id,
+                        &format!("Declined a Codex file change that also asked for write access under {root} for the rest of the session."),
+                    );
+                }
                 let changes = item
                     .as_deref()
                     .and_then(|item| self.codex().changes.get(item).cloned());
                 let Some(changes) = changes else {
                     // Approving changes nobody has seen would be blind.
-                    let _ = self.send(&json!({"id": id, "result": {"decision": "decline"}}));
-                    return vec![notice(
-                        "warn",
+                    return self.codex_decline(
+                        id,
                         "Declined a Codex file change: perch did not receive the changes to show for review.",
-                    )];
+                    );
                 };
-                let mut input = json!({"changes": changes});
-                let grant_root = str_at(params, "grantRoot");
-                if let Some(root) = grant_root {
-                    input["grant_root"] = root.into();
-                }
-                // Write access under a root for the rest of the session is
-                // more than these changes: allow them once, never for the session.
-                ("apply_patch", input, grant_root.is_none())
+                // The one-line summary names files, never the diff.
+                ("apply_patch", json!({"changes": changes}), true)
             }
             _ => {
                 self.codex_refuse(id, method);
@@ -468,17 +681,13 @@ impl AgentPane {
             }
         };
         self.codex().requests.insert(key.clone(), id);
-        let suggestions: Vec<Value> = if offers_session {
-            vec![json!({"type": "acceptForSession", "destination": "session"})]
-        } else {
-            Vec::new()
-        };
         let request = json!({
             "tool_name": tool_name,
             "tool_use_id": item,
             "description": reason,
             "input": input,
-            "permission_suggestions": suggestions,
+            "permission_suggestions": [{"type": "acceptForSession", "destination": "session"}],
+            "needs_review": needs_review,
         });
         let events = self.permission(key.clone(), &request);
         if !self.pending.iter().any(|p| p.meta.request_id == key) {
@@ -488,19 +697,49 @@ impl AgentPane {
         events
     }
 
+    /// A second request with the id of one still open: refuse it, and drop
+    /// the first too, since an answer could no longer tell them apart.
+    fn codex_duplicate(&mut self, id: Value, key: &str) -> Vec<Value> {
+        let _ = self.send(&json!({
+            "id": id,
+            "error": {"code": -32600, "message": "duplicate request id"},
+        }));
+        self.codex().requests.remove(key);
+        let mut out = vec![notice(
+            "warn",
+            "Codex sent a second request with the id of an open one; perch refused it and closed both.",
+        )];
+        if let Some(i) = self.pending.iter().position(|p| p.meta.request_id == key) {
+            self.pending.remove(i);
+            out.push(json!({"kind": "decision", "request_id": key, "behavior": "lost"}));
+        }
+        out
+    }
+
+    /// Whether `cwd` is the agent's own folder (as given or resolved).
+    fn codex_in_folder(&self, cwd: &str) -> bool {
+        let Some(dir) = self.spec.workdir() else {
+            return false;
+        };
+        let cwd = Path::new(cwd);
+        cwd == dir || cwd.canonicalize().ok() == dir.canonicalize().ok()
+    }
+
     fn codex_notification(&mut self, method: &str, params: &Value) -> Vec<Value> {
         let mut out = Vec::new();
         match method {
             "turn/started" => {
                 self.busy = true;
                 if let Some(turn) = str_at(&params["turn"], "id") {
-                    self.codex().turn_id = Some(clip(turn, 200));
+                    self.codex_turn_id(turn, &mut out);
                 }
             }
             "turn/completed" => {
                 self.busy = false;
                 let codex = self.codex();
                 codex.turn_id = None;
+                codex.turn_active = false;
+                codex.interrupt_wanted = false;
                 codex.changes.clear();
                 let turn = &params["turn"];
                 let status = str_at(turn, "status").unwrap_or("completed");
@@ -518,6 +757,7 @@ impl AgentPane {
                     event["error_info"] = clip_json(info, 1024);
                 }
                 out.push(event);
+                self.codex_next_prompt(&mut out);
             }
             "item/started" => out.extend(self.codex_item(&params["item"], false)),
             "item/completed" => out.extend(self.codex_item(&params["item"], true)),
@@ -558,12 +798,20 @@ impl AgentPane {
         out
     }
 
+    /// Keep an item's changes for its approval. Changes too large to review
+    /// are not kept (and older ones of the item dropped), so their approval
+    /// is declined as blind.
     fn codex_keep_changes(&mut self, item: &str, changes: Value) {
         let codex = self.codex();
-        if codex.changes.len() >= MAX_ITEMS && !codex.changes.contains_key(item) {
+        let item = clip(item, 200);
+        if changes.to_string().len() > MAX_PERMISSION_INPUT {
+            codex.changes.remove(&item);
             return;
         }
-        codex.changes.insert(clip(item, 200), changes);
+        if codex.changes.len() >= MAX_ITEMS && !codex.changes.contains_key(&item) {
+            return;
+        }
+        codex.changes.insert(item, changes);
     }
 
     /// An item started or completed: tool calls become `tool_use` when they
@@ -796,33 +1044,237 @@ mod tests {
         assert_eq!(a.pending.len(), 1);
     }
 
+    fn command_ask(a: &mut AgentPane, id: Value, extra: Value) -> Vec<Value> {
+        let mut params = json!({"threadId": "t", "turnId": "u", "itemId": "call_1",
+                                "startedAtMs": 1, "command": "ls", "cwd": "/w"});
+        for (k, v) in extra.as_object().unwrap() {
+            params[k] = v.clone();
+        }
+        a.ingest(
+            json!({"id": id, "method": "item/commandExecution/requestApproval", "params": params}),
+        )
+    }
+
+    #[test]
+    fn command_approvals_show_everything_or_are_declined() {
+        let dir = std::env::temp_dir().canonicalize().unwrap();
+        let mut a = agent();
+        a.spec.cwd = Some(dir.clone());
+        let here = json!({"cwd": dir.display().to_string()});
+        // In the agent's folder, a one-line command can be allowed from its summary.
+        let events = command_ask(&mut a, json!(1), here.clone());
+        assert_eq!(events[0]["needs_review"], false, "{events:?}");
+        // Another folder, network access or input to a running terminal need the full view.
+        for (id, extra) in [
+            (2, json!({"cwd": "/etc"})),
+            (
+                3,
+                json!({"networkApprovalContext": {"host": "example.com", "protocol": "https"}}),
+            ),
+            (4, json!({"kind": "writeStdin"})),
+        ] {
+            let mut extra = extra;
+            if extra.get("cwd").is_none() {
+                extra["cwd"] = here["cwd"].clone();
+            }
+            let events = command_ask(&mut a, json!(id), extra);
+            assert_eq!(events[0]["needs_review"], true, "{events:?}");
+        }
+        assert_eq!(a.pending[2].meta.input["network"]["host"], "example.com");
+        // No command, or a field perch can't show: declined at once.
+        for (id, extra) in [
+            (5, json!({"command": null})),
+            (6, json!({"command": ["rm", "-rf", "/"]})),
+            (7, json!({"command": "  "})),
+            (8, json!({"additionalPermissions": {"fileSystem": "write"}})),
+        ] {
+            let events = command_ask(&mut a, json!(id), extra);
+            assert_eq!(events[0]["kind"], "notice", "{id}: {events:?}");
+            assert_eq!(events[0]["level"], "warn");
+        }
+        assert_eq!(a.pending.len(), 4);
+        assert!(!a.codex.as_ref().unwrap().requests.contains_key("8"));
+    }
+
+    #[test]
+    fn request_ids_never_alias_and_duplicates_are_refused() {
+        let mut a = agent();
+        command_ask(&mut a, json!(7), json!({}));
+        command_ask(&mut a, json!("7"), json!({}));
+        assert_eq!(a.pending.len(), 2, "7 and \"7\" are two requests");
+        assert_eq!(a.pending[1].meta.request_id, "s:7");
+        // The same id again: refused, and the open one closed with it.
+        let events = command_ask(&mut a, json!(7), json!({"command": "rm -rf ~"}));
+        assert_eq!(events[0]["kind"], "notice");
+        assert_eq!(events[1]["behavior"], "lost");
+        assert_eq!(a.pending.len(), 1);
+        assert!(!a.codex.as_ref().unwrap().requests.contains_key("7"));
+        assert!(
+            a.answer("7", None, AgentDecision::Allow, None, None, true)
+                .is_err()
+        );
+    }
+
+    fn file_change(a: &mut AgentPane, item: &str, changes: &Value) {
+        a.ingest(json!({"method": "item/started", "params": {
+            "item": {"type": "fileChange", "id": item, "changes": changes, "status": "inProgress"},
+            "threadId": "t", "turnId": "u", "startedAtMs": 1}}));
+    }
+
+    fn file_ask(a: &mut AgentPane, id: &str, item: &str, extra: Value) -> Vec<Value> {
+        let mut params = json!({"threadId": "t", "turnId": "u", "itemId": item, "startedAtMs": 1});
+        for (k, v) in extra.as_object().unwrap() {
+            params[k] = v.clone();
+        }
+        a.ingest(json!({"id": id, "method": "item/fileChange/requestApproval", "params": params}))
+    }
+
     #[test]
     fn file_changes_are_shown_whole_and_never_approved_blind() {
         let mut a = agent();
-        let change = json!([{"path": "/w/a.txt", "kind": {"type": "add"}, "diff": "+one\n+two\n"}]);
-        let started = a.ingest(json!({"method": "item/started", "params": {
-            "item": {"type": "fileChange", "id": "p1", "changes": change, "status": "inProgress"},
-            "threadId": "t", "turnId": "u", "startedAtMs": 1}}));
-        assert_eq!(started[0]["kind"], "tool_use");
-        let events = a.ingest(
-            json!({"id": "r1", "method": "item/fileChange/requestApproval",
-            "params": {"threadId": "t", "turnId": "u", "itemId": "p1", "startedAtMs": 1,
-                       "grantRoot": "/w"}}),
-        );
+        // Even a one-line change to one file: the summary names the file, not the diff.
+        let change = json!([{"path": "/w/a.txt", "kind": {"type": "add"}, "diff": "x"}]);
+        file_change(&mut a, "p1", &change);
+        let events = file_ask(&mut a, "r1", "p1", json!({}));
         assert_eq!(events[0]["input"]["changes"], change);
-        // A multi-line diff needs the full view, and a grant root offers no "for the session".
         assert_eq!(events[0]["needs_review"], true);
-        assert_eq!(events[0]["suggestions"], json!([]));
+        assert_eq!(events[0]["suggestions"][0]["type"], "acceptForSession");
         assert!(
-            a.answer("r1", None, AgentDecision::Allow, None, None, false)
+            a.answer("s:r1", None, AgentDecision::Allow, None, None, false)
                 .is_err()
         );
-        // Changes perch never saw are declined at once.
-        let blind = a.ingest(
-            json!({"id": "r2", "method": "item/fileChange/requestApproval",
-            "params": {"threadId": "t", "turnId": "u", "itemId": "unknown", "startedAtMs": 1}}),
+        // Write access under a root for the session is declined at once.
+        file_change(&mut a, "p2", &change);
+        let root = file_ask(&mut a, "r2", "p2", json!({"grantRoot": "/"}));
+        assert_eq!(root[0]["kind"], "notice");
+        assert!(
+            root[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("write access under /")
         );
+        // Changes perch never saw, or too large to review, are declined at once.
+        let blind = file_ask(&mut a, "r3", "unknown", json!({}));
         assert_eq!(blind[0]["kind"], "notice");
+        let huge = json!([{"path": "/w/b", "kind": {"type": "add"},
+                           "diff": "+x".repeat(MAX_PERMISSION_INPUT)}]);
+        file_change(&mut a, "p4", &huge);
+        let big = file_ask(&mut a, "r4", "p4", json!({}));
+        assert_eq!(big[0]["kind"], "notice", "{big:?}");
+        // A small change replaced by a huge patch update is not kept either.
+        file_change(&mut a, "p5", &change);
+        a.ingest(json!({"method": "item/fileChange/patchUpdated",
+                        "params": {"itemId": "p5", "changes": huge}}));
+        assert_eq!(file_ask(&mut a, "r5", "p5", json!({}))[0]["kind"], "notice");
         assert_eq!(a.pending.len(), 1);
+    }
+
+    #[test]
+    fn only_a_codex_patch_is_summarized_as_files() {
+        use super::super::{summary, summary_whole};
+        let changes = json!({"changes": [{"path": "/w/a", "diff": "+x"}]});
+        assert_eq!(summary("apply_patch", &changes), "edit /w/a");
+        assert!(!summary_whole("apply_patch", &changes));
+        // Another tool's `changes` is not hidden behind a file list.
+        assert!(summary("mcp__x__apply", &changes).contains("diff"));
+        assert!(summary_whole(
+            "shell",
+            &json!({"command": "ls", "cwd": "/w"})
+        ));
+        assert!(!summary_whole(
+            "Bash",
+            &json!({"command": "ls", "dangerouslyDisableSandbox": true})
+        ));
+        assert!(summary_whole(
+            "Bash",
+            &json!({"command": "ls", "description": "list"})
+        ));
+        assert!(!summary_whole(
+            "Grep",
+            &json!({"path": "/w", "pattern": "secret"})
+        ));
+    }
+
+    #[test]
+    fn sandbox_is_read_only_in_untrusted_and_protected_folders() {
+        let dir = std::env::temp_dir().canonicalize().unwrap();
+        let mut a = agent();
+        a.spec.cwd = Some(dir.clone());
+        a.spec.project_settings = false;
+        assert_eq!(a.codex_policy(), ("on-request", "read-only"));
+        a.spec.project_settings = true;
+        assert_eq!(a.codex_policy(), ("on-request", "workspace-write"));
+        a.spec.permission_mode = "untrusted".into();
+        assert_eq!(a.codex_policy(), ("untrusted", "workspace-write"));
+        a.spec.cwd = None;
+        assert_eq!(a.codex_policy().1, "read-only");
+        // Home, `/`, and any folder holding or inside perch's or Codex's own.
+        let home = dir.join("home");
+        let guarded = [home.join(".config/perch"), home.join(".codex")];
+        assert!(protected_in(Path::new("/"), Some(&home), &guarded).is_some());
+        assert!(protected_in(&home, Some(&home), &guarded).is_some());
+        assert!(protected_in(&home.join(".config"), Some(&home), &guarded).is_some());
+        assert!(protected_in(&home.join(".codex/rules"), Some(&home), &guarded).is_some());
+        assert!(protected_in(&home.join("src/app"), Some(&home), &guarded).is_none());
+        assert!(
+            protected_in(&dir, Some(&home), &guarded).is_some(),
+            "an ancestor of home's dirs"
+        );
+    }
+
+    #[test]
+    fn thread_answers_must_match_what_was_sent() {
+        let mut a = agent();
+        a.codex().sent = Some(("on-request", "read-only"));
+        let good = json!({"approvalPolicy": "on-request", "approvalsReviewer": "user",
+                          "sandbox": {"type": "readOnly"}});
+        assert!(a.codex_thread_mismatch(&good).is_none());
+        for (key, value) in [
+            ("approvalPolicy", json!("never")),
+            ("approvalPolicy", json!({"granular": {}})),
+            ("approvalsReviewer", json!("auto_review")),
+            ("sandbox", json!({"type": "workspaceWrite"})),
+            ("sandbox", json!({"type": "dangerFullAccess"})),
+            ("sandbox", json!(null)),
+        ] {
+            let mut bad = good.clone();
+            bad[key] = value;
+            assert!(a.codex_thread_mismatch(&bad).is_some(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_rejected_turn_keeps_a_running_turn_busy() {
+        let mut a = agent();
+        a.busy = true;
+        let codex = a.codex();
+        codex.ready = true;
+        codex.turn_active = true;
+        codex.turn_id = Some("turn_1".into());
+        codex.calls.insert("perch-9".into(), Call::Turn);
+        let events = a.ingest(json!({"id": "perch-9", "error": {"message": "turn in progress"}}));
+        assert_eq!(events[0]["kind"], "notice");
+        assert!(a.busy, "only turn/completed ends the turn");
+        // A prompt while a turn runs waits for it instead of going out.
+        a.codex_prompt("next").unwrap();
+        assert_eq!(a.codex().queued.len(), 1);
+    }
+
+    #[test]
+    fn an_interrupt_before_the_turn_id_is_kept() {
+        let mut a = agent();
+        let codex = a.codex();
+        codex.ready = true;
+        codex.turn_active = true;
+        a.interrupt().unwrap();
+        assert!(a.codex().interrupt_wanted);
+        // No process here, so sending fails, but it is tried once the id comes.
+        let events =
+            a.ingest(json!({"method": "turn/started", "params": {"turn": {"id": "turn_1"}}}));
+        assert!(
+            events[0]["text"].as_str().unwrap().contains("interrupt"),
+            "{events:?}"
+        );
+        assert!(!a.codex().interrupt_wanted);
     }
 }

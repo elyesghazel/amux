@@ -406,7 +406,10 @@ impl Server {
                 }
                 let area = Rect::from(area);
                 let r = inner(area);
-                let cwd = cwd.or_else(|| self.focused_cwd(cwd_from));
+                let cwd = cwd.or_else(|| match argv.is_none() && self.agent_preset(&preset) {
+                    true => self.pane_cwd(cwd_from),
+                    false => self.focused_cwd(cwd_from),
+                });
                 let rows = r.height.max(10);
                 let cols = r.width.max(20);
                 let pane = if let Some(argv) = argv {
@@ -433,7 +436,10 @@ impl Server {
                 cols,
             } => {
                 let wi = self.ws_of(pane).ok_or_else(|| format!("no pane {pane}"))?;
-                let cwd = self.focused_cwd(Some(pane));
+                let cwd = match self.agent_preset(&preset) {
+                    true => self.pane_cwd(Some(pane)),
+                    false => self.focused_cwd(Some(pane)),
+                };
                 let id = self.spawn(&preset, cwd, rows, cols)?;
                 self.workspaces[wi].root.split(pane, id, split);
                 self.own(client, id);
@@ -463,7 +469,9 @@ impl Server {
             } => {
                 let area = Rect::from(area);
                 let r = inner(area);
-                let cwd = cwd.or_else(|| self.focused_cwd(cwd_from));
+                // Never the daemon's own folder (often home): the given
+                // folder, the focused pane's, or no start.
+                let cwd = cwd.or_else(|| self.pane_cwd(cwd_from));
                 let (name, spec) = self.resolve_agent(provider, preset, cwd, model)?;
                 let pane = self.spawn_structured(
                     &name,
@@ -680,6 +688,19 @@ impl Server {
         self.cfg.close_on_clean_exit = cfg.close_on_clean_exit;
         self.cfg.notify.command = cfg.notify.command;
         self.cfg.inherit_cwd = cfg.inherit_cwd;
+    }
+
+    /// The folder of pane `focused`, without falling back to the daemon's:
+    /// what an agent pane starts in when it is given none.
+    pub fn pane_cwd(&self, focused: Option<PaneId>) -> Option<PathBuf> {
+        focused
+            .and_then(|p| self.panes.get(&p))
+            .and_then(|p| p.cwd.clone())
+    }
+
+    /// Whether preset `name` starts an agent pane.
+    pub fn agent_preset(&self, name: &str) -> bool {
+        self.cfg.preset(name).is_some_and(|p| p.agent.is_some())
     }
 
     pub fn focused_cwd(&self, focused: Option<PaneId>) -> Option<PathBuf> {

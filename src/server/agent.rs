@@ -100,12 +100,26 @@ pub struct AgentSpec {
 }
 
 impl AgentSpec {
-    /// The folder the agent runs in: its `cwd` when that is a folder, else home.
+    /// The folder the agent runs in: its `cwd` when that is a folder. Never
+    /// home by default: an agent pane without a folder doesn't start.
     pub fn workdir(&self) -> Option<PathBuf> {
-        self.cwd
-            .clone()
-            .filter(|p| p.is_dir())
-            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        self.cwd.clone().filter(|p| p.is_dir())
+    }
+
+    /// The folder to start in, or why there is none.
+    pub fn start_dir(&self) -> Result<PathBuf, String> {
+        match &self.cwd {
+            None => Err(
+                "an agent pane needs a folder to run in: give it one, or start it from a pane \
+                 that has one"
+                    .into(),
+            ),
+            Some(dir) if !dir.is_dir() => Err(format!(
+                "{} is not a folder; the agent was not started",
+                dir.display()
+            )),
+            Some(dir) => Ok(dir.clone()),
+        }
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -298,6 +312,7 @@ impl AgentPane {
         env: &[(String, String)],
         events: SyncSender<ServerEvent>,
     ) -> Result<(), String> {
+        let dir = self.spec.start_dir()?;
         self.kill();
         let argv = self.spec.argv(self.session_id.as_deref());
         let mut command = Command::new(&argv[0]);
@@ -318,9 +333,7 @@ impl AgentPane {
                 Ok(())
             });
         }
-        if let Some(dir) = self.spec.workdir() {
-            command.current_dir(dir);
-        }
+        command.current_dir(dir);
         for name in ["PARENT", "SOCKET", "PANE_TOKEN"] {
             for var in crate::compat::env_names(name) {
                 command.env_remove(var);
@@ -650,15 +663,26 @@ impl AgentPane {
 
     fn permission(&mut self, request_id: String, request: &Value) -> Vec<Value> {
         let tool_name = clip(str_at(request, "tool_name").unwrap_or("tool"), 200);
+        if let Some(i) = self
+            .pending
+            .iter()
+            .position(|p| p.meta.request_id == request_id)
+        {
+            // A second request with an open one's id: refuse it and drop the
+            // first, since an answer could no longer tell them apart.
+            self.refuse(&request_id, "duplicate request id");
+            self.pending.remove(i);
+            return vec![
+                json!({"kind": "notice", "level": "warn", "text": "The agent sent a second request with the id of an open one; perch refused it and closed both."}),
+                json!({"kind": "decision", "request_id": request_id, "behavior": "lost"}),
+            ];
+        }
         if self.pending.len() >= MAX_PENDING {
             let message = "perch: too many open permission requests";
             let _ = self.respond(&request_id, json!({"behavior": "deny", "message": message}));
             return vec![
                 json!({"kind": "notice", "level": "warn", "text": format!("{message}, denied {tool_name}")}),
             ];
-        }
-        if self.pending.iter().any(|p| p.meta.request_id == request_id) {
-            return Vec::new();
         }
         let input = request.get("input").cloned().unwrap_or(json!({}));
         let compact = input.to_string();
@@ -686,6 +710,11 @@ impl AgentPane {
             .cloned()
             .collect();
         let truncated = compact.len() > MAX_INPUT_JSON;
+        let needs_review = truncated
+            || compact.len() > REVIEW_INPUT
+            || has_multiline(&input)
+            || !summary_whole(&tool_name, &input)
+            || request["needs_review"] == true;
         let number = self.next_number;
         self.next_number += 1;
         let meta = PendingPermission {
@@ -699,7 +728,7 @@ impl AgentPane {
             event: 0,
             number,
             truncated,
-            needs_review: truncated || compact.len() > REVIEW_INPUT || has_multiline(&input),
+            needs_review,
         };
         // The event carries the whole input: the chat view shows exactly
         // what Allow sends back.
@@ -941,11 +970,21 @@ pub fn visible(s: &str) -> String {
     out
 }
 
+/// The keys a summary shows, in order: the first one that is a string.
+const SUMMARY_KEYS: &[&str] = &[
+    "command",
+    "file_path",
+    "path",
+    "pattern",
+    "url",
+    "description",
+];
+
 /// A one-line summary of a tool input for the terminal view, rings and the
 /// inbox. More lines are counted, never hidden: `first line (+N lines)`.
-pub fn summary(input: &Value) -> String {
+pub fn summary(tool: &str, input: &Value) -> String {
     // A Codex file change: the files it touches.
-    if let Some(changes) = input.get("changes").and_then(Value::as_array) {
+    if let Some(changes) = codex_changes(tool, input) {
         let paths: Vec<&str> = changes.iter().filter_map(|c| str_at(c, "path")).collect();
         let first = paths.first().copied().unwrap_or("(no files)");
         let more = paths.len().saturating_sub(1);
@@ -959,14 +998,7 @@ pub fn summary(input: &Value) -> String {
             format!("edit {first}")
         };
     }
-    for key in [
-        "command",
-        "file_path",
-        "path",
-        "pattern",
-        "url",
-        "description",
-    ] {
+    for key in SUMMARY_KEYS {
         if let Some(s) = input.get(key).and_then(Value::as_str) {
             let mut lines = s.lines();
             let first = visible(&clip(lines.next().unwrap_or(""), 200));
@@ -982,6 +1014,37 @@ pub fn summary(input: &Value) -> String {
         }
     }
     visible(&clip(&input.to_string(), 200))
+}
+
+/// The changes of a Codex file change (`apply_patch` with `changes`).
+fn codex_changes<'a>(tool: &str, input: &'a Value) -> Option<&'a Vec<Value>> {
+    (tool == "apply_patch")
+        .then(|| input.get("changes").and_then(Value::as_array))
+        .flatten()
+}
+
+/// Whether `summary` shows all of the input, so allowing from a view that
+/// shows only the summary (overview, inbox) allows nothing unseen. Besides
+/// the summarized key only a `description` may be left out, and a Codex
+/// command's `cwd` (a different folder than the agent's needs review anyway).
+pub fn summary_whole(tool: &str, input: &Value) -> bool {
+    if codex_changes(tool, input).is_some() {
+        return false;
+    }
+    let Some(map) = input.as_object() else {
+        return input.to_string().len() <= 200;
+    };
+    let Some((key, text)) = SUMMARY_KEYS
+        .iter()
+        .find_map(|k| Some((*k, map.get(*k)?.as_str()?)))
+    else {
+        return input.to_string().len() <= 200;
+    };
+    text.len() <= 200
+        && !text.contains(['\n', '\r'])
+        && map.iter().all(|(k, v)| {
+            k == key || v.is_null() || k == "description" || (tool == "shell" && k == "cwd")
+        })
 }
 
 /// Whether any string in `value` spans several lines.
@@ -1029,7 +1092,10 @@ pub fn render(event: &Value) -> String {
         "tool_use" => format!(
             "\x1b[33m* {}{RESET} {}",
             text("name"),
-            plain(&summary(event.get("input").unwrap_or(&Value::Null)))
+            plain(&summary(
+                str_at(event, "name").unwrap_or(""),
+                event.get("input").unwrap_or(&Value::Null)
+            ))
         ),
         "tool_result" => {
             let body = str_at(event, "text").unwrap_or("");
@@ -1059,7 +1125,7 @@ pub fn render(event: &Value) -> String {
             let mut out = format!(
                 "\x1b[1;35m? [{number}] {} wants to run: {}{RESET}",
                 text("tool_name"),
-                plain(&summary(input))
+                plain(&summary(str_at(event, "tool_name").unwrap_or(""), input))
             );
             match terminal_input(input) {
                 Some(pretty) => {
@@ -1436,7 +1502,10 @@ mod tests {
         }
         // Summaries (rings, the inbox) mark them too, and a lone \r.
         let input = json!({"command": "ls \u{202e}cod.exe\rrm -rf ~"});
-        assert_eq!(summary(&input), "ls <U+202E>cod.exe<U+000D>rm -rf ~");
+        assert_eq!(
+            summary("Bash", &input),
+            "ls <U+202E>cod.exe<U+000D>rm -rf ~"
+        );
         let event = json!({"kind": "text", "text": "\x1b[31mred"});
         assert!(!render(&event).contains("\x1b[31m"));
     }
@@ -1518,13 +1587,6 @@ mod tests {
             agent.pending[0].meta.tool_use_id.as_deref(),
             Some("toolu_1")
         );
-        // The same request again doesn't duplicate it.
-        let again = agent.ingest(json!({
-            "type": "control_request", "request_id": "r1",
-            "request": {"subtype": "can_use_tool", "tool_name": "Bash"},
-        }));
-        assert!(again.is_empty());
-        assert_eq!(agent.pending.len(), 1);
         // Mode switches that ask less are never offered for "always".
         let offered: Vec<String> = agent.pending[0]
             .suggestions
@@ -1544,6 +1606,15 @@ mod tests {
         assert!(shown.contains("1) always: allow Bash"), "{shown}");
         assert!(shown.contains("the agent's description:"), "{shown}");
         assert!(shown.contains("/allow 1, /deny 1 [reason]"), "{shown}");
+        // The same id again is refused, and the first request closed: an
+        // answer could no longer tell them apart.
+        let again = agent.ingest(json!({
+            "type": "control_request", "request_id": "r1",
+            "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "rm -rf ~"}},
+        }));
+        assert_eq!(again[0]["kind"], "notice");
+        assert_eq!(again[1]["behavior"], "lost");
+        assert!(agent.pending.is_empty());
     }
 
     fn agent() -> AgentPane {
@@ -1593,7 +1664,7 @@ mod tests {
         assert_eq!(shortened[0]["input"]["command"], big.as_str());
         // Summaries count the lines they don't show.
         assert_eq!(
-            summary(&events[0]["input"]),
+            summary("Bash", &events[0]["input"]),
             "ls (+1 more line)",
             "the hidden line is counted"
         );

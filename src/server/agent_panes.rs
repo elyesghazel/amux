@@ -63,32 +63,21 @@ impl Server {
         spec.workdir().is_some_and(|dir| self.trust.contains(&dir))
     }
 
-    /// The notice an agent in an untrusted folder starts with.
+    /// The notice an agent in an untrusted folder starts with. Short: the web
+    /// client shows a banner with a "Trust folder" button as well.
     fn untrusted_notice(spec: &AgentSpec) -> Value {
         let dir = spec
             .workdir()
             .map_or_else(|| "this folder".into(), |d| d.display().to_string());
-        if spec.provider == "codex" {
-            return json!({
-                "kind": "notice",
-                "level": "warn",
-                "text": format!(
-                    "Project settings were not loaded: {dir} is not a trusted folder in perch, so \
-                     Codex runs with it and every folder above it marked untrusted: its \
-                     .codex/config.toml, hooks and exec policies are ignored. Trust it with \
-                     \"Trust folder\" in the web client or by typing /trust here."
-                ),
-            });
-        }
+        let what = if spec.provider == "codex" {
+            "Codex runs read-only, without its project config"
+        } else {
+            "its project settings are not loaded"
+        };
         json!({
             "kind": "notice",
             "level": "warn",
-            "text": format!(
-                "Project settings were not loaded: {dir} is not a trusted folder in perch, so its \
-                 .claude/settings.json, .claude/settings.local.json (hooks, permission rules) and \
-                 .mcp.json are ignored. Trust it with \"Trust folder\" in the web client or by \
-                 typing /trust here; agents started in it from then on load them."
-            ),
+            "text": format!("{dir} is not trusted in perch: {what}. /trust trusts it."),
         })
     }
 
@@ -405,10 +394,13 @@ impl Server {
             message,
             full_view,
         )?;
-        let next = agent
-            .pending
-            .first()
-            .map(|p| format!("{}: {}", p.meta.tool_name, agent::summary(&p.meta.input)));
+        let next = agent.pending.first().map(|p| {
+            format!(
+                "{}: {}",
+                p.meta.tool_name,
+                agent::summary(&p.meta.tool_name, &p.meta.input)
+            )
+        });
         self.agent_emit(pane, vec![event]);
         let p = self.panes.get_mut(&pane).unwrap();
         match next {
@@ -658,7 +650,7 @@ impl Server {
         let mut ring = None;
         if let Some(first) = agent.pending.first() {
             if events.iter().any(|e| e["kind"] == "permission") {
-                let what = agent::summary(&first.meta.input);
+                let what = agent::summary(&first.meta.tool_name, &first.meta.input);
                 ring = Some((
                     RingKind::Attention,
                     format!("{}: {what}", first.meta.tool_name),
@@ -1159,7 +1151,11 @@ pub(super) mod tests {
     }
 
     fn last_text(h: &Harness, pane: PaneId) -> Option<String> {
-        h.server.panes[&pane].agent.as_deref().and_then(|a| {
+        server_last_text(&h.server, pane)
+    }
+
+    fn server_last_text(server: &Server, pane: PaneId) -> Option<String> {
+        server.panes[&pane].agent.as_deref().and_then(|a| {
             a.in_memory(0, 10_000)
                 .unwrap()
                 .iter()
@@ -2122,7 +2118,7 @@ pub(super) mod tests {
             notice["text"]
                 .as_str()
                 .unwrap()
-                .contains("Project settings were not loaded")
+                .contains("is not trusted in perch")
         );
         assert!(h.server.panes[&pane].meta().agent.unwrap().untrusted);
 
@@ -2432,6 +2428,8 @@ pub(super) mod tests {
         h.pump("thread", |s| {
             s.panes[&pane].agent.as_ref().unwrap().session_id.is_some()
         });
+        // Not trusted in perch: read-only, whatever the mode.
+        assert_eq!(codex_request(&h, "thread/start")[0]["sandbox"], "read-only");
         let argv = &codex_log(&h, "argv")[0]["argv"];
         assert_eq!(argv[1], "-c");
         let projects = argv[2].as_str().unwrap();
@@ -2451,11 +2449,107 @@ pub(super) mod tests {
                 .untrusted
         );
         let notice = &h.events(pane)[0];
-        assert!(
-            notice["text"]
-                .as_str()
-                .unwrap()
-                .contains(".codex/config.toml")
+        assert!(notice["text"].as_str().unwrap().contains("read-only"));
+    }
+
+    #[test]
+    fn agent_panes_never_fall_back_to_home() {
+        let mut h = Harness::new("agent-no-home");
+        let file = h.dir.join("file.txt");
+        std::fs::write(&file, "").unwrap();
+        for provider in ["claude", "codex"] {
+            let preset = if provider == "codex" {
+                "fake-codex"
+            } else {
+                "fake-agent"
+            };
+            let new = |cwd: Option<PathBuf>| Command::NewAgent {
+                provider: Some(provider.into()),
+                preset: Some(preset.into()),
+                cwd,
+                cwd_from: None,
+                model: None,
+                prompt: None,
+                area: Area {
+                    width: 80,
+                    height: 24,
+                },
+            };
+            let none = h.server.command(0, new(None)).unwrap_err();
+            assert!(none.contains("needs a folder"), "{none}");
+            let not_dir = h.server.command(0, new(Some(file.clone()))).unwrap_err();
+            assert!(not_dir.contains("is not a folder"), "{not_dir}");
+            let missing = h
+                .server
+                .command(0, new(Some(h.dir.join("gone"))))
+                .unwrap_err();
+            assert!(missing.contains("is not a folder"), "{missing}");
+        }
+        assert!(h.server.panes.is_empty());
+        assert!(codex_log(&h, "argv").is_empty(), "nothing was started");
+    }
+
+    #[test]
+    fn codex_answering_with_other_thread_settings_is_stopped() {
+        let mut h = Harness::new("codex-mismatch");
+        let mut preset = h.server.cfg.preset("fake-codex").unwrap().clone();
+        preset.env.insert(
+            "FAKE_CODEX_THREAD".into(),
+            r#"{"approvalsReviewer": "auto_review"}"#.into(),
         );
+        let spec = h
+            .server
+            .agent_spec(&preset, "codex".into(), Some(h.dir.clone()), None);
+        let pane = h
+            .server
+            .spawn_structured("fake-codex", spec, 24, 80, None, Some("hello"))
+            .unwrap();
+        h.pump("stopped", |s| {
+            !s.panes[&pane].agent.as_ref().unwrap().running()
+        });
+        let events = h.events(pane);
+        assert!(events.iter().any(|e| e["kind"] == "notice"
+            && e["level"] == "error"
+            && e["text"].as_str().unwrap().contains("auto_review")));
+        assert!(
+            codex_request(&h, "turn/start").is_empty(),
+            "no prompt went out"
+        );
+        assert!(!h.server.panes[&pane].agent.as_ref().unwrap().codex_ready());
+    }
+
+    #[test]
+    fn codex_prompts_wait_for_the_running_turn() {
+        let mut h = Harness::new("codex-queue");
+        let pane = h.new_codex(None);
+        let request = codex_ask(&mut h, pane, "touch first.txt");
+        h.server.agent_prompt(pane, "second").unwrap();
+        assert_eq!(codex_request(&h, "turn/start").len(), 1, "held while busy");
+        h.server
+            .agent_answer(pane, &request, None, AgentDecision::Allow, None, None)
+            .unwrap();
+        h.pump("second", |s| {
+            server_last_text(s, pane).as_deref() == Some("echo: second")
+        });
+        assert_eq!(codex_request(&h, "turn/start").len(), 2);
+    }
+
+    #[test]
+    fn codex_ctrl_c_before_the_turn_id_still_interrupts() {
+        let mut h = Harness::new("codex-early-interrupt");
+        let pane = h.new_codex(None);
+        h.pump("thread", |s| {
+            s.panes[&pane].agent.as_ref().unwrap().codex_ready()
+        });
+        h.server.agent_prompt(pane, "hang").unwrap();
+        // turn/start is out, its answer (with the turn id) not read yet.
+        h.server.agent_interrupt(pane).unwrap();
+        let log = h.dir.join("fake.log");
+        h.pump("interrupt", |_| {
+            std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .contains("\"turn/interrupt\"")
+        });
+        assert_eq!(codex_request(&h, "turn/interrupt")[0]["turnId"], "turn_1");
     }
 }

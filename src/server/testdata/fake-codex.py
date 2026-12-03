@@ -106,7 +106,9 @@ for line in sys.stdin:
              "modelProvider": "fake", "serviceTier": None, "disabledPluginIds": [],
              "cwd": params.get("cwd"), "instructionSources": [],
              "approvalPolicy": params["approvalPolicy"], "approvalsReviewer": "user",
-             "sandbox": {"type": "workspaceWrite"}, "reasoningEffort": None}})
+             "sandbox": {"type": {"read-only": "readOnly", "workspace-write": "workspaceWrite"}
+                         [params["sandbox"]]}, "reasoningEffort": None}
+             | json.loads(os.environ.get("FAKE_CODEX_THREAD") or "{}")})
         out({"method": "thread/started", "params": {"thread": {"id": thread}}})
     elif method == "turn/start":
         need(params, "threadId", "input")

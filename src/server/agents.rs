@@ -286,7 +286,12 @@ impl Server {
             .as_deref()
             .map(std::path::PathBuf::from)
             .or_else(|| from.and_then(|f| self.panes.get(&f)?.cwd.clone()))
-            .or_else(|| std::env::current_dir().ok());
+            // An agent pane never falls back to the daemon's folder.
+            .or_else(|| {
+                (req.command.is_some() || !self.agent_preset(&preset))
+                    .then(|| std::env::current_dir().ok())
+                    .flatten()
+            });
 
         let base_ws = from.and_then(|f| self.ws_of(f)).unwrap_or(active);
         let own_tab = req.placement.as_deref() == Some("workspace") || self.workspaces.is_empty();
