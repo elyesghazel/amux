@@ -14,8 +14,11 @@ use crate::auth::{self, Access, Device, PairingStore, Reject, Scope};
 use crate::config::ServerConfig;
 use crate::proto::ClientMsg;
 
-/// Cookie a served web app authenticates with (HttpOnly, SameSite=Strict).
+/// Cookie a served web app authenticates with over plain http (HttpOnly,
+/// SameSite=Strict). Cookies are scoped per host, not per port.
 pub const COOKIE: &str = "perch_token";
+/// The same cookie over https: `Secure`, and the prefix pins it to this host.
+pub const HOST_COOKIE: &str = "__Host-perch_token";
 const MAX_HEAD: u64 = 8 * 1024;
 const MAX_BODY: usize = 1024;
 const MAX_LABEL: usize = 64;
@@ -141,6 +144,18 @@ impl Remote {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
+    /// The cookie for a pairing request from one of the daemon's own origins
+    /// (the served web app), or `None` for native clients and other app origins.
+    fn pairing_cookie(&self, origin: Option<&str>, token: &str) -> Option<String> {
+        let origin = origin?;
+        auth::check_origin(Some(origin), &self.own_origins, &[]).ok()?;
+        Some(if origin.to_ascii_lowercase().starts_with("https://") {
+            format!("Set-Cookie: {HOST_COOKIE}={token}; Secure; HttpOnly; SameSite=Strict; Path=/")
+        } else {
+            format!("Set-Cookie: {COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/")
+        })
+    }
+
     fn check_host_origin(&self, head: &Head) -> Result<(), Reject> {
         auth::check_host(head.host, &self.hosts)?;
         if head.origin.is_some() {
@@ -160,9 +175,11 @@ impl Remote {
                 cookie
                     .split(';')
                     .filter_map(|pair| pair.trim().split_once('='))
-                    .any(|(name, _)| name == COOKIE)
+                    .any(|(name, _)| name == COOKIE || name == HOST_COOKIE)
             });
-        match auth::request_token(head.authorization, head.cookie, COOKIE) {
+        let token = auth::request_token(head.authorization, head.cookie, HOST_COOKIE)
+            .or_else(|| auth::request_token(head.authorization, head.cookie, COOKIE));
+        match token {
             Some(token) => self
                 .verify(token)
                 .map(Auth::Device)
@@ -310,14 +327,12 @@ impl Remote {
             return respond(stream, 400, &json!({"error": "bad label"}));
         }
         match self.redeem(&request.code, request.label.as_deref()) {
-            Ok((token, device)) => respond_with(
-                stream,
-                200,
-                &[format!(
-                    "Set-Cookie: {COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/"
-                )],
-                &json!({"token": token, "device": device}),
-            ),
+            // The served web app gets only the cookie: no script ever sees the
+            // token. Everyone else gets the token in the body and no cookie.
+            Ok((token, device)) => match self.pairing_cookie(head.origin, &token) {
+                Some(cookie) => respond_with(stream, 200, &[cookie], &json!({"device": device})),
+                None => respond(stream, 200, &json!({"token": token, "device": device})),
+            },
             Err(Redeem::RateLimited) => respond(
                 stream,
                 429,

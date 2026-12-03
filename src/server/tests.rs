@@ -1706,4 +1706,109 @@ mod tcp {
             "{open} unauthenticated connections open"
         );
     }
+
+    /// `POST /pair` with extra headers. Returns the status, the head and the body.
+    fn redeem_raw(authority: &str, host: &str, code: &str, extra: &str) -> (u16, String, Value) {
+        let body = format!(r#"{{"code":"{code}"}}"#);
+        let (status, response) = http(
+            authority,
+            &format!(
+                "POST /pair HTTP/1.1\r\nHost: {host}\r\n{extra}Content-Type: application/json\r\n\
+                 Content-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+        );
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        (status, head.to_owned(), serde_json::from_str(body).unwrap())
+    }
+
+    /// The value and attributes of the response's Set-Cookie header, if any.
+    fn set_cookie(head: &str) -> Option<(String, String)> {
+        let mut cookies = head
+            .lines()
+            .filter_map(|line| line.strip_prefix("Set-Cookie: "));
+        let cookie = cookies.next()?;
+        assert!(cookies.next().is_none(), "one cookie");
+        let (pair, attributes) = cookie.split_once("; ").unwrap();
+        Some((pair.to_owned(), attributes.to_owned()))
+    }
+
+    #[test]
+    fn pairing_cookie_is_only_for_the_served_web_app() {
+        const PUBLIC: &str = "perch.example.ts.net";
+        // public_url hides the ephemeral port from `pair`, so pick one up front.
+        let authority = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .to_string();
+        let listen = authority.clone();
+        let daemon = TestDaemon::start_inner(
+            move |_| {
+                let mut cfg = Config::default();
+                cfg.server.exit_when_empty = false;
+                cfg.server.listen = Some(listen);
+                cfg.server.public_url = Some(format!("https://{PUBLIC}"));
+                cfg.server.allowed_origins = vec!["tauri://localhost".into()];
+                cfg
+            },
+            true,
+        );
+        let issue = || {
+            let reply = daemon.legacy(r#"{"op":"pair","scope":"full"}"#);
+            assert!(reply["pair_url"].as_str().unwrap().starts_with("https://"));
+            reply["code"].as_str().unwrap().to_owned()
+        };
+
+        // Native client (no Origin): token in the body, no cookie.
+        let (status, head, body) = redeem_raw(&authority, &authority, &issue(), "");
+        assert_eq!(status, 200, "{body}");
+        assert!(body["token"].is_string());
+        assert_eq!(set_cookie(&head), None);
+
+        // A cross-origin app (Tauri) authenticates in `hello`: same as native.
+        let (status, head, body) = redeem_raw(
+            &authority,
+            &authority,
+            &issue(),
+            "Origin: tauri://localhost\r\n",
+        );
+        assert_eq!(status, 200, "{body}");
+        assert!(body["token"].is_string());
+        assert_eq!(set_cookie(&head), None);
+
+        // The web app on plain http (local): the cookie only, no token in the body.
+        let origin = format!("Origin: http://{authority}\r\n");
+        let (status, head, body) = redeem_raw(&authority, &authority, &issue(), &origin);
+        assert_eq!(status, 200, "{body}");
+        assert!(body.get("token").is_none(), "{body}");
+        assert_eq!(body["device"]["scope"], "full");
+        let (pair, attributes) = set_cookie(&head).unwrap();
+        assert!(pair.starts_with("perch_token="));
+        assert_eq!(attributes, "HttpOnly; SameSite=Strict; Path=/");
+        let cookie = format!("Cookie: {pair}\r\n{origin}");
+        assert_eq!(upgrade(&authority, "/", &authority, &cookie), 101);
+
+        // The web app over https (tailscale serve): a Secure __Host- cookie.
+        let origin = format!("Origin: https://{PUBLIC}\r\n");
+        let (status, head, body) = redeem_raw(&authority, PUBLIC, &issue(), &origin);
+        assert_eq!(status, 200, "{body}");
+        assert!(body.get("token").is_none(), "{body}");
+        let (pair, attributes) = set_cookie(&head).unwrap();
+        assert!(pair.starts_with("__Host-perch_token="));
+        assert_eq!(attributes, "Secure; HttpOnly; SameSite=Strict; Path=/");
+        let cookie = format!("Cookie: {pair}\r\n{origin}");
+        assert_eq!(upgrade(&authority, "/", PUBLIC, &cookie), 101);
+
+        // A disallowed origin gets nothing.
+        let (status, head, body) = redeem_raw(
+            &authority,
+            &authority,
+            &issue(),
+            "Origin: https://evil.test\r\n",
+        );
+        assert_eq!(status, 403);
+        assert!(body.get("token").is_none());
+        assert_eq!(set_cookie(&head), None);
+    }
 }

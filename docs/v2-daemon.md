@@ -123,6 +123,8 @@ The daemon is a remote shell. One auth or Origin bug means remote code execution
   - `perch pair` prints a one-time code and a QR code for `https://host/#pair=CODE` (5 minutes, single use, invalidated after 5 wrong guesses; misses are also rate-limited overall).
   - The client exchanges it for a 256-bit device token, stored hashed in `~/.local/state/perch/devices.toml`, managed with `perch devices ls|revoke`.
   - The token goes in `hello`, or in an HttpOnly, SameSite=Strict cookie for the served web app. Never in a URL query.
+  - `POST /pair` sets the cookie only when the request's Origin is one of the daemon's own origins (the served web app), and then leaves the token out of the JSON body. Native clients (no Origin) and other allowed app origins such as Tauri get the token in the body and no cookie. Over https the cookie is `__Host-perch_token` (`Secure; HttpOnly; SameSite=Strict; Path=/`), over plain http `perch_token`. The upgrade accepts either name.
+  - Cookie isolation is per host, not per port: every other service on the same host name (another localhost port, another `tailscale serve` port on the same name) receives the cookie too. `__Host-` and `Secure` keep other hosts from setting or reading it, not other ports. Don't serve untrusted apps on the daemon's host name.
   - Scopes: `full` and `view`.
 - **Origin and Host checks:** always check `Origin` against the daemon's own origin plus the Tauri origins (WebSocket upgrades are not covered by CORS), and check `Host` against an allowlist (against DNS rebinding).
 - `Tailscale-User-Login` may be logged, and is trusted only when the peer is 127.0.0.1 behind `tailscale serve`. It never replaces the token.
