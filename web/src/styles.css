@@ -1078,11 +1078,28 @@ kbd {
 .agent-ask .permission {
   margin-top: 0.5rem;
 }
+/* A request shows all of its summary: nothing is cut off at the edge. */
 .permission .tool-what {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.permission .tool-input.command {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.permission-actions .review-note {
+  font-size: 0.85em;
+}
+.agent-card .asked {
+  margin: 0.25rem 0 0;
+  font-size: 0.85em;
+  overflow-wrap: anywhere;
+}
+.agent-card .asked code {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
 }
 .turn,
 .notice {

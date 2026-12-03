@@ -3,6 +3,7 @@
 // the ring; plan progress and context use are not in its state yet, so they
 // are not shown.
 
+import { inputSummary, quickAllow, visible } from "./agent";
 import { type InboxActions } from "./inbox";
 import {
   type Activity,
@@ -102,7 +103,7 @@ function AgentCard({ card, live, actions }: { card: Card; live: boolean; actions
         <span className="state">{activityLabel[card.activity]}</span>
       </button>
       <p className="where muted">{card.where}</p>
-      {message ? <p className="message">{message}</p> : <p className="message muted">No message yet.</p>}
+      {message ? <p className="message">{visible(message)}</p> : <p className="message muted">No message yet.</p>}
       {details.length > 0 && <p className="details muted">{details.join(" · ")}</p>}
       {card.activity === "needs" && pane.agent && (
         <AgentActions pane={pane} live={live} actions={actions} />
@@ -136,31 +137,44 @@ function AgentCard({ card, live, actions }: { card: Card; live: boolean; actions
   );
 }
 
-/** Allow or deny an agent pane's oldest open request without opening it. */
+/** Allow or deny an agent pane's oldest open request without opening it.
+ * Allow only for a short one-line input, which the line above shows whole. */
 function AgentActions({ pane, live, actions }: { pane: PaneMeta; live: boolean; actions: InboxActions }) {
   const first = pane.agent?.pending[0];
   const answer = actions.answer(pane.id);
+  const allow = first !== undefined && quickAllow(first);
   return (
-    <div className="actions">
+    <>
       {first && (
-        <>
+        <p className="asked">
+          <span className="tool-name">{visible(first.tool_name)}</span> <code>{inputSummary(first.input)}</code>
+        </p>
+      )}
+      <div className="actions">
+        {first && allow && (
           <button
             type="button"
             className="button primary"
             disabled={!live}
-            title={`Allow ${first.tool_name}`}
+            title={`Allow ${visible(first.tool_name)}`}
             onClick={() => void answer(first, "allow")}
           >
             Allow
           </button>
+        )}
+        {first && (
           <button type="button" className="button" disabled={!live} onClick={() => void answer(first, "deny")}>
             Deny
           </button>
-        </>
-      )}
-      <button type="button" className="button quiet" onClick={() => actions.open(pane.id)}>
-        Open
-      </button>
-    </div>
+        )}
+        <button
+          type="button"
+          className={`button ${first && !allow ? "primary" : "quiet"}`}
+          onClick={() => actions.open(pane.id)}
+        >
+          {first && !allow ? "Open to review" : "Open"}
+        </button>
+      </div>
+    </>
   );
 }

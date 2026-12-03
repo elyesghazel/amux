@@ -4,7 +4,7 @@
 // the keys a Claude Code prompt expects.
 
 import { type FormEvent, useEffect, useState } from "react";
-import { type Answer, PermissionAnswer, PermissionCard, pendingEvent } from "./agent";
+import { type Answer, PermissionAnswer, PermissionCard, pendingEvent, visible } from "./agent";
 import { type InboxItem } from "./model";
 import type { PaneId, ReplyResult, Request } from "./protocol";
 
@@ -73,13 +73,15 @@ function AgentAsk({ item, live, actions }: { item: InboxItem; live: boolean; act
         <span className="title">{pane.title}</span>
         <span className="where muted">{wsLabel}</span>
       </div>
-      {pending.length === 0 && <p className="question">{pane.ring?.message || pane.last_message || "needs you"}</p>}
+      {pending.length === 0 && (
+        <p className="question">{visible(pane.ring?.message || pane.last_message || "needs you")}</p>
+      )}
       {pending.map((p) => (
         <PermissionCard
           key={p.request_id}
           event={pendingEvent(p)}
           open
-          answer={<PermissionAnswer pending={p} live={live} answer={answer} />}
+          answer={<PermissionAnswer pending={p} live={live} answer={answer} open={() => actions.open(pane.id)} />}
         />
       ))}
       <div className="actions">
@@ -153,7 +155,7 @@ function TerminalAsk({ item, live, actions }: { item: InboxItem; live: boolean; 
         <span className="title">{pane.title}</span>
         <span className="where muted">{wsLabel}</span>
       </div>
-      <p className="question">{asked}</p>
+      <p className="question">{visible(asked)}</p>
       {screen && <pre className="screen">{screen}</pre>}
       <form className="reply" onSubmit={send}>
         <input

@@ -62,23 +62,47 @@ function useLog(logs: AgentLogs, pane: PaneId): Log | undefined {
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
-/** A one-line summary of a tool input, like the terminal view's. */
-export function inputSummary(input: unknown): string {
+// Bidi embeddings, overrides and isolates, zero-width spaces and joiners,
+// direction marks and the byte order mark: they change how the text around
+// them reads (`rm -rf ~ #<U+202E>txt.exe`) without showing themselves.
+const INVISIBLE = /[\u202A-\u202E\u2066-\u2069\u200B-\u200F\uFEFF]/g;
+
+/** `text` with invisible formatting characters shown as `<U+XXXX>`. Use it
+ * for every string an agent sent before it is rendered. */
+export function visible(text: string): string {
+  return text.replace(INVISIBLE, (c) => `<U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}>`);
+}
+
+/** The field a summary shows, when the input has one. */
+function mainText(input: unknown): string | null {
   if (input && typeof input === "object") {
     const o = input as Record<string, unknown>;
     for (const key of ["command", "file_path", "path", "pattern", "url", "description"]) {
-      if (typeof o[key] === "string") return (o[key] as string).split("\n")[0];
+      if (typeof o[key] === "string") return o[key] as string;
     }
   }
+  return null;
+}
+
+/** A one-line summary of a tool input, like the terminal view's. Lines it
+ * leaves out are counted, never hidden. */
+export function inputSummary(input: unknown): string {
+  const main = mainText(input);
+  if (main !== null) {
+    const lines = main.split(/\r\n|\r|\n/);
+    const first = lines[0].length > 200 ? lines[0].slice(0, 200) + "..." : lines[0];
+    const more = lines.length - 1;
+    return visible(more > 0 ? `${first} (+${more} more line${more === 1 ? "" : "s"})` : first);
+  }
   const text = JSON.stringify(input) ?? "";
-  return text.length > 200 ? text.slice(0, 200) + "..." : text;
+  return visible(text.length > 200 ? text.slice(0, 200) + "..." : text);
 }
 
 export function prettyJson(value: unknown): string {
   try {
-    return JSON.stringify(value, null, 2) ?? "";
+    return visible(JSON.stringify(value, null, 2) ?? "");
   } catch {
-    return String(value);
+    return visible(String(value));
   }
 }
 
@@ -280,19 +304,19 @@ export function ChatView({
 function ChatItem({ item, open, answer }: { item: Item; open: boolean; answer: React.ReactNode }) {
   switch (item.type) {
     case "user":
-      return <div className="msg user" data-event={item.id}>{item.text}</div>;
+      return <div className="msg user" data-event={item.id}>{visible(item.text)}</div>;
     case "text":
-      return <div className="msg assistant" data-event={item.id}>{item.text}</div>;
+      return <div className="msg assistant" data-event={item.id}>{visible(item.text)}</div>;
     case "tool":
       return (
         <details className={`tool${item.result?.error ? " failed" : ""}`} data-event={item.id}>
           <summary>
-            <span className="tool-name">{item.name}</span>
+            <span className="tool-name">{visible(item.name)}</span>
             <span className="tool-what">{inputSummary(item.input)}</span>
             <span className="tool-state muted">{item.result ? (item.result.error ? "error" : "done") : "running"}</span>
           </summary>
           <pre className="tool-input">{prettyJson(item.input)}</pre>
-          {item.result && <pre className="tool-output">{item.result.text || "(no output)"}</pre>}
+          {item.result && <pre className="tool-output">{visible(item.result.text) || "(no output)"}</pre>}
         </details>
       );
     case "permission":
@@ -305,12 +329,12 @@ function ChatItem({ item, open, answer }: { item: Item; open: boolean; answer: R
       return <div className={`turn${e.is_error === true ? " failed" : ""}`} data-event={item.id}>{parts.join(" · ")}</div>;
     }
     case "notice":
-      return <div className={`notice ${item.level}`} data-event={item.id}>{item.text}</div>;
+      return <div className={`notice ${item.level}`} data-event={item.id}>{visible(item.text)}</div>;
     case "session":
       return (
         <div className="notice info" data-event={item.id}>
-          session {item.session}
-          {item.model ? ` · ${item.model}` : ""}
+          session {visible(item.session)}
+          {item.model ? ` · ${visible(item.model)}` : ""}
         </div>
       );
   }
@@ -325,6 +349,10 @@ const decisionLabel: Record<string, string> = {
 
 /** A readable label for one of Claude's `permission_suggestions`. */
 export function suggestionLabel(s: unknown): string {
+  return visible(rawSuggestionLabel(s));
+}
+
+function rawSuggestionLabel(s: unknown): string {
   const o = (s && typeof s === "object" ? s : {}) as Record<string, unknown>;
   const where = str(o.destination) || "session";
   switch (o.type) {
@@ -357,18 +385,31 @@ export type Answer = (
   decision: AgentDecision,
   suggestion?: number,
   message?: string,
+  /** The view showed the whole input (see `PendingPermission.needs_review`). */
+  fullView?: boolean,
 ) => Promise<ReplyResult>;
 
+/** Whether a view that shows only a summary of the input may offer Allow. */
+export function quickAllow(pending: PendingPermission): boolean {
+  return pending.needs_review !== true && pending.truncated !== true;
+}
+
 /** Allow / Deny (with an optional reason) / Always allow (with the rule to
- * remember) for one open request. */
+ * remember) for one open request. `fullView`: the card above shows the whole
+ * input; without it, requests whose summary can hide something offer only
+ * Deny and Open. */
 export function PermissionAnswer({
   pending,
   live,
   answer,
+  fullView = false,
+  open,
 }: {
   pending: PendingPermission;
   live: boolean;
   answer: Answer;
+  fullView?: boolean;
+  open?: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -380,18 +421,32 @@ export function PermissionAnswer({
   async function send(decision: AgentDecision, suggestion?: number, message?: string) {
     setBusy(true);
     setError(null);
-    const failed = failure(await answer(pending, decision, suggestion, message));
+    const failed = failure(await answer(pending, decision, suggestion, message, fullView));
     setBusy(false);
     if (failed) setError(failed);
   }
 
   const off = !live || busy;
+  const canAllow = fullView || quickAllow(pending);
   return (
     <div className="permission-actions" data-request={pending.request_id}>
+      {!canAllow && (
+        <p className="muted review-note">
+          This input is long or spans several lines: open the agent to see all of it before allowing.
+        </p>
+      )}
       <div className="row">
-        <button type="button" className="button primary" disabled={off} onClick={() => void send("allow")}>
-          Allow
-        </button>
+        {canAllow ? (
+          <button type="button" className="button primary" disabled={off} onClick={() => void send("allow")}>
+            Allow
+          </button>
+        ) : (
+          open && (
+            <button type="button" className="button primary" onClick={open}>
+              Open to review
+            </button>
+          )
+        )}
         <button
           type="button"
           className="button"
@@ -400,7 +455,7 @@ export function PermissionAnswer({
         >
           Deny
         </button>
-        {suggestions.length > 0 && (
+        {canAllow && suggestions.length > 0 && (
           <button
             type="button"
             className="button"
@@ -412,7 +467,7 @@ export function PermissionAnswer({
           </button>
         )}
       </div>
-      {suggestions.length > 1 && (
+      {canAllow && suggestions.length > 1 && (
         <select
           value={pick}
           onChange={(e) => setPick(Number(e.target.value))}
@@ -426,7 +481,7 @@ export function PermissionAnswer({
           ))}
         </select>
       )}
-      {suggestions.length === 1 && <p className="muted always-what">Always: {suggestionLabel(suggestions[0])}</p>}
+      {canAllow && suggestions.length === 1 && <p className="muted always-what">Always: {suggestionLabel(suggestions[0])}</p>}
       {denying && (
         <form
           className="row"
@@ -464,22 +519,37 @@ export function PermissionCard({
   open: boolean;
   answer?: React.ReactNode;
 }) {
+  // When a summary can hide part of the input, the whole input is shown,
+  // not folded away: Allow in this card means "allow what you see here".
+  const review = event.needs_review === true;
+  const main = mainText(event.input);
+  const multiline = main !== null && /[\r\n]/.test(main);
   return (
     <div className={`permission${open ? " open" : ""}`} data-event={event.id} data-request={str(event.request_id)}>
       <div className="permission-head">
-        <span className="tool-name">{str(event.tool_name)}</span>
+        <span className="tool-name">{visible(str(event.tool_name))}</span>
         <span className="tool-what">{inputSummary(event.input)}</span>
       </div>
-      {str(event.description) && <p className="permission-desc">{str(event.description)}</p>}
-      {str(event.blocked_path) && (
-        <p className="permission-path muted">
-          path <code>{str(event.blocked_path)}</code>
+      {multiline && <pre className="tool-input command">{visible(main)}</pre>}
+      {str(event.description) && (
+        <p className="permission-desc">
+          <span className="muted">Agent's description: </span>
+          {visible(str(event.description))}
         </p>
       )}
-      <details>
-        <summary className="muted">input</summary>
+      {str(event.blocked_path) && (
+        <p className="permission-path muted">
+          path <code>{visible(str(event.blocked_path))}</code>
+        </p>
+      )}
+      {review ? (
         <pre className="tool-input">{prettyJson(event.input)}</pre>
-      </details>
+      ) : (
+        <details>
+          <summary className="muted">input</summary>
+          <pre className="tool-input">{prettyJson(event.input)}</pre>
+        </details>
+      )}
       {open ? (answer ?? <p className="muted">Waiting for approval.</p>) : (
         <p className={`permission-decision ${decision ?? "pending"}`}>{decisionLabel[decision ?? ""] ?? "Answered"}</p>
       )}

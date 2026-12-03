@@ -57,6 +57,13 @@ export interface PendingPermission {
   blocked_path: string | null;
   suggestions: unknown[];
   event: number;
+  /** Counts the agent's requests from 1; the terminal view answers by it. */
+  number?: number;
+  /** `input` here is clipped; the `permission` event has it whole. */
+  truncated?: boolean;
+  /** A one-line summary can hide part of the input: allow only from a view
+   * that shows all of it (the daemon refuses otherwise). */
+  needs_review?: boolean;
 }
 
 export interface AgentMeta {
@@ -129,6 +136,8 @@ export type Command =
       decision: AgentDecision;
       suggestion?: number;
       message?: string;
+      /** This client showed the whole input; needed to allow a `needs_review` request. */
+      full_view?: boolean;
     };
 
 export type AgentDecision = "allow" | "deny" | "always";

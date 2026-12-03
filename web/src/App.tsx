@@ -430,7 +430,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
         conn.current?.send({ t: "ack_ring", pane, dismiss: true });
       },
       open: (pane) => window.dispatchEvent(new CustomEvent("perch-open", { detail: pane })),
-      answer: (pane) => (pending, decision, suggestion, message) =>
+      answer: (pane) => (pending, decision, suggestion, message, fullView) =>
         command({
           op: "agent_answer",
           pane,
@@ -439,6 +439,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
           decision,
           suggestion,
           message,
+          full_view: fullView || undefined,
         }),
     }),
     [request, command],
@@ -477,7 +478,8 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
         render: (meta: PaneMeta, requestId: string) => {
           const pending = meta.agent?.pending.find((p) => p.request_id === requestId);
           return pending ? (
-            <PermissionAnswer pending={pending} live={live} answer={inboxActions.answer(meta.id)} />
+            // The chat card shows the whole input from the event.
+            <PermissionAnswer pending={pending} live={live} answer={inboxActions.answer(meta.id)} fullView />
           ) : null;
         },
       },
