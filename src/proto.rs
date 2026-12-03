@@ -729,6 +729,13 @@ impl RunStatus {
     pub fn active(self) -> bool {
         matches!(self, RunStatus::Running | RunStatus::NeedsYou)
     }
+
+    /// Holds a slot: going, or parked at a usage limit and resuming later
+    /// (#31). Counts against `max_concurrent` and blocks the schedule's next
+    /// run, so parked runs never pile up and resume together.
+    pub fn holds_slot(self) -> bool {
+        self.active() || self == RunStatus::Limit
+    }
 }
 
 /// One run of a schedule.

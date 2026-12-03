@@ -343,15 +343,19 @@ impl Server {
             .schedules
             .runs
             .iter()
-            .filter(|r| r.status.active())
+            .filter(|r| r.status.holds_slot())
             .count();
         let max = self.cfg.schedules.max_concurrent;
-        let skip = if self
+        let previous = self
             .schedules
             .runs
             .iter()
-            .any(|r| r.schedule == id && r.status.active())
-        {
+            .rev()
+            .find(|r| r.schedule == id && r.status.holds_slot())
+            .map(|r| r.status);
+        let skip = if previous == Some(RunStatus::Limit) {
+            Some("the previous run is parked at a usage limit".to_string())
+        } else if previous.is_some() {
             Some("the previous run is still going".to_string())
         } else if going >= max {
             Some(format!("{going} scheduled runs are going (at most {max})"))
@@ -493,29 +497,44 @@ impl Server {
         }
     }
 
-    /// Runs whose pane closed or whose agent stopped without finishing.
+    /// Runs whose pane closed or whose agent stopped without finishing, and
+    /// parked runs whose agent went on (a prompt or a handoff ended the
+    /// parking without `agent_resume`).
     fn runs_sweep(&mut self) {
-        let ended: Vec<(usize, &'static str)> = self
+        let changed: Vec<(usize, Option<&'static str>)> = self
             .schedules
             .runs
             .iter()
             .enumerate()
-            .filter(|(_, r)| r.status.active())
+            .filter(|(_, r)| r.status.holds_slot())
             .filter_map(|(i, r)| {
                 let pane = r.agent.as_deref().and_then(|a| self.pane_of(a));
                 match pane.and_then(|p| self.panes[&p].agent.as_deref()) {
-                    None => Some((i, "the pane was closed")),
-                    Some(a) if !a.running() && !a.busy => Some((i, "the agent stopped")),
+                    None => Some((i, Some("the pane was closed"))),
+                    // A parked agent's process may be gone: it starts again
+                    // with its session when it resumes.
+                    Some(a) if r.status == RunStatus::Limit => {
+                        a.limit.is_none().then_some((i, None))
+                    }
+                    Some(a) if !a.running() && !a.busy => Some((i, Some("the agent stopped"))),
                     Some(_) => None,
                 }
             })
             .collect();
         let now = self.wall_ms();
-        for (i, reason) in ended {
+        for (i, reason) in changed {
             let mut run = self.schedules.runs[i].clone();
-            run.status = RunStatus::Failed;
-            run.ended_ms = Some(now);
-            run.reason = Some(reason.into());
+            match reason {
+                Some(reason) => {
+                    run.status = RunStatus::Failed;
+                    run.ended_ms = Some(now);
+                    run.reason = Some(reason.into());
+                }
+                None => {
+                    run.status = RunStatus::Running;
+                    run.ended_ms = None;
+                }
+            }
             self.put_run(run);
         }
     }
@@ -899,6 +918,77 @@ mod tests {
         assert!(runs(&h, id)[0].summary.is_none());
         let h = h.restart();
         assert!(h.server.schedules.runs[0].summary.is_none());
+    }
+
+    #[test]
+    fn a_parked_run_blocks_its_next_slots_instead_of_piling_up_panes() {
+        let mut h = harness("sched-limit-pile", false);
+        let prompt = format!("limit {}", T0 + 7200);
+        let id = add(&mut h, "every5", "*/5 * * * *", &prompt);
+        at(&mut h, T0);
+        wait_status(&mut h, id, RunStatus::Limit);
+        // Five more slots while it is parked: skipped, no new panes.
+        for slot in 1..=5 {
+            at(&mut h, T0 + slot * 300);
+        }
+        let r = runs(&h, id);
+        assert_eq!(r.len(), 6, "{r:?}");
+        assert_eq!(r[0].status, RunStatus::Limit);
+        for run in &r[1..] {
+            assert_eq!(run.status, RunStatus::Skipped);
+            assert_eq!(
+                run.reason.as_deref(),
+                Some("the previous run is parked at a usage limit")
+            );
+        }
+        assert_eq!(h.server.panes.len(), 1);
+        // Run now follows the same rule.
+        assert_eq!(
+            h.server.schedule_run_now(id).unwrap().status,
+            RunStatus::Skipped
+        );
+        // Closing the parked pane ends its run, and the next slot runs.
+        let pane = r[0].pane.unwrap();
+        h.server.close_pane(pane);
+        at(&mut h, T0 + 1801);
+        let parked = &runs(&h, id)[0];
+        assert_eq!(parked.status, RunStatus::Failed);
+        assert_eq!(parked.reason.as_deref(), Some("the pane was closed"));
+        // The 08:30 slot, handled in the same check, starts again.
+        let next = runs(&h, id).pop().unwrap();
+        assert_eq!(next.scheduled_ms, (T0 + 1800) * 1000);
+        assert_eq!(next.status, RunStatus::Running);
+        assert_eq!(h.server.panes.len(), 1);
+    }
+
+    #[test]
+    fn parked_runs_count_toward_max_concurrent_so_resumes_respect_it() {
+        let mut h = harness("sched-limit-cap", false);
+        h.server.cfg.schedules.max_concurrent = 2;
+        let prompt = format!("limit {}", T0 + 600);
+        let a = add(&mut h, "a", "0 8 * * *", &prompt);
+        let b = add(&mut h, "b", "0 8 * * *", &prompt);
+        let c = add(&mut h, "c", "1 8 * * *", "later");
+        at(&mut h, T0);
+        wait_status(&mut h, a, RunStatus::Limit);
+        wait_status(&mut h, b, RunStatus::Limit);
+        at(&mut h, T0 + 60);
+        let skipped = &runs(&h, c)[0];
+        assert_eq!(skipped.status, RunStatus::Skipped);
+        assert!(skipped.reason.as_deref().unwrap().contains("at most 2"));
+        assert_eq!(h.server.panes.len(), 2);
+        // Both resume after the reset: still two, never more than the cap.
+        at(&mut h, T0 + 660);
+        let holding = h
+            .server
+            .schedules
+            .runs
+            .iter()
+            .filter(|r| r.status.holds_slot())
+            .count();
+        assert!(holding <= 2, "{holding}");
+        wait_status(&mut h, a, RunStatus::Done);
+        wait_status(&mut h, b, RunStatus::Done);
     }
 
     #[test]
