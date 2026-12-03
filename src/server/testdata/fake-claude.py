@@ -2,7 +2,10 @@
 # A stand-in for `claude -p` in stream-json mode with the stdio control
 # protocol, for tests. "touch NAME" asks for Bash permission and creates
 # NAME when allowed; "hang" asks and never finishes; "limit" stops at a usage
-# limit the way Claude Code 2.1 reports one; anything else is echoed.
+# limit the way Claude Code 2.1 reports one; "stuck N [S]" stops at a limit
+# that claims to reset at N and refuses every later prompt too, each time
+# reporting a reset S seconds later (default 0: a stale resetsAt); anything
+# else is echoed.
 import json, os, sys, uuid
 
 args = sys.argv[1:]
@@ -37,6 +40,7 @@ def finish(text):
 
 pending = {}
 count = 0
+stuck = None
 for line in sys.stdin:
     message = json.loads(line)
     kind = message.get("type")
@@ -77,6 +81,18 @@ for line in sys.stdin:
                     {"type": "setMode", "mode": "acceptEdits", "destination": "session"},
                     {"type": "setMode", "mode": "bypassPermissions", "destination": "session"},
                     {"type": "setMode", "mode": "plan", "destination": "session"}]}})
+        elif stuck is not None or text.startswith("stuck "):
+            if stuck is None:
+                words = text.split()
+                stuck = [int(words[1]), int(words[2]) if len(words) > 2 else 0]
+            else:
+                stuck[0] += stuck[1]
+            info = {"status": "rejected", "resetsAt": stuck[0], "rateLimitType": "five_hour"}
+            out({"type": "rate_limit_event", "rate_limit_info": info, "uuid": str(uuid.uuid4()),
+                 "session_id": session})
+            out({"type": "result", "subtype": "success", "is_error": True,
+                 "result": "You've hit your limit", "session_id": session,
+                 "duration_ms": 5, "total_cost_usd": 0.0})
         elif text == "limit" or text.startswith("limit "):
             # Claude Code 2.1: a rejected rate_limit_event, then the turn's
             # assistant message carrying error "rate_limit" and api_error

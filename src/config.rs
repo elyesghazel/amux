@@ -166,7 +166,7 @@ pub struct AgentsConfig {
     /// Resume an agent parked at a usage limit once the limit resets (#31),
     /// when the provider said when; otherwise the pane offers "Resume now".
     pub auto_resume: bool,
-    /// Seconds after the reported reset before perch resumes.
+    /// Seconds after the reported reset before perch resumes (30 to 3600).
     pub resume_margin_secs: u64,
 }
 

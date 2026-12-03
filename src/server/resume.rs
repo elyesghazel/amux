@@ -10,6 +10,7 @@
 
 use serde_json::json;
 
+use super::agent::AutoResumed;
 use super::cron;
 use super::state::Server;
 use crate::layout::PaneId;
@@ -21,8 +22,17 @@ pub const RESUME_PROMPT: &str = "The usage limit has reset. Continue where you l
 /// A reset further away than this is taken as unknown (no auto resume).
 const MAX_WAIT_SECS: u64 = 31 * 24 * 3600;
 
-/// The longest margin after the reset.
+/// The margin after the reset, at least and at most.
+const MIN_MARGIN_SECS: u64 = 30;
 const MAX_MARGIN_SECS: u64 = 3600;
+
+/// A limit this soon after an automatic resume counts as hitting it again
+/// right away.
+const RIGHT_AWAY_SECS: u64 = 300;
+
+/// Automatic resumes in one parking episode that may hit the limit again
+/// right away; after that only "Resume now" resumes.
+const MAX_QUICK_LIMITS: u32 = 2;
 
 impl Server {
     /// Wall-clock time in ms; tests set `clock`.
@@ -49,32 +59,62 @@ impl Server {
     pub(super) fn park(&mut self, pane: PaneId) {
         let now = self.wall_ms() / 1000;
         let auto = self.cfg.agents.auto_resume;
-        let margin = self.cfg.agents.resume_margin_secs.min(MAX_MARGIN_SECS);
+        let margin = self
+            .cfg
+            .agents
+            .resume_margin_secs
+            .clamp(MIN_MARGIN_SECS, MAX_MARGIN_SECS);
         let zone = self.zone;
         let Ok(agent) = self.agent_mut(pane) else {
             return;
         };
         let resumable = agent.session_id.is_some();
+        // The parking episode so far: an automatic resume that ran into the
+        // limit again right away counts against `MAX_QUICK_LIMITS`.
+        let previous = agent.auto_resumed.map(|r| AutoResumed {
+            count: if now <= r.at.saturating_add(RIGHT_AWAY_SECS) {
+                r.count + 1
+            } else {
+                0
+            },
+            ..r
+        });
+        agent.auto_resumed = previous;
         let Some(limit) = agent.limit.as_mut() else {
             return;
         };
         let resets = limit
             .resets_at
             .filter(|&at| at <= now.saturating_add(MAX_WAIT_SECS));
-        limit.resume_at = match resets {
-            Some(at) if auto && resumable => Some(at.max(now) + margin),
+        let stopped = match previous {
+            Some(r) if r.count >= MAX_QUICK_LIMITS => Some(format!(
+                "{} automatic resumes in a row hit the limit again right away",
+                r.count
+            )),
+            // The provider still names a reset perch already waited for.
+            Some(r) if resets.is_some_and(|at| at <= r.resume_at) => {
+                Some("the provider still reports a reset time that has passed".to_string())
+            }
             _ => None,
         };
-        let text = match (limit.resume_at, resets) {
-            (Some(at), _) => format!(
+        limit.resume_at = match resets {
+            Some(at) if auto && resumable && stopped.is_none() => Some(at.max(now) + margin),
+            _ => None,
+        };
+        let level = if stopped.is_some() { "warn" } else { "info" };
+        let text = match (limit.resume_at, resets, stopped) {
+            (_, _, Some(why)) => format!(
+                "Parked at the usage limit; perch stopped resuming by itself ({why}). Resume now continues this session."
+            ),
+            (Some(at), _, None) => format!(
                 "Parked at the usage limit; perch resumes this session at {}.",
                 cron::format(zone, at as i64)
             ),
-            (None, Some(at)) => format!(
+            (None, Some(at), None) => format!(
                 "Parked at the usage limit, which resets at {}. Resume now continues this session.",
                 cron::format(zone, at as i64)
             ),
-            (None, None) => {
+            (None, None, None) => {
                 "Parked at the usage limit. Resume now continues this session once it has reset."
                     .into()
             }
@@ -82,7 +122,7 @@ impl Server {
         self.save_limit(pane);
         self.agent_emit(
             pane,
-            vec![json!({"kind": "notice", "level": "info", "text": text})],
+            vec![json!({"kind": "notice", "level": level, "text": text})],
         );
         self.publish_state();
     }
@@ -152,12 +192,24 @@ impl Server {
             .collect();
         for pane in due {
             // One attempt: a failure leaves it parked for "Resume now".
+            let mut resumed = None;
             if let Ok(agent) = self.agent_mut(pane)
                 && let Some(limit) = agent.limit.as_mut()
             {
-                limit.resume_at = None;
+                let count = agent.auto_resumed.map_or(0, |r| r.count);
+                resumed = limit.resume_at.take().map(|resume_at| AutoResumed {
+                    count,
+                    at: now,
+                    resume_at,
+                });
             }
-            if let Err(error) = self.agent_resume(pane, true) {
+            let result = self.agent_resume(pane, true);
+            // The prompt ended the episode; remember this resume so a limit
+            // right after it counts (`park`).
+            if let Ok(agent) = self.agent_mut(pane) {
+                agent.auto_resumed = resumed;
+            }
+            if let Err(error) = result {
                 self.save_limit(pane);
                 self.publish_state();
                 self.agent_emit(
@@ -356,6 +408,93 @@ mod tests {
             .command(0, Command::AgentResume { pane })
             .unwrap_err();
         assert!(err.contains("not parked"), "{err}");
+    }
+
+    fn resumes(h: &Harness) -> usize {
+        log(h, "prompt")
+            .iter()
+            .filter(|p| *p == RESUME_PROMPT)
+            .count()
+    }
+
+    fn last_notice(h: &Harness, pane: PaneId) -> Value {
+        h.events(pane)
+            .into_iter()
+            .rev()
+            .find(|e| e["kind"] == "notice")
+            .unwrap()
+    }
+
+    /// Tick at `secs` and wait until the agent is parked again.
+    fn refused_again(h: &mut Harness, pane: PaneId, secs: u64) {
+        let before = resumes(h);
+        h.server.clock = Some(secs * 1000);
+        h.server.tick();
+        h.pump("refused again", |s| {
+            let a = s.panes[&pane].agent.as_deref().unwrap();
+            a.limit.is_some() && !a.busy
+        });
+        assert_eq!(resumes(h), before + 1);
+    }
+
+    #[test]
+    fn a_stale_reset_time_stops_auto_resume_after_one_attempt() {
+        let mut h = harness("resume-stale", false);
+        let pane = h.new_agent();
+        hit_limit(&mut h, pane, &format!("stuck {RESETS}"));
+        assert_eq!(limit(&h, pane).unwrap().resume_at, Some(RESETS + 60));
+        // The provider refuses again and still names the same reset.
+        refused_again(&mut h, pane, RESETS + 60);
+        let parked = limit(&h, pane).unwrap();
+        assert_eq!(parked.resume_at, None, "no loop on a stale resetsAt");
+        let notice = last_notice(&h, pane);
+        assert_eq!(notice["level"], "warn");
+        assert!(
+            notice["text"]
+                .as_str()
+                .unwrap()
+                .contains("stopped resuming by itself"),
+            "{notice}"
+        );
+        for secs in [RESETS + 61, RESETS + 600, RESETS + 7200] {
+            h.server.clock = Some(secs * 1000);
+            h.server.tick();
+        }
+        assert_eq!(resumes(&h), 1);
+        // Resume now still works.
+        h.server.command(0, Command::AgentResume { pane }).unwrap();
+        h.pump("resumed by hand", |s| {
+            s.panes[&pane].agent.as_deref().unwrap().limit.is_some()
+        });
+        assert_eq!(resumes(&h), 2);
+    }
+
+    #[test]
+    fn two_resumes_that_hit_the_limit_right_away_end_auto_resume() {
+        let mut h = harness("resume-twice", false);
+        let pane = h.new_agent();
+        // Each refusal names a reset two minutes later than the last.
+        hit_limit(&mut h, pane, &format!("stuck {RESETS} 120"));
+        refused_again(&mut h, pane, RESETS + 60);
+        assert_eq!(limit(&h, pane).unwrap().resume_at, Some(RESETS + 180));
+        refused_again(&mut h, pane, RESETS + 180);
+        assert_eq!(limit(&h, pane).unwrap().resume_at, None);
+        let text = last_notice(&h, pane)["text"].as_str().unwrap().to_string();
+        assert!(text.contains("2 automatic resumes in a row"), "{text}");
+        h.server.clock = Some((RESETS + 3600) * 1000);
+        h.server.tick();
+        assert_eq!(resumes(&h), 2);
+    }
+
+    #[test]
+    fn the_resume_margin_is_clamped() {
+        for (margin, expect) in [(0, 30), (5, 30), (90, 90), (1_000_000, 3600)] {
+            let mut h = harness(&format!("resume-margin-{margin}"), false);
+            h.server.cfg.agents.resume_margin_secs = margin;
+            let pane = h.new_agent();
+            hit_limit(&mut h, pane, &format!("limit {RESETS}"));
+            assert_eq!(limit(&h, pane).unwrap().resume_at, Some(RESETS + expect));
+        }
     }
 
     #[test]

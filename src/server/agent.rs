@@ -283,6 +283,18 @@ struct Proc {
 /// agent holds at most this many lines in memory and can't crowd others out.
 pub const LINES_IN_FLIGHT: usize = 4;
 
+/// An automatic resume after a usage limit (#31).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutoResumed {
+    /// Automatic resumes in this parking episode that hit the limit again
+    /// right away.
+    pub count: u32,
+    /// When it resumed (Unix seconds).
+    pub at: u64,
+    /// The `resume_at` it resumed for.
+    pub resume_at: u64,
+}
+
 pub struct AgentPane {
     /// Stable id: event cursors and the store are keyed by it, not the pane.
     pub id: String,
@@ -311,6 +323,9 @@ pub struct AgentPane {
     pub parked: Vec<Parked>,
     /// The provider stopped at a usage limit (see `AgentMeta::limit`).
     pub limit: Option<AgentLimit>,
+    /// The last automatic resume after a usage limit (#31), until a prompt
+    /// of anyone else's: lets `park` tell a provider that keeps refusing.
+    pub auto_resumed: Option<AutoResumed>,
     /// Claude reported a usage limit during the turn: `(reason, resets_at)`,
     /// turned into a `limit` event when the turn's result arrives.
     limit_hit: Option<(String, Option<u64>)>,
@@ -337,6 +352,7 @@ impl AgentPane {
             preset: String::new(),
             parked: Vec::new(),
             limit: None,
+            auto_resumed: None,
             limit_hit: None,
         }
     }
@@ -347,6 +363,7 @@ impl AgentPane {
         self.codex = None;
         self.limit_hit = None;
         self.limit = None;
+        self.auto_resumed = None;
         self.model = None;
     }
 
@@ -511,8 +528,10 @@ impl AgentPane {
         if text.len() > MAX_PROMPT {
             return Err(format!("prompt longer than {MAX_PROMPT} bytes"));
         }
-        // Trying again on the same provider: the offer to switch goes away.
+        // Trying again on the same provider: the offer to switch goes away,
+        // and the parking episode ends (an automatic resume sets it again).
         self.limit = None;
+        self.auto_resumed = None;
         if self.spec.provider == "codex" {
             self.codex_prompt(text)?;
             self.busy = true;
