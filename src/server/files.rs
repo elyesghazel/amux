@@ -621,6 +621,8 @@ impl Upload {
             }
         }
         self.tmp = None;
+        // The new name is on disk before the client hears of it.
+        let _ = self.dir.sync_all();
         Ok(self.shown.join(OsStr::from_bytes(name.to_bytes())))
     }
 }
