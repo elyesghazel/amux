@@ -86,6 +86,16 @@ export interface AgentMeta {
   meters?: AgentMeters;
 }
 
+export interface AgentCompaction {
+  /** The id of the newest `compaction` event. */
+  event: number;
+  count: number;
+  /** "auto" or "manual", when the provider says. */
+  trigger?: string;
+  pre_tokens?: number;
+  post_tokens?: number;
+}
+
 /** What an agent has used. Everything but the run times is the provider's own
  * report; a field it didn't report is absent. */
 export interface AgentMeters {
@@ -95,6 +105,8 @@ export interface AgentMeters {
   compact_at?: number;
   /** Tokens the provider session used in total. */
   total_tokens?: number;
+  /** The newest compaction of the current provider session. */
+  compaction?: AgentCompaction;
   /** The newest session cost, and the provider that reported it. */
   cost?: { micro_usd: number; provider: string };
   /** Time in finished turns, measured by the daemon. */

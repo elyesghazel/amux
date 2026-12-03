@@ -1198,6 +1198,13 @@ kbd {
 .m-card .m-ctx {
   flex: 1 0 100%;
 }
+.m-compacted {
+  color: var(--work);
+}
+.handoff.compaction::before,
+.handoff.compaction::after {
+  background: color-mix(in srgb, var(--work) 55%, transparent);
+}
 .m-ctx {
   display: inline-flex;
   align-items: center;

@@ -17,6 +17,7 @@ import { AttachmentList, FileLinks, useAttachments, withAttachments } from "./at
 import { carriesFiles, inFolder } from "./files";
 import { Icon } from "./icons";
 import type { AgentDecision, AgentEvent, AgentLimit, PaneId, PaneMeta, PendingPermission, ReplyResult } from "./protocol";
+import { compactedHow, compactionSizes } from "./meters";
 
 const KEEP_EVENTS = 2000;
 /** How many events a window opened at an older event (a search result) loads
@@ -320,7 +321,8 @@ type Item =
   | { type: "notice"; id: number; text: string; level: string }
   | { type: "session"; id: number; session: string; model: string }
   | { type: "limit"; id: number; event: AgentEvent }
-  | { type: "handoff"; id: number; event: AgentEvent };
+  | { type: "handoff"; id: number; event: AgentEvent }
+  | { type: "compaction"; id: number; event: AgentEvent };
 
 /** Pair tool calls with their results and permission requests with answers. */
 function toItems(events: AgentEvent[]): Item[] {
@@ -381,6 +383,9 @@ function toItems(events: AgentEvent[]): Item[] {
         break;
       case "handoff":
         items.push({ type: "handoff", id: e.id, event: e });
+        break;
+      case "compaction":
+        items.push({ type: "compaction", id: e.id, event: e });
         break;
     }
   }
@@ -780,6 +785,18 @@ function ChatItem({
             </p>
           )}
           {answer && <div className="limit-actions">{answer}</div>}
+        </div>
+      );
+    }
+    case "compaction": {
+      const e = item.event;
+      const sizes = compactionSizes(e.pre_tokens, e.post_tokens, e.context_window);
+      return (
+        <div className="handoff compaction" data-event={item.id} role="separator">
+          <span>
+            {compactedHow(e.trigger)}
+            {sizes && <span className="muted"> · {sizes}</span>}
+          </span>
         </div>
       );
     }

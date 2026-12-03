@@ -35,6 +35,26 @@ function nearCompaction(m: AgentMeters): boolean {
   return m.compact_at !== undefined && m.context_tokens !== undefined && m.context_tokens >= m.compact_at * 0.9;
 }
 
+/** "84% → 16% (168k → 31k tokens)", as far as the sizes are known. */
+export function compactionSizes(pre: unknown, post: unknown, window: unknown): string {
+  const sizes = [pre, post].map((n) => (typeof n === "number" ? n : undefined));
+  const [from, to] = sizes;
+  if (from === undefined && to === undefined) return "";
+  const w = typeof window === "number" ? window : undefined;
+  const tokens =
+    from !== undefined && to !== undefined
+      ? `${tokenCount(from)} → ${tokenCount(to)} tokens`
+      : from !== undefined
+        ? `at ${tokenCount(from)} tokens`
+        : `to ${tokenCount(to!)} tokens`;
+  const [a, b] = sizes.map((n) => percent(n, w));
+  return a !== null && b !== null ? `${a}% → ${b}% (${tokens})` : tokens;
+}
+
+export function compactedHow(trigger: unknown): string {
+  return trigger === "auto" ? "Context compacted automatically" : trigger === "manual" ? "Context compacted on request" : "Context compacted";
+}
+
 function money(micro: number): string {
   const usd = micro / 1e6;
   return `$${usd.toFixed(usd > 0 && usd < 0.01 ? 4 : 2)}`;
@@ -113,6 +133,16 @@ function Context({ meters }: { meters: AgentMeters }) {
   );
 }
 
+function Compacted({ meters }: { meters: AgentMeters }) {
+  const c = meters.compaction!;
+  const sizes = compactionSizes(c.pre_tokens, c.post_tokens, meters.context_window);
+  return (
+    <span className="m-compacted" title={`${compactedHow(c.trigger)}${sizes ? `: ${sizes}` : ""}`}>
+      compacted{c.count > 1 ? ` ×${c.count}` : ""}
+    </span>
+  );
+}
+
 /** The sidebar's hint: how full an agent's context is. */
 export function ContextHint({ meters }: { meters: AgentMeters | undefined }) {
   const used = contextPercent(meters);
@@ -130,7 +160,7 @@ export function Meters({ agent, className }: { agent: AgentMeta; className: stri
   if (!m) return null;
   const cost = costText(agent);
   const at = percent(m.compact_at, m.context_window);
-  if (m.context_tokens === undefined && m.total_tokens === undefined && !cost && m.last_turn_ms === undefined && m.turn_started_ms === undefined) {
+  if (m.context_tokens === undefined && !m.compaction && m.total_tokens === undefined && !cost && m.last_turn_ms === undefined && m.turn_started_ms === undefined) {
     return null;
   }
   return (
@@ -141,6 +171,7 @@ export function Meters({ agent, className }: { agent: AgentMeta; className: stri
           compacts at ~{at}%
         </span>
       )}
+      {m.compaction && <Compacted meters={m} />}
       {m.total_tokens !== undefined && (
         <span className="m-sum" title="Tokens the provider session used in total, cached ones included">
           {tokenCount(m.total_tokens)} tokens used
