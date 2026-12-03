@@ -108,9 +108,9 @@ WebSocket everywhere: tokio-tungstenite over a `UnixStream` locally, axum on TCP
 
 **Agent panes** (phase 2b). A pane is either a terminal (PTY) or a structured agent. An agent pane runs
 Claude Code as `claude -p --input-format stream-json --output-format stream-json --verbose
---permission-prompt-tool stdio --permission-mode <mode>` (`default`, `acceptEdits` or `plan`; `bypassPermissions`
-is refused, and the stdio prompt flag is always passed, because without it a stream-json session denies tools
-without asking). The daemon sends `control_request{subtype:"initialize"}` on start, turns the agent's messages
+--permission-prompt-tool stdio --permission-mode <mode>` (`default`, `acceptEdits`, `plan`, `auto` or
+`bypassPermissions`, see permission modes below; the stdio prompt flag is always passed, because without it a
+stream-json session denies tools without asking). The daemon sends `control_request{subtype:"initialize"}` on start, turns the agent's messages
 into provider-neutral events and also renders them as plain text into the pane's vt100 screen, so the TUI and
 older clients show an agent pane like any terminal (typing a line and Enter sends it as a prompt, Ctrl+C
 interrupts). Agent output never reaches a terminal unfiltered: control characters, bidi embeddings,
@@ -120,6 +120,28 @@ in rings mark them the same way, and the web client marks the invisible ones in 
 (chat, tool input and output, descriptions, suggestions, inbox, overview, sidebar). A `can_use_tool` control request is held by `request_id` until answered; it blocks
 only that agent.
 
+- Permission modes (#62): clients call them Ask (`default`), Accept edits (`acceptEdits`), Plan, Auto
+  (Claude's classifier) and Bypass (`bypassPermissions`). Codex's map to the closest: Ask is `untrusted`, Plan
+  `read-only`, Auto `default` (on-request + workspace-write); Codex has no Accept edits and no Bypass (`never` /
+  `danger-full-access` are still never sent).
+  - Presets, and so schedules and agents a pane spawns (`perch spawn --preset`, the MCP `spawn_agent` tool),
+    only run in `default`, `acceptEdits` or `plan`: a preset in `auto` or `bypassPermissions` fails to start
+    (`AgentSpec::chosen_mode` is false), and `schedule_save` refuses it. Nobody watches a scheduled run, and
+    a preset is something a process in a pane can start, so Auto and Bypass are never preset modes.
+  - `cmd{op:"new_agent", ..., permission_mode?, confirm_bypass?}` starts in a picked mode and
+    `cmd{op:"agent_set_mode", pane, mode, confirm_bypass?}` switches a running agent. Both are commands (view
+    devices refused) and refused from inside a pane; there is no legacy-socket, CLI or MCP request for a
+    mode, so only a full-scope client outside every pane can pick one. `bypassPermissions` also needs
+    `confirm_bypass:true`, which the web client sends only from its confirm dialog (asked every time, no
+    "don't ask again").
+  - Claude takes a switch mid-run as `control_request{subtype:"set_permission_mode", mode}`, from its next
+    tool call. Bypass and every Codex switch need a new process: the agent restarts at once, resuming its
+    session (Codex: `thread/resume` with the new policy), when it is idle; mid-turn they are refused ("starts
+    between turns"). A `mode{from, to}` event marks each switch in the chat; the web client shows Bypass as a
+    red badge on the pane header, composer, sidebar, overview card and phone header.
+  - A picked mode lasts while the daemon runs (process restarts keep it). It is stored only so a restored
+    agent can say it changed: after a daemon restart, or a handoff, the agent takes its preset's mode again,
+    with a `mode` event when that differs.
 - Trusted folders: `claude -p` skips Claude Code's own trust dialog, so perch keeps its own list,
   `trusted-folders.json` in the 0700 state dir (written 0600, shared by every environment, read again before
   each agent start). An agent whose folder (its `cwd`; compared after resolving symlinks, exactly,
@@ -458,7 +480,7 @@ only that agent.
   `PERCH_PANE_TOKEN`: nothing in it needs them (no hooks, no perch MCP server), and with `PERCH_PANE` but no
   token a `perch` call from its tools is rejected instead of acting as the pane. Prompts and agent output are
   never written to the daemon log.
-- Not from inside a pane: `agent_answer`, `new_agent`, `trust_folder`, `agent_handoff`, `agent_resume`, `config_set`,
+- Not from inside a pane: `agent_answer`, `new_agent`, `agent_set_mode`, `trust_folder`, `agent_handoff`, `agent_resume`, `config_set`,
   `agents_purge`, `schedule_save`, `schedule_enable`, `schedule_delete` and `schedule_run`,
   and `/allow`, `/deny`, `/always`, `/trust`, `/handoff`, `/resume` typed into an agent pane, are refused when the WebSocket peer on the local socket is a pane's process or a
   descendant of one (terminal or agent pane), the same `SO_PEERCRED` + `/proc` walk as for `perch pair`
@@ -605,7 +627,8 @@ only that agent.
     `{op:"schedule_delete", id, rev?}`, `{op:"schedule_run", id, rev?}` (replies with the run, which may be
     `skipped` or `failed`).
   - Unattended modes: the web form warns when the chosen preset's `permission_mode` isn't the default
-    (e.g. `acceptEdits` edits files without asking), since nobody watches a scheduled run.
+    (e.g. `acceptEdits` edits files without asking), since nobody watches a scheduled run. A preset in
+    `auto` or `bypassPermissions` can't be scheduled at all (#62).
   - CLI: `perch schedule ls [--json]`, `perch schedule add -n NAME (--cron EXPR | --daily HH:MM |
     --weekdays HH:MM | --hourly) -p PRESET --cwd DIR [--disabled] PROMPT...`, `perch schedule rm ID`,
     `perch schedule run-now ID`.
@@ -735,6 +758,13 @@ The daemon is a remote shell. One auth or Origin bug means remote code execution
   - Not from inside a pane: on Linux the daemon reads the requester's pid (`SO_PEERCRED`) and refuses `pair` and `devices revoke` when that process or an ancestor (walking `/proc/<pid>/stat` up to pid 1, at most 128 hops) is a process a pane started, or when it is in the session such a process leads (reparented orphans keep it). Unreadable `/proc` entries fail closed. The error says to run `perch pair` from a shell outside perch; `perch devices ls` stays allowed. This stops an agent minting a network credential by running `perch pair`, not a process that deliberately detaches into a new session (`setsid`, `systemd-run`); like the pane token, it is a guardrail, not a sandbox. Other platforms skip the check.
 - **Origin and Host checks:** always check `Origin` against the daemon's own origin plus the Tauri origins (WebSocket upgrades are not covered by CORS), and check `Host` against an allowlist (against DNS rebinding).
 - `Tailscale-User-Login` may be logged, and is trusted only when the peer is 127.0.0.1 behind `tailscale serve`. It never replaces the token.
+- **Permission modes (#62):** Bypass runs every tool without asking, so picking a mode is agent control: a
+  command (full scope), refused from inside a pane on the WebSocket (`SO_PEERCRED` walk), absent from the
+  legacy socket, the CLI and the MCP tools, and Auto/Bypass are never preset or schedule modes, so an agent
+  can't escalate itself or a sibling by spawning one either. Bypass also needs an explicit `confirm_bypass`,
+  starts only between turns and ends with the daemon. Like the pane check, this is a guardrail against an
+  agent driving perch, not a sandbox: a process that can write the config or the state dir as the same user
+  is out of scope.
 - **Never the default:** binding 0.0.0.0, skipping auth for "trusted networks", tokens in query strings, `view` clients sending input, or the auto-started local daemon opening TCP.
 
 ## 6. Migration steps

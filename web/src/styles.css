@@ -3631,7 +3631,9 @@ button.mode-chip[aria-expanded="true"] {
 }
 .pop.mode-pop.up {
   top: auto;
+  right: 0;
   bottom: calc(100% + 0.375rem);
+  left: auto;
 }
 .pop-o.tall {
   align-items: flex-start;
@@ -3732,7 +3734,8 @@ button.mode-chip[aria-expanded="true"] {
 .dlg-warn .dialog-actions {
   margin-top: 0.25rem;
 }
-.bypass-dlg .button.danger {
+.bypass-dlg .button.danger,
+.phone .bypass-dlg .button.danger:not(.primary):not(.quiet) {
   background: var(--bad);
   color: #fff;
 }

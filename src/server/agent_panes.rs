@@ -192,6 +192,10 @@ impl Server {
         }
         let relaunch = restart && agent.running();
         agent.spec = spec;
+        let id = agent.id.clone();
+        if let Some(store) = self.store.as_mut() {
+            store.set_mode(&id, mode);
+        }
         self.agent_emit(
             pane,
             vec![json!({"kind": "mode", "from": from, "to": mode})],
@@ -317,6 +321,7 @@ impl Server {
 
     fn restore_agent(&mut self, stored: store::StoredAgent) -> Result<(), String> {
         let mut spec = stored.spec;
+        let (stored_mode, stored_provider) = (spec.permission_mode.clone(), spec.provider.clone());
         // After a handoff (#55) the current provider runs from another preset
         // than the pane's label, and other providers are parked.
         let (preset_name, parked) = stored
@@ -409,6 +414,18 @@ impl Server {
             "perch restarted; the next prompt resumes this session."
         };
         events.push(json!({"kind": "notice", "level": "warn", "text": text}));
+        // A mode picked in a client (#62) ends with the daemon: say so.
+        let mode = &self.panes[&id]
+            .agent
+            .as_deref()
+            .unwrap()
+            .spec
+            .permission_mode;
+        if *mode != stored_mode
+            && agent::provider_modes(&stored_provider).contains(&stored_mode.as_str())
+        {
+            events.push(json!({"kind": "mode", "from": stored_mode, "to": mode}));
+        }
         events.extend(untrusted);
         self.agent_emit(id, events);
         if lost {

@@ -288,6 +288,16 @@ impl Store {
     }
 
     /// The usage limit `agent` is parked at (#31), or None once it goes on.
+    /// The permission mode a client switched `agent` to (#62). A restored
+    /// agent takes its preset's mode; this only lets it say what changed.
+    pub fn set_mode(&mut self, agent: &str, mode: &str) {
+        let result = self.db.execute(
+            "UPDATE agents SET permission_mode = ?2 WHERE id = ?1",
+            params![agent, mode],
+        );
+        self.check("saving a permission mode", result);
+    }
+
     pub fn set_limit(&mut self, agent: &str, limit: Option<&str>) {
         let result = self.db.execute(
             "UPDATE agents SET parked_limit = ?2 WHERE id = ?1",

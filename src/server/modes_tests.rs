@@ -292,6 +292,13 @@ fn a_chosen_mode_does_not_outlive_the_daemon() {
     let h = h.restart();
     let pane = *h.server.panes.keys().next().unwrap();
     assert_eq!(mode_of(&h, pane), "default", "the preset's mode again");
+    let mark = h
+        .events(pane)
+        .into_iter()
+        .rfind(|e| e["kind"] == "mode")
+        .expect("a mode marker");
+    assert_eq!(mark["from"], "bypassPermissions");
+    assert_eq!(mark["to"], "default");
 }
 
 #[test]
@@ -313,4 +320,32 @@ fn schedules_refuse_auto_and_bypass_presets() {
         reply["error"].as_str().unwrap().contains("never run in"),
         "{reply}"
     );
+}
+
+#[test]
+fn codex_switches_modes_by_restarting_its_thread_and_has_no_bypass() {
+    let mut h = Harness::new("mode-codex");
+    h.attach(8);
+    let pane = h.new_codex(Some("hello"));
+    h.pump("reply", |s| {
+        s.panes[&pane].state == crate::proto::AgentState::Done
+    });
+    let refused = h
+        .server
+        .command(8, set_mode(pane, "bypassPermissions", true))
+        .unwrap_err();
+    assert!(refused.contains("no permission mode"), "{refused}");
+    assert!(h.server.command(8, set_mode(pane, "auto", false)).is_err());
+    h.server
+        .command(8, set_mode(pane, "read-only", false))
+        .unwrap();
+    assert_eq!(mode_of(&h, pane), "read-only");
+    let log = h.dir.join("fake.log");
+    h.pump("read-only resume", |_| {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .any(|v| v["request"] == "thread/resume" && v["params"]["sandbox"] == "read-only")
+    });
 }
