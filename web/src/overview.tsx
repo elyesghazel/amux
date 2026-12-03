@@ -148,7 +148,7 @@ function AgentCard({ card, live, actions }: { card: Card; live: boolean; actions
 }
 
 /** Allow or deny an agent pane's oldest open request without opening it.
- * Allow only for a short one-line input, which the line above shows whole. */
+ * Allow only when the line above shows the whole input. */
 function AgentActions({ pane, live, actions }: { pane: PaneMeta; live: boolean; actions: InboxActions }) {
   const first = pane.agent?.pending[0];
   const answer = actions.answer(pane.id);
@@ -157,7 +157,7 @@ function AgentActions({ pane, live, actions }: { pane: PaneMeta; live: boolean; 
     <>
       {first && (
         <p className="asked">
-          <span className="tool-name">{visible(first.tool_name)}</span> <code>{inputSummary(first.input)}</code>
+          <span className="tool-name">{visible(first.tool_name)}</span> <code>{inputSummary(first.input, first.tool_name)}</code>
         </p>
       )}
       <div className="actions">

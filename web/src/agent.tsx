@@ -73,29 +73,64 @@ export function visible(text: string): string {
   return text.replace(INVISIBLE, (c) => `<U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}>`);
 }
 
-/** The files a Codex file change touches, or null for other inputs. */
-function changedPaths(input: unknown): string[] | null {
-  if (!input || typeof input !== "object") return null;
+type Change = { path: string; kind: string; diff: string };
+
+/** The changes of a Codex file change (`apply_patch`), or null for anything else. */
+function codexChanges(tool: string, input: unknown): Change[] | null {
+  if (tool !== "apply_patch" || !input || typeof input !== "object") return null;
   const changes = (input as Record<string, unknown>).changes;
   if (!Array.isArray(changes)) return null;
-  return changes.map((c) => (c && typeof c === "object" ? str((c as Record<string, unknown>).path) : "")).filter(Boolean);
+  return changes.map((c) => {
+    const o = (c && typeof c === "object" ? c : {}) as Record<string, unknown>;
+    const k = (o.kind && typeof o.kind === "object" ? o.kind : {}) as Record<string, unknown>;
+    const kind = (str(k.type) || str(o.kind)) + (str(k.move_path) ? ` (move to ${str(k.move_path)})` : "");
+    return { path: str(o.path), kind, diff: str(o.diff) };
+  });
 }
 
+/** The files a Codex file change touches, or null for other inputs. */
+function changedPaths(tool: string, input: unknown): string[] | null {
+  return codexChanges(tool, input)?.map((c) => c.path).filter(Boolean) ?? null;
+}
+
+const SUMMARY_KEYS = ["command", "file_path", "path", "pattern", "url", "description"];
+
 /** The field a summary shows, when the input has one. */
-function mainText(input: unknown): string | null {
+function mainKey(input: unknown): string | null {
   if (input && typeof input === "object") {
     const o = input as Record<string, unknown>;
-    for (const key of ["command", "file_path", "path", "pattern", "url", "description"]) {
-      if (typeof o[key] === "string") return o[key] as string;
+    for (const key of SUMMARY_KEYS) {
+      if (typeof o[key] === "string") return key;
     }
   }
   return null;
 }
 
+function mainText(input: unknown): string | null {
+  const key = mainKey(input);
+  return key === null ? null : ((input as Record<string, unknown>)[key] as string);
+}
+
+/** Whether `inputSummary` shows all of the input (the daemon's
+ * `summary_whole`): besides the summarized field only a `description`, and a
+ * Codex command's `cwd`, may be left out. */
+function summaryShowsAll(tool: string, input: unknown): boolean {
+  if (codexChanges(tool, input) !== null) return false;
+  const key = mainKey(input);
+  if (key === null) return (JSON.stringify(input) ?? "").length <= 200;
+  const o = input as Record<string, unknown>;
+  const text = o[key] as string;
+  return (
+    text.length <= 200 &&
+    !/[\r\n]/.test(text) &&
+    Object.entries(o).every(([k, v]) => k === key || v === null || k === "description" || (tool === "shell" && k === "cwd"))
+  );
+}
+
 /** A one-line summary of a tool input, like the terminal view's. Lines it
  * leaves out are counted, never hidden. */
-export function inputSummary(input: unknown): string {
-  const changes = changedPaths(input);
+export function inputSummary(input: unknown, tool = ""): string {
+  const changes = changedPaths(tool, input);
   if (changes !== null) {
     const first = changes[0] ?? "(no files)";
     const more = changes.length - 1;
@@ -266,7 +301,7 @@ export function ChatView({
         <div className="trust-banner" role="status">
           <span>
             {agent.provider === "codex"
-              ? "Project settings of this folder are not loaded (.codex/config.toml, hooks, exec policies): it is not trusted in perch."
+              ? "This folder is not trusted in perch: Codex runs read-only, without its .codex/config.toml, hooks and exec policies."
               : "Project settings of this folder are not loaded (hooks, permission rules, MCP servers): it is not trusted in perch."}
           </span>
           <button type="button" className="button" disabled={!host.live} onClick={() => void trust()}>
@@ -333,7 +368,7 @@ function ChatItem({ item, open, answer }: { item: Item; open: boolean; answer: R
         <details className={`tool${item.result?.error ? " failed" : ""}`} data-event={item.id}>
           <summary>
             <span className="tool-name">{visible(item.name)}</span>
-            <span className="tool-what">{inputSummary(item.input)}</span>
+            <span className="tool-what">{inputSummary(item.input, item.name)}</span>
             <span className="tool-state muted">{item.result ? (item.result.error ? "error" : "done") : "running"}</span>
           </summary>
           <pre className="tool-input">{prettyJson(item.input)}</pre>
@@ -369,12 +404,12 @@ const decisionLabel: Record<string, string> = {
 };
 
 /** A readable label for one of Claude's `permission_suggestions`, or Codex's
- * "for this session" approval. */
-export function suggestionLabel(s: unknown): string {
-  return visible(rawSuggestionLabel(s));
+ * "for this session" approval, saying what it covers for request `tool`. */
+export function suggestionLabel(s: unknown, tool = ""): string {
+  return visible(rawSuggestionLabel(s, tool));
 }
 
-function rawSuggestionLabel(s: unknown): string {
+function rawSuggestionLabel(s: unknown, tool: string): string {
   const o = (s && typeof s === "object" ? s : {}) as Record<string, unknown>;
   const where = str(o.destination) || "session";
   switch (o.type) {
@@ -393,7 +428,10 @@ function rawSuggestionLabel(s: unknown): string {
     case "setMode":
       return `switch to ${str(o.mode)} mode (${where})`;
     case "acceptForSession":
-      return "allow for the rest of this session";
+      // What Codex's session approval cache covers per request type.
+      if (tool === "shell") return "allow this command now and again without asking until the Codex session ends";
+      if (tool === "apply_patch") return "allow these changes and later changes to the same files without asking until the Codex session ends";
+      return "allow this request now and similar ones without asking until the Codex session ends";
     default:
       return inputSummary(s);
   }
@@ -413,9 +451,10 @@ export type Answer = (
   fullView?: boolean,
 ) => Promise<ReplyResult>;
 
-/** Whether a view that shows only a summary of the input may offer Allow. */
+/** Whether a view that shows only a summary of the input may offer Allow:
+ * only when that summary is all of it. */
 export function quickAllow(pending: PendingPermission): boolean {
-  return pending.needs_review !== true && pending.truncated !== true;
+  return pending.needs_review !== true && pending.truncated !== true && summaryShowsAll(pending.tool_name, pending.input);
 }
 
 /** Allow / Deny (with an optional reason) / Always allow (with the rule to
@@ -456,7 +495,7 @@ export function PermissionAnswer({
     <div className="permission-actions" data-request={pending.request_id}>
       {!canAllow && (
         <p className="muted review-note">
-          This input is long or spans several lines: open the agent to see all of it before allowing.
+          The summary doesn't show all of this request: open the agent to see all of it before allowing.
         </p>
       )}
       <div className="row">
@@ -484,7 +523,7 @@ export function PermissionAnswer({
             type="button"
             className="button"
             disabled={off}
-            title={suggestionLabel(suggestions[pick])}
+            title={suggestionLabel(suggestions[pick], pending.tool_name)}
             onClick={() => void send("always", pick)}
           >
             Always allow
@@ -500,12 +539,12 @@ export function PermissionAnswer({
         >
           {suggestions.map((s, i) => (
             <option key={i} value={i}>
-              {suggestionLabel(s)}
+              {suggestionLabel(s, pending.tool_name)}
             </option>
           ))}
         </select>
       )}
-      {canAllow && suggestions.length === 1 && <p className="muted always-what">Always: {suggestionLabel(suggestions[0])}</p>}
+      {canAllow && suggestions.length === 1 && <p className="muted always-what">Always: {suggestionLabel(suggestions[0], pending.tool_name)}</p>}
       {denying && (
         <form
           className="row"
@@ -546,15 +585,36 @@ export function PermissionCard({
   // When a summary can hide part of the input, the whole input is shown,
   // not folded away: Allow in this card means "allow what you see here".
   const review = event.needs_review === true;
-  const main = mainText(event.input);
+  const tool = str(event.tool_name);
+  const changes = codexChanges(tool, event.input);
+  const main = changes === null ? mainText(event.input) : null;
   const multiline = main !== null && /[\r\n]/.test(main);
+  const input = (event.input && typeof event.input === "object" ? event.input : {}) as Record<string, unknown>;
   return (
     <div className={`permission${open ? " open" : ""}`} data-event={event.id} data-request={str(event.request_id)}>
       <div className="permission-head">
         <span className="tool-name">{visible(str(event.tool_name))}</span>
-        <span className="tool-what">{inputSummary(event.input)}</span>
+        <span className="tool-what">{inputSummary(event.input, tool)}</span>
       </div>
       {multiline && <pre className="tool-input command">{visible(main)}</pre>}
+      {tool === "shell" && str(input.cwd) && (
+        <p className="permission-path muted">
+          in <code>{visible(str(input.cwd))}</code>
+        </p>
+      )}
+      {tool === "shell" && input.network != null && (
+        <p className="permission-path">
+          network access <code>{prettyJson(input.network)}</code>
+        </p>
+      )}
+      {changes?.map((c, i) => (
+        <div className="change" key={i}>
+          <p className="permission-path">
+            {visible(c.kind || "change")} <code>{visible(c.path)}</code>
+          </p>
+          <pre className="tool-input diff">{visible(c.diff)}</pre>
+        </div>
+      ))}
       {str(event.description) && (
         <p className="permission-desc">
           <span className="muted">Agent's description: </span>
