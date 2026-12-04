@@ -528,6 +528,24 @@ export function ChatView({
   const [caret, setCaret] = useState(0);
   const picker = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
+  // One line: text and controls share a row. Once the text needs a second
+  // line it takes a row of its own above the controls, until it is short again.
+  const [tall, setTall] = useState(false);
+  const tallAt = useRef(0);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    if (text === "" || (!text.includes("\n") && tall && text.length < tallAt.current)) {
+      setTall(false);
+      return;
+    }
+    if (tall) return;
+    const line = Number.parseFloat(getComputedStyle(el).lineHeight) || 20;
+    if (text.includes("\n") || el.scrollHeight > line * 1.6 + 8) {
+      tallAt.current = text.length;
+      setTall(true);
+    }
+  }, [text, tall]);
   const [dropping, setDropping] = useState(false);
   const canAttach = host.files && host.live;
   const mentions = useMentionMenu(room, text, caret, (completed, at) => {
@@ -878,7 +896,7 @@ export function ChatView({
       )}
       {room && <RoomStatus members={room.members(pane)} open={(id) => host.openPane(id)} />}
       <ContinueBar meta={meta} host={host} />
-      <form className="composer" onSubmit={send}>
+      <form className={tall ? "composer is-tall" : "composer"} onSubmit={send}>
         <MentionMenu menu={mentions} />
         <AttachmentList list={attached.list} onRemove={(key) => attached.remove([key])} />
         {host.files && (

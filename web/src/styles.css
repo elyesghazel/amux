@@ -5428,3 +5428,61 @@ button.mode-chip[aria-expanded="true"] {
   height: 0.5rem;
   border-radius: 999px;
 }
+
+/* ------------------------------------------------- composer alignment (#69) */
+/* One line: every control and the text share one vertical centre, all 2rem
+   tall. Once the text needs a second line (.is-tall) it gets a row of its
+   own and the controls stay in a bottom row, as in the screens (05, 24). */
+.composer {
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.375rem;
+}
+.composer > .icon-btn,
+.composer > .mic,
+.composer > .button {
+  height: 2rem;
+}
+.composer > .icon-btn,
+.composer > .mic {
+  width: 2rem;
+}
+.composer > .preview-button {
+  min-width: 0;
+  min-height: 0;
+}
+.composer .attach {
+  margin-left: 0;
+}
+.composer > .mode-pick > .chip {
+  height: 2rem;
+}
+.composer textarea {
+  align-self: center;
+  margin: 0;
+  padding: 0.3125rem 0.25rem;
+  line-height: 1.375rem;
+}
+.composer.is-tall textarea {
+  flex: 0 0 100%;
+  order: -1;
+  padding: 0.375rem 0.375rem 0.25rem;
+}
+.composer.is-tall :is(.attachments, .dict) {
+  order: -2;
+}
+.composer.is-tall > .mode-pick {
+  margin-right: auto;
+}
+.phone .composer > .icon-btn,
+.phone .composer > .mic,
+.phone .composer > .button {
+  height: 2.5rem;
+}
+.phone .composer > .icon-btn,
+.phone .composer > .mic {
+  width: 2.5rem;
+}
+.phone .composer > .mode-pick > .chip {
+  height: 2.5rem;
+}
