@@ -313,7 +313,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
   const [sideHidden, setSideHidden] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
   const [closed, setClosed] = useState<PaneId[]>([]);
-  const [homeKey, setHomeKey] = useState({ n: 0, chat: false });
+  const [homeKey, setHomeKey] = useState<{ chat: boolean } | null>(null);
   const mainBox = useRef<HTMLElement>(null);
   /** Pull requests seen per workspace, for the sidebar badge (#83). */
   const [prs, setPrs] = useState<Record<number, PrInfo>>({});
@@ -1156,8 +1156,12 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
     switch (hit.action) {
       case "new-task":
       case "new-chat":
+        // Leaving a thread this way can be undone with reopen, like close.
+        if ((phone ? phoneView === "term" : deskView === "panes") && focused !== null) {
+          setClosed((list) => [...list.filter((id) => id !== focused), focused].slice(-20));
+        }
         show("home");
-        setHomeKey((k) => ({ n: k.n + 1, chat: hit.action === "new-chat" }));
+        setHomeKey({ chat: hit.action === "new-chat" });
         return;
       case "toggle-sidebar":
         setSideHidden((h) => !h);
@@ -1825,6 +1829,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
               onStart={startFromHome}
               onOpen={(_, pane) => openPane(pane)}
               pickFolder={homeKey}
+                onPickDone={() => setHomeKey(null)}
                 noFolder={features.includes("chats")}
             />
           }
@@ -2013,6 +2018,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
                 onStart={startFromHome}
                 onOpen={(_, pane) => openPane(pane)}
                 pickFolder={homeKey}
+                onPickDone={() => setHomeKey(null)}
                 noFolder={features.includes("chats")}
               />
             )}

@@ -53,8 +53,11 @@ interface HomeProps {
   /** Continue a thread from its brief; the parent remounts Home per draft. */
   draft?: ContinueDraft | null;
   onDiscard?(): void;
-  /** Bumped by Ctrl+N (open the folder list) and Ctrl+Shift+N (No folder). */
-  pickFolder?: { n: number; chat: boolean };
+  /** Pending from Ctrl+N (open the folder list) or Ctrl+Shift+N (No
+   * folder); Home acts on it once, also right after mounting, then calls
+   * `onPickDone`. */
+  pickFolder?: { chat: boolean } | null;
+  onPickDone?(): void;
   /** The daemon makes No folder chats (feature "chats"); older ones can't. */
   noFolder?: boolean;
 }
@@ -79,7 +82,7 @@ function recentFolders(projects: ProjectView[]): Folder[] {
   return [...seen.values()].slice(0, 8);
 }
 
-export function Home({ projects, env, onStart, onOpen, draft, onDiscard, pickFolder: keyPick, noFolder = false }: HomeProps) {
+export function Home({ projects, env, onStart, onOpen, draft, onDiscard, pickFolder: keyPick, onPickDone, noFolder = false }: HomeProps) {
   const folders = useMemo(() => recentFolders(projects), [projects]);
   // The brief goes in as the value of a textarea: text, never markup, with
   // invisible characters shown.
@@ -135,11 +138,10 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard, pickFol
   const sendAction = homeSendAction(text, cwd, busy || dictation.active, chat);
   const [active, setActive] = useState(0);
   const folderList = folderChoices(folders, typed, noFolder);
-  const lastKey = useRef(keyPick?.n ?? 0);
   // Ctrl+N opens the folder list; Ctrl+Shift+N picks No folder (#111).
   useEffect(() => {
-    if (!keyPick || keyPick.n === lastKey.current) return;
-    lastKey.current = keyPick.n;
+    if (!keyPick) return;
+    onPickDone?.();
     if (keyPick.chat && noFolder) {
       pickFolder(NO_FOLDER);
       setOpen(null);
