@@ -126,7 +126,10 @@ for line in sys.stdin:
         if held:
             # A message during a held turn joins it, as Claude takes one (#80).
             held = False
-            finish("steered: " + text)
+            if text == "fail":
+                finish("API Error: 500", is_error=True)
+            else:
+                finish("steered: " + text)
             continue
         if text == "hold":
             held = True  # the turn runs until the next message

@@ -612,7 +612,7 @@ impl Server {
             .and_then(|json| serde_json::from_str::<AgentPlan>(json).ok())
             .and_then(agent::plan::keep);
         agent.saved_plan = agent.plan.clone();
-        super::queue::restore(&mut agent, stored.queue.as_deref());
+        super::queue::restore(&mut agent, stored.queue.as_deref(), now_ms());
         // A turn the old daemon never saw end counts up to its last event.
         let last_seen = tail
             .last()
@@ -839,11 +839,7 @@ impl Server {
             self.agent_emit(pane, lost);
         }
         // A stop also holds the queue: the next prompt waits for the user (#80).
-        let agent = self.agent_mut(pane)?;
-        if !agent.queue.is_empty() && !agent.queue_held {
-            agent.queue_held = true;
-            self.publish_state();
-        }
+        self.queue_hold(pane);
         self.brief_stopped(pane);
         Ok(())
     }
@@ -1226,6 +1222,7 @@ impl Server {
             return;
         }
         let before = (agent.busy, agent.pending.len(), agent.session_id.clone());
+        let queued = agent.queue.len();
         let meters = agent.meters.clone();
         let plan = agent.plan.clone();
         let events = match line {
@@ -1272,7 +1269,17 @@ impl Server {
         self.watch_observe(pane, &events);
         self.relaunch_when_idle(pane);
         self.brief_when_idle(pane);
-        if events.iter().any(|e| e["kind"] == "turn_end") {
+        if queued != self.agent_mut(pane).map_or(0, |a| a.queue.len()) {
+            // A refused steer came back to the queue.
+            self.queue_saved(pane);
+        }
+        if events
+            .iter()
+            .any(|e| e["kind"] == "turn_end" && e["is_error"] == true)
+        {
+            // A failing turn holds the queue: the rest would fail the same way.
+            self.queue_hold(pane);
+        } else if events.iter().any(|e| e["kind"] == "turn_end") {
             self.queue_next(pane);
         }
         // Last: a used reset resumes parked agents, this one among them.

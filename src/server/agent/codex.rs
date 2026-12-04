@@ -51,9 +51,12 @@ const OPT_OUT: &[&str] = &[
 /// What one of perch's own requests to the app-server was for.
 enum Call {
     Initialize,
-    Thread { resume: bool },
+    Thread {
+        resume: bool,
+    },
     Turn,
-    Steer,
+    /// The steered prompt goes back to the queue if Codex refuses it.
+    Steer(crate::proto::QueuedPrompt),
     Interrupt,
     Config,
     Limits,
@@ -398,7 +401,7 @@ impl AgentPane {
 
     /// Add input to the running turn with `turn/steer` (#80). Needs the
     /// turn's id, which comes shortly after it starts.
-    pub(super) fn codex_steer(&mut self, text: &str) -> Result<(), String> {
+    pub(super) fn codex_steer(&mut self, item: &crate::proto::QueuedPrompt) -> Result<(), String> {
         let Some(turn) = self.codex().turn_id.clone() else {
             return Err("the Codex turn has not started yet; try again in a moment".into());
         };
@@ -407,12 +410,12 @@ impl AgentPane {
             .clone()
             .ok_or("the Codex thread is not open")?;
         self.codex_call(
-            Call::Steer,
+            Call::Steer(item.clone()),
             "turn/steer",
             json!({
                 "threadId": thread,
                 "expectedTurnId": turn,
-                "input": [{"type": "text", "text": text, "text_elements": []}],
+                "input": [{"type": "text", "text": item.text, "text_elements": []}],
             }),
         )
     }
@@ -675,11 +678,17 @@ impl AgentPane {
             (Call::ResetCredit, Some(e)) => {
                 self.reset_answer = Some(Err(clip(&e, 300)));
             }
-            (Call::Steer, None) => {}
-            (Call::Steer, Some(e)) => {
+            (Call::Steer(_), None) => {}
+            (Call::Steer(item), Some(e)) => {
+                // Back at the head of the queue: it goes out as the next turn.
+                if self.queue.len() < super::super::queue::MAX_QUEUE {
+                    self.queue.insert(0, item);
+                }
                 out.push(notice(
                     "warn",
-                    &format!("Codex did not take the message into the turn: {e}"),
+                    &format!(
+                        "Codex did not take the message into the turn ({e}); it is queued again"
+                    ),
                 ));
             }
             (Call::Interrupt, None) => {}

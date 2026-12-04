@@ -13,6 +13,8 @@ use super::state::Server;
 
 /// Most prompts one agent holds.
 pub const MAX_QUEUE: usize = 20;
+/// Most bytes of queued text per agent: the queue goes out with every state.
+pub const MAX_QUEUE_BYTES: usize = 128 << 10;
 
 impl Server {
     /// `agent_queue` from a client outside panes.
@@ -33,14 +35,26 @@ impl Server {
                 .position(|q| q.id == id)
                 .ok_or_else(|| "that prompt is no longer queued".to_string())
         };
-        if matches!(action, QueueAction::Add | QueueAction::Send) {
-            agent.queue_held = false;
-        }
+        let bytes = |agent: &AgentPane, without: Option<usize>| -> usize {
+            agent
+                .queue
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| Some(*i) != without)
+                .map(|(_, q)| q.text.len())
+                .sum()
+        };
         match action {
             QueueAction::Add => {
                 let text = checked(text)?;
                 if agent.queue.len() >= MAX_QUEUE {
                     return Err(format!("the queue holds {MAX_QUEUE} prompts"));
+                }
+                if bytes(agent, None) + text.len() > MAX_QUEUE_BYTES {
+                    return Err(format!(
+                        "the queue holds {} KiB of text",
+                        MAX_QUEUE_BYTES >> 10
+                    ));
                 }
                 let id = agent.next_queued;
                 agent.next_queued += 1;
@@ -49,6 +63,12 @@ impl Server {
             QueueAction::Edit => {
                 let text = checked(text)?;
                 let i = index(agent)?;
+                if bytes(agent, Some(i)) + text.len() > MAX_QUEUE_BYTES {
+                    return Err(format!(
+                        "the queue holds {} KiB of text",
+                        MAX_QUEUE_BYTES >> 10
+                    ));
+                }
                 agent.queue[i].text = text;
             }
             QueueAction::Remove => {
@@ -64,9 +84,18 @@ impl Server {
             QueueAction::Send => {
                 let i = index(agent)?;
                 if agent.busy {
-                    let text = agent.queue[i].text.clone();
-                    let event = agent.steer(&text)?;
+                    // Not into a handoff brief: it would end up in the next thread.
+                    if agent.brief_writing() {
+                        return Err(
+                            "the agent is writing its handoff brief: wait for it, or stop it first"
+                                .into(),
+                        );
+                    }
+                    let item = agent.queue[i].clone();
+                    let event = agent.steer(&item)?;
                     agent.queue.remove(i);
+                    agent.queue_held = false;
+                    self.room_stop(pane);
                     self.queue_saved(pane);
                     self.agent_emit(pane, vec![event]);
                     self.publish_state();
@@ -76,6 +105,9 @@ impl Server {
                 let item = agent.queue.remove(i);
                 agent.queue.insert(0, item);
             }
+        }
+        if matches!(action, QueueAction::Add | QueueAction::Send) {
+            agent.queue_held = false;
         }
         self.queue_saved(pane);
         self.publish_state();
@@ -122,6 +154,17 @@ impl Server {
         self.publish_state();
     }
 
+    /// Hold the queue until the user adds or sends a prompt.
+    pub(super) fn queue_hold(&mut self, pane: PaneId) {
+        let Ok(agent) = self.agent_mut(pane) else {
+            return;
+        };
+        if !agent.queue.is_empty() && !agent.queue_held {
+            agent.queue_held = true;
+            self.publish_state();
+        }
+    }
+
     /// Write the queue to the store.
     pub(super) fn queue_saved(&mut self, pane: PaneId) {
         let Ok(agent) = self.agent_mut(pane) else {
@@ -137,14 +180,32 @@ impl Server {
     }
 }
 
-/// A restored queue: well-formed items only, ids that stay unique.
-pub(super) fn restore(agent: &mut AgentPane, json: Option<&str>) {
-    let mut queue: Vec<QueuedPrompt> = json
+/// A restored queue: well-formed items only, ids that stay unique. New ids
+/// start at the clock, so one removed before the restart is not handed out
+/// again (a stale client could otherwise edit the wrong prompt).
+pub(super) fn restore(agent: &mut AgentPane, json: Option<&str>, now_ms: u64) {
+    let items: Vec<serde_json::Value> = json
         .and_then(|j| serde_json::from_str(j).ok())
         .unwrap_or_default();
-    queue.retain(|q| !q.text.trim().is_empty() && q.text.len() <= agent::MAX_PROMPT);
-    queue.truncate(MAX_QUEUE);
-    agent.next_queued = queue.iter().map(|q| q.id).max().unwrap_or(0) + 1;
+    let mut queue: Vec<QueuedPrompt> = Vec::new();
+    let mut bytes = 0;
+    for item in items {
+        let Ok(q) = serde_json::from_value::<QueuedPrompt>(item) else {
+            continue;
+        };
+        if q.text.trim().is_empty()
+            || q.text.len() > agent::MAX_PROMPT
+            || queue.iter().any(|p| p.id == q.id)
+            || queue.len() >= MAX_QUEUE
+            || bytes + q.text.len() > MAX_QUEUE_BYTES
+        {
+            continue;
+        }
+        bytes += q.text.len();
+        queue.push(q);
+    }
+    let max = queue.iter().map(|q| q.id).max().unwrap_or(0);
+    agent.next_queued = (max + 1).max(now_ms);
     agent.queue = queue;
 }
 

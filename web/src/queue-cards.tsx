@@ -33,6 +33,8 @@ export function QueueCards({
   }
 
   const send = sendNowLabel(agent);
+  // The daemon refuses a steer into the handoff brief's turn.
+  const briefing = agent.busy && agent.brief?.state === "writing";
   return (
     <section className="queue" aria-label="Queued messages">
       <p className="queue-head faint">
@@ -49,6 +51,7 @@ export function QueueCards({
             up={stepTo(queue, item.id, -1)}
             down={stepTo(queue, item.id, 1)}
             off={!live || working}
+            sendOff={briefing}
             send={send}
             run={run}
           />
@@ -69,6 +72,7 @@ function QueueCard({
   up,
   down,
   off,
+  sendOff,
   send,
   run,
 }: {
@@ -77,6 +81,7 @@ function QueueCard({
   up: number | null;
   down: number | null;
   off: boolean;
+  sendOff: boolean;
   send: { label: string; title: string };
   run: (action: QueueAction) => Promise<boolean>;
 }) {
@@ -140,7 +145,7 @@ function QueueCard({
           onClick={() => void run({ action: "remove", item: item.id })}>
           <Icon name="x" />
         </button>
-        <button type="button" className="button quiet queue-send" title={send.title} disabled={off}
+        <button type="button" className="button quiet queue-send" title={sendOff ? "Wait for the handoff brief" : send.title} disabled={off || sendOff}
           onClick={() => void run({ action: "send", item: item.id })}>
           {send.label}
         </button>

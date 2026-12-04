@@ -241,7 +241,7 @@ for line in sys.stdin:
     elif method == "turn/steer":
         need(params, "threadId", "expectedTurnId", "input")
         record({"steer": params["input"][0]["text"], "turn": params["expectedTurnId"]})
-        if params["expectedTurnId"] != f"turn_{count}":
+        if params["expectedTurnId"] != f"turn_{count}" or params["input"][0]["text"].startswith("refuse"):
             out({"id": message["id"], "error": {"code": -32600, "message": "no such turn"}})
             continue
         out({"id": message["id"], "result": {"turnId": params["expectedTurnId"]}})

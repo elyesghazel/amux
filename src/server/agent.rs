@@ -834,8 +834,8 @@ impl AgentPane {
     /// Add a user message to the running turn (#80). Claude reads stdin
     /// while it works and takes the message into the turn; Codex has
     /// `turn/steer`. Other providers can't, and the message stays queued.
-    pub fn steer(&mut self, text: &str) -> Result<Value, String> {
-        let text = text.trim_end();
+    pub fn steer(&mut self, item: &crate::proto::QueuedPrompt) -> Result<Value, String> {
+        let text = item.text.trim_end();
         if text.trim().is_empty() {
             return Err("empty prompt".into());
         }
@@ -846,7 +846,7 @@ impl AgentPane {
             return Err("no turn is running".into());
         }
         match self.spec.provider.as_str() {
-            "codex" => self.codex_steer(text)?,
+            "codex" => self.codex_steer(item)?,
             "claude" => self.send(&json!({
                 "type": "user",
                 "message": {"role": "user", "content": text},

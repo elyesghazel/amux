@@ -161,9 +161,8 @@ fn the_queue_survives_a_daemon_restart() {
         ["after restart", "and then"]
     );
     let restored_max = q.iter().map(|(id, _)| *id).max().unwrap();
-    assert_eq!(
-        h.server.panes[&pane].agent.as_ref().unwrap().next_queued,
-        restored_max + 1,
+    assert!(
+        h.server.panes[&pane].agent.as_ref().unwrap().next_queued > restored_max,
         "new ids never reuse a restored one"
     );
     // The restored agent waits, idle, until the user acts: adding (or
@@ -328,4 +327,98 @@ fn the_item_does_not_clash_with_the_request_id() {
         panic!("not a queue command");
     };
     assert_eq!((id, item, to), (3, Some(7), Some(1)));
+}
+
+#[test]
+fn a_failing_turn_holds_the_queue() {
+    let mut h = Harness::new("queue-error");
+    let pane = h.new_agent();
+    ready(&mut h, pane);
+    h.server.agent_prompt(pane, "hold").unwrap();
+    add(&mut h, pane, "fail");
+    add(&mut h, pane, "next");
+    let id = queued(&h, pane)[0].0;
+    h.server
+        .command(0, queue(pane, QueueAction::Send, Some(id), None))
+        .unwrap();
+    h.pump("failed turn", |s| {
+        !s.panes[&pane].agent.as_ref().unwrap().busy
+    });
+    let meta = h.server.panes[&pane].meta().agent.unwrap();
+    assert!(meta.queue_held);
+    assert_eq!(meta.queue.len(), 1);
+    assert_eq!(texts(&h, pane, "user"), ["hold", "fail"]);
+}
+
+#[test]
+fn a_steer_codex_refuses_goes_back_to_the_queue() {
+    let mut h = Harness::new("queue-codex-refused");
+    let pane = h.new_codex(Some("hold"));
+    h.pump("turn id", |s| {
+        s.panes[&pane].agent.as_ref().unwrap().busy && codex_turn_known(s, pane)
+    });
+    add(&mut h, pane, "refuse this");
+    let id = queued(&h, pane)[0].0;
+    h.server
+        .command(0, queue(pane, QueueAction::Send, Some(id), None))
+        .unwrap();
+    assert!(queued(&h, pane).is_empty());
+    h.pump("back in the queue", |s| {
+        !s.panes[&pane].agent.as_ref().unwrap().queue.is_empty()
+    });
+    assert_eq!(queued(&h, pane), [(id, "refuse this".to_string())]);
+    assert!(
+        h.events(pane)
+            .iter()
+            .any(|e| e["kind"] == "notice" && e["text"].as_str().unwrap().contains("queued again"))
+    );
+}
+
+#[test]
+fn the_queue_caps_its_total_text() {
+    let mut h = Harness::new("queue-bytes");
+    let pane = h.new_agent();
+    ready(&mut h, pane);
+    h.server.agent_prompt(pane, "hold").unwrap();
+    let big = "x".repeat(60 << 10);
+    add(&mut h, pane, &big);
+    add(&mut h, pane, &big);
+    let error = h
+        .server
+        .command(0, queue(pane, QueueAction::Add, None, Some(&big)))
+        .unwrap_err();
+    assert!(error.contains("KiB"), "{error}");
+    let id = queued(&h, pane)[0].0;
+    let grown = "y".repeat(70 << 10);
+    assert!(
+        h.server
+            .command(0, queue(pane, QueueAction::Edit, Some(id), Some(&grown)))
+            .is_err()
+    );
+}
+
+#[test]
+fn a_restored_queue_drops_bad_items_and_never_reuses_ids() {
+    let spec = super::agent::AgentSpec {
+        provider: "claude".into(),
+        program: vec!["claude".into()],
+        cwd: None,
+        env: Vec::new(),
+        model: None,
+        permission_mode: "default".into(),
+        chosen_mode: false,
+        project_settings: false,
+    };
+    let mut agent = super::agent::AgentPane::new("a".into(), spec);
+    let json = r#"[{"id":3,"text":"ok"},{"id":"x"},{"id":3,"text":"dup"},{"id":4,"text":"  "},{"id":5,"text":"fine"}]"#;
+    super::queue::restore(&mut agent, Some(json), 1_000);
+    let restored: Vec<(u64, &str)> = agent
+        .queue
+        .iter()
+        .map(|q| (q.id, q.text.as_str()))
+        .collect();
+    assert_eq!(restored, [(3, "ok"), (5, "fine")]);
+    assert_eq!(agent.next_queued, 1_000);
+    super::queue::restore(&mut agent, Some("not json"), 1);
+    assert!(agent.queue.is_empty());
 }
