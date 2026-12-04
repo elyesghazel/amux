@@ -3996,6 +3996,10 @@ button.mode-chip[aria-expanded="true"] {
   color: var(--text-3);
   font-size: var(--fs-s);
 }
+.set-note.still {
+  color: var(--need);
+  overflow-wrap: anywhere;
+}
 .remote-error {
   color: var(--bad);
   font-size: var(--fs-s);

@@ -421,6 +421,8 @@ export interface PairedDevice {
 export interface RemoteStatus {
   ok: true;
   enabled: boolean;
+  /** Off, but still reachable through what perch did not set up. */
+  still_reachable: string[];
   method: RemoteMethod | null;
   listening: boolean;
   listen: string | null;

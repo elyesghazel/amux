@@ -207,6 +207,12 @@ export function RemoteSettings({ request, live, env }: { request: Ask; live: boo
             ? "Only a client on this machine with full access can turn this on or change the method."
             : (status.control_error ?? "Only a client on this machine with full access can change this.")}
         </p>
+        {(status.still_reachable ?? []).map((note) => (
+          <p key={note} className="set-note still">
+            <Icon name="globe" />
+            {note}
+          </p>
+        ))}
         {remote.busy && <p className="muted small">Working...</p>}
         {remote.error && (
           <p className="remote-error" role="alert">
