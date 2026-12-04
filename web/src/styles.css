@@ -4318,8 +4318,30 @@ button.mode-chip[aria-expanded="true"] {
   gap: 0.25rem;
   white-space: nowrap;
 }
-.phone .dict-h {
+.phone .dict-h,
+.phone .dict-keys,
+.dict-touch {
   display: none;
+}
+.phone .dict-touch {
+  display: inline;
+}
+/* A dictated paragraph is read before it is sent (27): the box grows with it. */
+.composer:has(.mic) textarea {
+  field-sizing: content;
+  max-height: 9rem;
+}
+/* With a mic there is no room beside the text on a phone (27): it gets a row. */
+.phone .composer:has(.mic) textarea {
+  flex: 0 0 100%;
+  order: -1;
+  padding-top: 0.5rem;
+}
+.phone .composer:has(.mic) :is(.attachments, .dict) {
+  order: -2;
+}
+.phone .composer:has(.mic) .mic {
+  margin-left: auto;
 }
 .wave {
   flex: 1 1 6rem;

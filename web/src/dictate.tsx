@@ -333,6 +333,8 @@ export function MicButton({ dictation: d, disabled }: { dictation: Dictation; di
   // A finger on the mic: pressed at, and where.
   const touch = useRef<{ at: number; x: number; y: number; end(): void } | null>(null);
   useEffect(() => () => touch.current?.end(), []);
+  // The click that follows a touch press was handled by the press.
+  const pointed = useRef(false);
   if (!d.offered) return null;
 
   function press(e: ReactPointerEvent) {
@@ -361,8 +363,6 @@ export function MicButton({ dictation: d, disabled }: { dictation: Dictation; di
     pointed.current = true;
     ref.current.start();
   }
-  // The click that follows a touch press was handled by the press.
-  const pointed = useRef(false);
 
   const recording = d.phase.kind === "recording" || d.phase.kind === "starting";
   return (
@@ -433,7 +433,12 @@ export function DictationPanel({ dictation: d }: { dictation: Dictation }) {
               ? "Waiting for the microphone"
               : p.cancelling
                 ? "Let go to cancel"
-                : "Hold to talk, or tap Ctrl+Space to toggle. Esc cancels."}
+                : (
+                    <>
+                      <span className="dict-keys">Hold to talk, or tap Ctrl+Space to toggle. Esc cancels.</span>
+                      <span className="dict-touch">Hold the mic and slide away to cancel, or tap to toggle.</span>
+                    </>
+                  )}
         </span>
         <span className="spacer" />
         <button type="button" className="button quiet" onClick={d.cancel}>
