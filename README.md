@@ -62,6 +62,7 @@ A sub-agent that finishes doesn't ring, it gets a check mark: its parent collect
 - Each sub-agent is a normal Claude Code with your settings, so it asks for permissions like any other.
 - `fallback = ["codex"]` continues an agent pane on another provider when its provider hits a usage limit, without a click (off by default: the pane only offers it). The other provider gets a transcript of the conversation, including tool output the old one saw (file contents, command output), so turning it on sends that to the other vendor whenever a limit hits.
 - `auto_resume = true` (default) resumes an agent parked at a usage limit once the limit resets (when the provider says when, plus `resume_margin_secs = 60`), with a short continuation prompt in the same session; off, the pane only offers "Resume now".
+- The **Usage** pill shows each provider's 5-hour window and weekly cap as the provider reports them. Where Codex reports free limit resets, "Use 1 of N" spends one after a confirm and resumes the paused agents; perch never spends one by itself. Claude Code offers its free resets only in its own terminal.
 - `handoff_at = 70` (percent of the context window): from there an agent pane offers "Continue in new thread". The agent writes a short brief (goal, what is done, decisions, open items, files, branch, pitfalls) in one turn without tools, and the brief opens in the new-task box to edit; nothing is sent until you press Send. `0` turns the offer off.
 
 The same works from a shell or a script, from inside any pane:
@@ -305,8 +306,8 @@ Installers (`.deb`, AppImage, MSI) come from `cargo install tauri-cli` and
 The window runs the page on the daemon's own origin, so pairing works as in a
 browser tab (the device token goes into the daemon's HttpOnly cookie) and the
 daemon's CSP and Origin/Host checks stay exactly as they are; no extra origin
-has to be allowed. The page is treated as remote content: it gets no Tauri
-commands (no capabilities, no shell or file plugins), its downloads and
+has to be allowed. The page is treated as remote content: of Tauri it gets one
+command, drawing the tray (no shell or file plugins), its downloads and
 permission requests (camera, screen capture, location, notifications) are
 refused except for the microphone, which dictation needs and which the
 daemon's page gets without a further prompt from the app (the system's own
@@ -316,6 +317,13 @@ new window opens in the system browser, at most one per second; any other
 attempt to leave is dropped. The daemon's cookie lasts 30 days, so the app
 stays paired across restarts and has to pair again after that, or once its
 device is revoked.
+
+The tray shows the open ring, with an amber dot and a count when an agent needs
+you. Settings, Tray in the app chooses what its menu lists: the needs-you list
+(default), working count, usage, latency, the next scheduled run and quick
+actions. Linux needs `libayatana-appindicator3` for it; without, the app runs
+without a tray. Closing the window still quits the app; agents keep running in
+the daemon.
 
 ## Config
 

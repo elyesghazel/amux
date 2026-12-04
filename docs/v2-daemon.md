@@ -359,6 +359,22 @@ only that agent.
     run time stays, and so does `cost`, labelled with the provider that reported it until the new one
     reports its own.
   - Only agent panes have meters. Terminal panes running an agent report none.
+- Plan usage (#65): `state.usage?:[{provider, windows:[{kind:"five_hour"|"weekly"|"other", used (percent),
+  resets_at?}], resets?, reset?:{state:"pending"|"done"|"failed", message}, updated_at}]`, one entry per
+  provider, the newest report wins (two accounts of one provider share it). `welcome.features` has `usage`.
+  - Claude: the `get_usage` control request (`skip_behaviors`, no model call), after `initialize` and after a
+    turn, at most every 2 minutes unless a limit was hit. It is marked experimental by Claude Code; errors
+    are ignored. **Claude's free limit resets are not exposed:** Claude Code offers them only through
+    `/limit-reset` in its own terminal UI, which stream-json neither reports nor accepts, and perch does
+    not read the account's OAuth token to ask the service behind it.
+  - Codex: `account/rateLimits/read` (same pace) and the `account/rateLimits/updated` notification (merged by
+    window; other buckets than `codex` ignored). `rateLimitResetCredits.availableCount` is the free resets.
+  - Numbers are the agent process's own report: clamped, shown, and nothing is decided from them.
+  - `cmd{op:"usage_reset", provider, expect}` spends one Codex reset
+    (`account/rateLimitResetCredit/consume`). See section 5. The attempt is answered in `usage[].reset`;
+    after a success the agents parked at that provider's limit with the same preset environment resume.
+  - The desktop app's tray is drawn from a model the page builds from this state and its own settings
+    (section 6, step 9). Settings are per window (`localStorage`).
 - Continue in a new thread (#57): `AgentMeta.continue_at` is `[agents] handoff_at` (default 70, 0 turns it
   off); from that context percentage clients turn the meter amber and offer "Continue in new thread".
   - `cmd{op:"agent_brief", pane}` (full scope, refused from inside a pane, refused while parked at a usage
@@ -411,7 +427,7 @@ only that agent.
   Codex file change, see above), so a one-line summary can hide part of it (see `agent_answer`). The web
   inbox and overview offer a quick Allow only for requests without it. `description` is written by the agent, not by
   perch or Claude Code, and clients label it so. `id` is stable for the agent; event cursors belong to it.
-- `welcome.features` lists optional features (`["agents","schedules","files","worktrees"]`); older daemons leave it out, so a
+- `welcome.features` lists optional features (`["agents","schedules","files","worktrees","usage"]`); older daemons leave it out, so a
   client only offers agent panes (subscribes to schedules, offers worktree workspaces) when it is there.
 - **Worktree workspaces (#40):** `cmd{op:"new_workspace", ..., worktree?:{branch, base?, path?}}` creates a
   new branch and a git worktree for it in the repository of `cwd` (or the `cwd_from` pane's folder; never
@@ -520,7 +536,7 @@ only that agent.
   token a `perch` call from its tools is rejected instead of acting as the pane. Prompts and agent output are
   never written to the daemon log.
 - Not from inside a pane: `agent_answer`, `new_agent`, `agent_brief`, `agent_set_mode`, `trust_folder`, `agent_handoff`, `agent_resume`, `config_set`,
-  `agents_purge`, `schedule_save`, `schedule_enable`, `schedule_delete` and `schedule_run`,
+  `agents_purge`, `schedule_save`, `schedule_enable`, `schedule_delete`, `schedule_run` and `usage_reset`,
   and `/allow`, `/deny`, `/always`, `/trust`, `/handoff`, `/resume` typed into an agent pane, are refused when the WebSocket peer on the local socket is a pane's process or a
   descendant of one (terminal or agent pane) or of the daemon, the same `SO_PEERCRED` + `/proc` walk as for
   `perch pair` (section 5, pane check), decided once per connection and failing closed. A process in a pane could otherwise approve its
@@ -928,6 +944,13 @@ The daemon is a remote shell. One auth or Origin bug means remote code execution
   (`setsid` plus a double fork) is still inside, because the daemon adopts it; one that gets a program
   outside perch to act for it (`systemd-run --user` and the other limits listed there) is not. Like the pane
   token, this is a guardrail against an agent driving perch, not a sandbox.
+- **Limit resets (#65):** spending one costs the account something and can't be undone, so `usage_reset`
+  is a full-scope command, refused from inside a pane (and from what detached from one), with no legacy,
+  CLI or MCP path, and perch never sends it by itself. It names the count the person confirmed and is
+  refused when that changed. Only the agent process that reported the resets is asked to spend one. One
+  attempt runs per provider; without a definite answer (60 s, an error, an unknown outcome) the next
+  attempt repeats the same idempotency key, so a lost reply can't spend a second reset. The key is kept in
+  memory: after a daemon restart a repeat is a new attempt, which the person confirms again.
 - **Never the default:** binding 0.0.0.0, skipping auth for "trusted networks", tokens in query strings, `view` clients sending input, or the auto-started local daemon opening TCP.
 
 ## 6. Migration steps
@@ -951,7 +974,15 @@ The TUI keeps working after each step.
 8. **Web frontend embedded** (`rust-embed`).
    Check: the iPhone attaches over `tailscale serve`, types into Claude and sees a ring.
 9. **Tauri around the same bundle**, with native notifications on `ring`.
-   The window navigates to the daemon URL (environment or `--url`), so the page runs on the daemon's own origin: cookie pairing, CSP and the Origin/Host allowlists apply unchanged and no Tauri origin is allowed by default (`[server] allowed_origins` stays the explicit opt-in). The page is remote content with no Tauri capabilities, no downloads and no webview permission but the microphone (dictation, #63), navigation stays on the daemon origin, only new-window http(s) links go to the system browser (at most one per second).
+   The window navigates to the daemon URL (environment or `--url`), so the page runs on the daemon's own origin: cookie pairing, CSP and the Origin/Host allowlists apply unchanged and no Tauri origin is allowed by default (`[server] allowed_origins` stays the explicit opt-in). The page is remote content with one Tauri command and no other capability, no downloads and no webview permission but the microphone (dictation, #63), navigation stays on the daemon origin, only new-window http(s) links go to the system browser (at most one per second).
+   Tray (#65): the app defines one command, `tray_update(model)`, granted at run time to the daemon's exact
+   origin in the main window only (`CapabilityBuilder::remote`), and only when a tray could be created
+   (without `libayatana-appindicator` on Linux the app runs without one). The model is a bounded list of
+   plain-text entries (48 entries, 96 characters, control and direction characters removed, ids
+   `[a-z0-9:-]{1,32}`). A click dispatches the entry's id back to the page as a `perch-tray` event; the page
+   does the action with its own login, and a reset still needs the confirm in the window. The shell itself
+   only shows the window and quits. A hostile page on the daemon's origin could at worst draw a misleading
+   tray menu.
    Check: the Windows laptop pairs and attaches to the VPS.
 
 ## 7. Risks
