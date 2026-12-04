@@ -546,7 +546,10 @@ fn draw_pane(f: &mut Frame, app: &App, p: &PaneView, rect: Rect) {
         title.push(Span::styled("↳ ", Style::default().fg(pal.muted)));
     }
     title.push(Span::styled(
-        trunc(p.title(), rect.width.saturating_sub(6) as usize / 2),
+        trunc(
+            &chat_clean(p.title()),
+            rect.width.saturating_sub(6) as usize / 2,
+        ),
         tstyle,
     ));
     let kids = app.child_count(p.meta.id);
@@ -563,10 +566,10 @@ fn draw_pane(f: &mut Frame, app: &App, p: &PaneView, rect: Rect) {
 
     let mut right = String::new();
     if let Some(c) = &p.meta.cwd {
-        right.push_str(&shorten_path(c));
+        right.push_str(&chat_clean(&shorten_path(c)));
     }
     if let Some(b) = &p.meta.branch {
-        right.push_str(&format!("  {b}"));
+        right.push_str(&format!("  {}", chat_clean(b)));
     }
     let right_w =
         (rect.width as usize).saturating_sub(title.iter().map(|s| s.width()).sum::<usize>() + 6);
@@ -590,7 +593,13 @@ fn draw_pane(f: &mut Frame, app: &App, p: &PaneView, rect: Rect) {
             pal.done
         };
         block = block.title_bottom(Line::from(Span::styled(
-            format!(" {} ", trunc(&r.message, rect.width as usize - 4)),
+            format!(
+                " {} ",
+                trunc(
+                    &chat_clean(&r.message),
+                    (rect.width as usize).saturating_sub(4)
+                )
+            ),
             Style::default().fg(c),
         )));
     }
@@ -1331,7 +1340,11 @@ fn draw_overlay(f: &mut Frame, app: &App) {
         Overlay::Confirm(c) => {
             let text = match c {
                 Confirm::ClosePane(id) => {
-                    let name = app.views.get(id).map(|p| p.title()).unwrap_or_default();
+                    let name = app
+                        .views
+                        .get(id)
+                        .map(|p| chat_clean(p.title()))
+                        .unwrap_or_default();
                     format!("Close '{name}'? Its process is still running.")
                 }
                 Confirm::Quit => "Detach from perch?".to_string(),
