@@ -98,7 +98,21 @@ export interface AgentMeta {
   archived?: boolean;
   /** Never archived automatically. */
   pinned?: boolean;
+  memory_notice?: MemoryNotice;
 }
+
+export type MemoryMode = "off" | "ask" | "automatic";
+
+export type MemoryNotice =
+  | { state: "offer"; id: string; text: string }
+  | { state: "saved"; id: string };
+
+export type MemoryAction =
+  | { action: "list" }
+  | { action: "set_mode"; mode: MemoryMode; expect: MemoryMode }
+  | { action: "save" | "dismiss" | "undo"; pane: PaneId; id: string }
+  | { action: "edit"; id: string; rev: number; text: string }
+  | { action: "delete"; id: string; rev: number };
 
 export type ThreadAction = "settle" | "archive" | "restore" | "pin" | "unpin";
 
@@ -301,7 +315,8 @@ export type Request =
   | { op: "remote_set"; enabled: boolean; method?: RemoteMethod }
   | { op: "pair"; label?: string; scope: "full" | "view" }
   | { op: "revoke"; device: string }
-  | ({ op: "search" } & SearchQuery);
+  | ({ op: "search" } & SearchQuery)
+  | ({ op: "memory" } & MemoryAction);
 
 /** A schedule as created or edited (#26): an agent preset, a prompt and a
  * folder, on a five-field cron expression in the daemon's local time. */

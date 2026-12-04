@@ -5238,3 +5238,33 @@ button.mode-chip[aria-expanded="true"] {
 .phone-agents .ag.is-settled {
   grid-template-columns: auto minmax(0, 1fr) auto;
 }
+
+.memory-card,
+.memory-entry {
+  overflow-wrap: anywhere;
+}
+.memory-entry {
+  display: grid;
+  gap: 6px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.memory-entry p {
+  margin: 0;
+}
+.memory-search {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.memory-search input,
+.memory-entry input {
+  min-width: 0;
+  width: 100%;
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px;
+  font: inherit;
+}

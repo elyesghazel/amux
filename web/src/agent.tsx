@@ -21,8 +21,9 @@ import { FilePreview, type PreviewSelection } from "./file-preview";
 import { carriesFiles, inFolder } from "./files";
 import { Icon } from "./icons";
 import { Markdown } from "./md";
+import { MemoryCard } from "./memory";
 import { BYPASS, ModePicker, modeLabel, nextSafeMode } from "./modes";
-import type { AgentDecision, AgentEvent, AgentLimit, PaneId, PaneMeta, PendingPermission, ReplyResult, ThreadAction } from "./protocol";
+import type { AgentDecision, AgentEvent, AgentLimit, MemoryAction, PaneId, PaneMeta, PendingPermission, ReplyResult, ThreadAction } from "./protocol";
 import { compactedHow, compactionSizes, contextPercent, useNow } from "./meters";
 import { offersContinue, pastContinueAt } from "./continuation";
 import { canPutAside } from "./threads";
@@ -187,6 +188,7 @@ export interface AgentHost {
   unsubscribe(pane: PaneId): void;
   prompt(pane: PaneId, text: string): Promise<ReplyResult>;
   interrupt(pane: PaneId): Promise<ReplyResult>;
+  memory(action: MemoryAction): Promise<ReplyResult>;
   /** Trust the folder the agent runs in, so its project settings load. */
   trust(pane: PaneId): Promise<ReplyResult>;
   /** Continue the thread on another provider, or switch back to one it ran on. */
@@ -540,6 +542,7 @@ export function ChatView({
   // Follow new output unless the reader scrolled up, or scroll to the event
   // a search result points at once it is loaded.
   const target = log?.target;
+  const memoryNotice = agent.memory_notice;
   useEffect(() => {
     const el = list.current;
     if (!el) return;
@@ -560,7 +563,7 @@ export function ChatView({
     } else if (paused || (events.length > 0 && events[events.length - 1].id >= target)) {
       hostRef.current.logs.reached(pane);
     }
-  }, [items, target, paused, log, pane]);
+  }, [items, target, paused, log, pane, memoryNotice?.id]);
 
   // Every attachment has to be through, or removed: none is dropped silently.
   const waiting = attached.list.some((a) => !a.path);
@@ -775,6 +778,9 @@ export function ChatView({
             }
           />
         ))}
+        {agent.memory_notice && !log?.anchor && (
+          <MemoryCard key={agent.memory_notice.id} notice={agent.memory_notice} pane={pane} live={host.live} send={host.memory} />
+        )}
         {agent.busy && since !== null && agent.pending.length === 0 && (
           <div className="working-row" role="status" aria-live="polite">
             <span className="spin-ring" aria-hidden="true" />

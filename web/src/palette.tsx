@@ -2,6 +2,7 @@
 // Also the settings dialog it opens.
 
 import { DictationSettings } from "./dictate-settings";
+import { MemorySettings } from "./memory";
 import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { agents } from "./usage";
 import { Icon, type IconName, ProviderMark } from "./icons";
@@ -231,12 +232,15 @@ interface SettingsProps {
   onNotifications(): void;
   /** Opened at this section. */
   section?: string | null;
+  openMemorySource(agent: string, event: number): void;
+  memorySourceTitle(agent: string): string | undefined;
   onClose(): void;
 }
 
 const sections = [
   { id: "appearance", name: "Appearance", icon: "sliders" },
   { id: "dictation", name: "Dictation", icon: "mic" },
+  { id: "memory", name: "Memory", icon: "search" },
   { id: "remote", name: "Remote access", icon: "globe" },
   { id: "devices", name: "Devices", icon: "phone" },
   { id: "notifications", name: "Notifications", icon: "inbox" },
@@ -244,7 +248,7 @@ const sections = [
   { id: "shortcuts", name: "Shortcuts", icon: "search" },
 ] as const;
 
-export function Settings({ prefs, request, live, env, notifications, onNotifications, section, onClose }: SettingsProps) {
+export function Settings({ prefs, request, live, env, notifications, onNotifications, section, openMemorySource, memorySourceTitle, onClose }: SettingsProps) {
   const first = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     first.current?.focus();
@@ -323,6 +327,8 @@ export function Settings({ prefs, request, live, env, notifications, onNotificat
         </div>
             <h3 id="set-dictation">Dictation</h3>
             <DictationSettings env={env} live={live} />
+            <h3 id="set-memory">Memory</h3>
+            <MemorySettings request={request} live={live} sourceTitle={memorySourceTitle} openSource={openMemorySource} />
             <h3 id="set-remote">Remote access</h3>
             <RemoteSettings request={request} live={live} env={env} />
             <h3 id="set-notifications">Notifications</h3>

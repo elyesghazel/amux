@@ -657,6 +657,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
       unsubscribe: (id) => conn.current?.send({ t: "agent_unsubscribe", panes: [id] }),
       prompt: (pane, text) => command({ op: "agent_prompt", pane, text }),
       interrupt: (pane) => command({ op: "agent_interrupt", pane }),
+      memory: (action) => request({ op: "memory", ...action }),
       trust: (pane) => command({ op: "trust_folder", pane }),
       handoff: (pane, provider) => command({ op: "agent_handoff", pane, provider }),
       resume: (pane) => command({ op: "agent_resume", pane }),
@@ -679,7 +680,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
       },
       thread: threads,
     }),
-    [agentLogs, live, files, command, continueIn, openPane, threads, restore],
+    [agentLogs, live, files, command, request, continueIn, openPane, threads, restore],
   );
 
   const host: PaneHost = useMemo(
@@ -1124,6 +1125,16 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
           notifications={permission}
           onNotifications={enableNotifications}
           section={settingsAt}
+          memorySourceTitle={(agent) => [...panes.values()].find((p) => p.agent?.id === agent)?.title}
+          openMemorySource={(agent, event) => {
+            const meta = [...panes.values()].find((p) => p.agent?.id === agent);
+            if (!meta) return;
+            agentLogs.jump(meta.id, agent, event);
+            setDialog(null);
+            setSettingsAt(null);
+            if (meta.agent?.archived) restore(meta);
+            else openPane(meta.id);
+          }}
           onClose={() => {
             setSettingsAt(null);
             setDialog(null);
