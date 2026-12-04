@@ -5,11 +5,12 @@
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::conflicts::admin_dir;
+use super::conflicts::{admin_dir, global_excludes};
 use super::{
     MAX_OUTPUT, RUNS_CODE, Refused, Reply, Server, Step, git_command, last_line, run_git_input,
 };
@@ -39,38 +40,83 @@ pub(super) struct Target {
     trusted: bool,
 }
 
+/// Diff scans running now, over all workspaces.
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+const MAX_RUNNING: usize = 2;
+const BUSY: &str = "another diff is still being read: try again in a moment";
+
+/// Counts a running scan until dropped.
+struct Slot;
+
+impl Slot {
+    fn take() -> Option<Self> {
+        if RUNNING.fetch_add(1, Ordering::SeqCst) >= MAX_RUNNING {
+            RUNNING.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(Slot)
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl Target {
     fn git(
         &self,
         admin: Option<&Path>,
+        excludes: Option<&str>,
         args: &[&[u8]],
         input: Option<Vec<u8>>,
         deadline: Instant,
     ) -> Result<super::GitOut, String> {
         let mut cmd: Command = git_command(&self.dir, self.trusted);
-        if let (Some(repo), Some(admin)) = (&self.repo, admin) {
-            cmd.env("GIT_DIR", admin)
-                .env("GIT_COMMON_DIR", repo.join(".git"))
-                .env("GIT_WORK_TREE", &self.dir);
+        match (&self.repo, admin) {
+            (Some(repo), Some(admin)) => {
+                cmd.env("GIT_DIR", admin)
+                    .env("GIT_COMMON_DIR", repo.join(".git"))
+                    .env("GIT_WORK_TREE", &self.dir);
+            }
+            // The folder's own `.git` folder and the folder itself, never
+            // what a `.git` file or `core.worktree` there points at.
+            _ => {
+                cmd.env("GIT_DIR", self.dir.join(".git"))
+                    .env("GIT_WORK_TREE", &self.dir);
+            }
         }
         if !self.trusted {
             // An untrusted repository gets no help from the user's own
-            // config either: no aliases, drivers or pagers from it.
+            // config either: no aliases, drivers or pagers from it. Files
+            // the user ignores everywhere stay ignored.
             cmd.env("GIT_CONFIG_SYSTEM", "/dev/null")
                 .env("GIT_CONFIG_GLOBAL", "/dev/null");
+            if let Some(excludes) = excludes {
+                cmd.args(["-c", excludes]);
+            }
         }
-        cmd.env("GIT_NO_LAZY_FETCH", "1").args([
-            "-c",
-            "protocol.allow=never",
-            "-c",
-            "core.quotePath=false",
-            "-c",
-            "diff.noprefix=false",
-            "-c",
-            "diff.mnemonicPrefix=false",
-            "--literal-pathspecs",
-            "--no-pager",
-        ]);
+        // No transport at all: a repository's own `protocol.*.allow` or a
+        // promisor remote must not make git fetch (or run `ext::`).
+        cmd.env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "none")
+            .args([
+                "-c",
+                "protocol.allow=never",
+                "-c",
+                "protocol.ext.allow=never",
+                "-c",
+                "protocol.file.allow=never",
+                "-c",
+                "core.quotePath=false",
+                "-c",
+                "diff.noprefix=false",
+                "-c",
+                "diff.mnemonicPrefix=false",
+                "--literal-pathspecs",
+                "--no-pager",
+            ]);
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err("the diff took too long".into());
@@ -87,6 +133,7 @@ impl Target {
 struct Repo {
     target: Target,
     admin: Option<PathBuf>,
+    excludes: Option<String>,
     deadline: Instant,
 }
 
@@ -100,11 +147,20 @@ impl Repo {
                 }
                 Some(admin_dir(&repo.join(".git"), &target.dir)?)
             }
-            None => None,
+            None => {
+                let real = std::fs::canonicalize(&target.dir).ok().as_ref() == Some(&target.dir);
+                let git_dir = target.dir.join(".git").symlink_metadata();
+                if !real || !git_dir.is_ok_and(|m| m.is_dir()) {
+                    return Err("the folder's .git is not a repository folder of its own".into());
+                }
+                None
+            }
         };
+        let excludes = (!target.trusted).then(global_excludes).flatten();
         let repo = Self {
             target,
             admin,
+            excludes,
             deadline,
         };
         if !repo.target.trusted {
@@ -137,8 +193,13 @@ impl Repo {
     }
 
     fn raw(&self, args: &[&[u8]], input: Option<Vec<u8>>) -> Result<super::GitOut, String> {
-        self.target
-            .git(self.admin.as_deref(), args, input, self.deadline)
+        self.target.git(
+            self.admin.as_deref(),
+            self.excludes.as_deref(),
+            args,
+            input,
+            self.deadline,
+        )
     }
 
     /// stdout of a run that must exit with one of `ok`.
@@ -188,7 +249,21 @@ impl Repo {
 
     /// The patch of one file: staged (index vs HEAD), unstaged (file vs
     /// index), or of an untracked file against nothing.
-    fn file_diff(&self, path: &[u8], kind: Kind) -> Result<Vec<u8>, String> {
+    /// None when it is larger than `MAX_FILE_DIFF`, or an untracked entry
+    /// is no plain file or link (a FIFO would block the read).
+    fn file_diff(&self, path: &[u8], kind: Kind) -> Result<Option<Vec<u8>>, String> {
+        if kind == Kind::Untracked {
+            let meta = self
+                .target
+                .dir
+                .join(std::ffi::OsStr::from_bytes(path))
+                .symlink_metadata();
+            let fine = meta
+                .is_ok_and(|m| (m.is_file() || m.is_symlink()) && m.len() <= MAX_FILE_DIFF as u64);
+            if !fine {
+                return Ok(None);
+            }
+        }
         let common: [&[u8]; 6] = [
             b"--no-color",
             b"--no-ext-diff",
@@ -209,7 +284,11 @@ impl Repo {
             Kind::Untracked => &[0, 1],
             _ => &[0],
         };
-        self.out(&args, ok)
+        let out = self.raw(&args, None)?;
+        if !out.code.is_some_and(|c| ok.contains(&c)) {
+            return Err(format!("git diff failed: {}", last_line(&out.stderr)));
+        }
+        Ok((out.stdout.len() <= MAX_FILE_DIFF).then_some(out.stdout))
     }
 }
 
@@ -257,7 +336,9 @@ fn status_name(x: u8, y: u8) -> &'static str {
 }
 
 fn hunks_json(repo: &Repo, path: &[u8], kind: Kind, total: &mut usize) -> Result<Value, String> {
-    let bytes = repo.file_diff(path, kind)?;
+    let Some(bytes) = repo.file_diff(path, kind)? else {
+        return Ok(json!({ "too_large": true }));
+    };
     if bytes.is_empty() {
         return Ok(Value::Null);
     }
@@ -342,8 +423,10 @@ fn apply(target: Target, path: String, action: HunkAction, hunk: String) -> Resu
         HunkAction::Unstage => Kind::Staged,
         _ => Kind::Unstaged,
     };
-    let patch =
-        split_patch(&repo.file_diff(path.as_bytes(), kind)?).ok_or("the file has no text hunks")?;
+    let bytes = repo
+        .file_diff(path.as_bytes(), kind)?
+        .ok_or("the file's diff is too large to change hunk by hunk")?;
+    let patch = split_patch(&bytes).ok_or("the file has no text hunks")?;
     if !patch.hunks.contains(&hunk) {
         return Err("the file changed since the diff was shown: refresh and try again".into());
     }
@@ -368,7 +451,14 @@ fn comment_prompt(path: &str, line: Option<u32>, quote: &str, text: &str) -> Str
     };
     let mut prompt = format!("Review comment on `{path}`{at}:\n");
     if !quote.trim().is_empty() {
-        let fence = if quote.contains("```") { "~~~~" } else { "```" };
+        // Longer than any run of backticks in the quote, so it can't close.
+        let mut run = 0;
+        let mut longest = 0;
+        for c in quote.chars() {
+            run = if c == '`' { run + 1 } else { 0 };
+            longest = longest.max(run);
+        }
+        let fence = "`".repeat(longest.max(2) + 1);
         prompt.push_str(&format!(
             "{fence}\n{}\n{fence}\n",
             quote.trim_end_matches('\n')
@@ -411,7 +501,14 @@ impl Server {
 
     pub(super) fn start_workspace_diff(&mut self, ws: WorkspaceId, reply: Reply) {
         match self.diff_target(ws) {
-            Ok(target) => self.worktree_job(reply, move || Step::Diff(snapshot(target))),
+            Ok(target) => match Slot::take() {
+                Some(slot) => self.worktree_job(reply, move || {
+                    let diff = snapshot(target);
+                    drop(slot);
+                    Step::Diff(diff)
+                }),
+                None => self.deliver(reply, Err(Refused::other(BUSY))),
+            },
             Err(e) => self.deliver(reply, Err(Refused::other(e))),
         }
     }
@@ -428,9 +525,14 @@ impl Server {
             return self.deliver(reply, Err(Refused::other("hunk too large")));
         }
         match self.diff_target(ws) {
-            Ok(target) => {
-                self.worktree_job(reply, move || Step::Diff(apply(target, path, action, hunk)))
-            }
+            Ok(target) => match Slot::take() {
+                Some(slot) => self.worktree_job(reply, move || {
+                    let done = apply(target, path, action, hunk);
+                    drop(slot);
+                    Step::Diff(done)
+                }),
+                None => self.deliver(reply, Err(Refused::other(BUSY))),
+            },
             Err(e) => self.deliver(reply, Err(Refused::other(e))),
         }
     }

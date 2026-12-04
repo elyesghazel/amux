@@ -115,7 +115,7 @@ fn display_path(path: &[u8]) -> String {
 
 /// The user's global ignore file. The comparison runs without the global
 /// config (it may declare filters), but ignored files must stay ignored.
-fn global_excludes() -> Option<String> {
+pub(super) fn global_excludes() -> Option<String> {
     let args = [
         "config",
         "--global",

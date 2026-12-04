@@ -2,6 +2,7 @@ use super::*;
 use crate::proto::Request;
 use crate::server::agent_panes::tests::Harness;
 use crate::server::worktree::tests::{repo, sh_git};
+use std::os::unix::ffi::OsStrExt;
 
 fn target(dir: &Path, trusted: bool) -> Target {
     Target {
@@ -206,8 +207,8 @@ fn the_comment_prompt_quotes_the_line() {
         p,
         "Review comment on `src/a.rs` line 12:\n```\nlet x = 1;\n```\nuse a const"
     );
-    let p = comment_prompt("a.md", None, "```", "why");
-    assert!(p.contains("~~~~\n```\n~~~~"), "{p}");
+    let p = comment_prompt("a.md", None, "```` ~~~~", "why");
+    assert!(p.contains("`````\n```` ~~~~\n`````\n"), "{p}");
 }
 
 #[test]
@@ -282,4 +283,56 @@ fn diff_requests_are_refused_inside_panes() {
         assert!(req.refused_in_pane(), "{req:?}");
         assert!(super::super::in_pane_error(&req).contains("diff panel"));
     }
+}
+
+#[test]
+fn a_git_file_or_core_worktree_cannot_point_the_panel_elsewhere() {
+    let (dir, other) = repo("diff-gitfile");
+    // A folder whose `.git` is a file naming another repository.
+    let planted = dir.join("planted");
+    std::fs::create_dir_all(&planted).unwrap();
+    std::fs::write(
+        planted.join(".git"),
+        format!("gitdir: {}\n", other.join(".git").display()),
+    )
+    .unwrap();
+    std::fs::write(planted.join("README"), "planted\n").unwrap();
+    let e = snapshot(target(&planted, false)).unwrap_err();
+    assert!(e.contains(".git"), "{e}");
+    // `core.worktree` pointing out of the repository is ignored.
+    let (dir2, repo2) = two_hunks("diff-coreworktree");
+    std::fs::write(dir2.join("secret.txt"), "s\n").unwrap();
+    sh_git(&repo2, &["config", "core.worktree", dir2.to_str().unwrap()]);
+    let v = snapshot(target(&repo2, false)).unwrap();
+    let paths: Vec<_> = v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].clone())
+        .collect();
+    assert_eq!(paths, ["f.txt"], "{v}");
+    let e = apply(
+        target(&repo2, false),
+        "secret.txt".into(),
+        HunkAction::StageFile,
+        String::new(),
+    );
+    assert!(e.is_err());
+    assert_eq!(sh_git(&other, &["diff", "--cached"]), "");
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(dir2);
+}
+
+#[test]
+fn large_files_and_fifos_are_listed_without_hunks() {
+    let (dir, repo) = two_hunks("diff-large");
+    std::fs::write(repo.join("big.txt"), "x\n".repeat(200_000)).unwrap();
+    let fifo = repo.join("pipe");
+    let c = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    // SAFETY: creates a FIFO at a path we own.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let v = snapshot(target(&repo, true)).unwrap();
+    assert_eq!(file(&v, "big.txt")["untracked"]["too_large"], true, "{v}");
+    assert_eq!(hunks(&v, "f.txt", "unstaged").len(), 2);
+    let _ = std::fs::remove_dir_all(dir);
 }
