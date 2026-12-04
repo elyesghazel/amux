@@ -5,7 +5,7 @@
 // sent only when the person presses Send.
 
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
-import { type HomeModeChoice, homeSendAction, homeStartError, modeForHome } from "./home-send";
+import { type HomeModeChoice, choiceAfterFolder, homeSendAction, homeStartError, modeForHome } from "./home-send";
 import { Icon, Logo, ProviderMark } from "./icons";
 import { appended, dictationPrefs } from "./dictation";
 import { DictationPanel, MicButton, useDictation, useDictationKeys } from "./dictate";
@@ -161,11 +161,10 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
     }
   }
 
-  // A safe mode picked before the folder stays (#105); a Bypass confirmed
-  // for one folder does not carry to another (modeForHome).
   function pickFolder(next: Folder) {
     setError(null);
     setBypassWaits(false);
+    setModeChoice((now) => choiceAfterFolder(now, folder?.path ?? null, next.path));
     setFolder(next);
   }
 

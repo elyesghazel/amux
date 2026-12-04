@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { homeSendAction, homeStartError, modeForHome } from "../src/home-send.ts";
+import { choiceAfterFolder, homeSendAction, homeStartError, modeForHome } from "../src/home-send.ts";
 
 test("the home composer asks for a folder before sending a draft", () => {
   const draft = " Check the readme. ";
@@ -42,4 +42,17 @@ test("a safe mode picked before the folder is kept when a folder is picked (#105
   // Bypass never holds without the folder its confirm named.
   assert.equal(modeForHome({ mode: "bypassPermissions", provider: "claude", cwd: null }, "claude", null), null);
   assert.equal(modeForHome({ mode: "bypassPermissions", provider: "claude", cwd: null }, "claude", "/srv/x"), null);
+});
+
+test("only a pick made before any folder survives picking one (#105 review)", () => {
+  const plan = { mode: "plan", provider: "claude", cwd: null };
+  assert.equal(choiceAfterFolder(plan, null, "/srv/a"), plan);
+  const auto = { mode: "auto", provider: "claude", cwd: "/srv/a" };
+  assert.equal(choiceAfterFolder(auto, "/srv/a", "/srv/b"), null);
+  assert.equal(choiceAfterFolder(auto, "/srv/a", "/srv/a"), auto);
+  // staging -> production -> staging: the Bypass confirm is gone for good.
+  const bypass = { mode: "bypassPermissions", provider: "claude", cwd: "/srv/staging" };
+  const away = choiceAfterFolder(bypass, "/srv/staging", "/srv/production");
+  assert.equal(away, null);
+  assert.equal(modeForHome(choiceAfterFolder(away, "/srv/production", "/srv/staging"), "claude", "/srv/staging"), null);
 });

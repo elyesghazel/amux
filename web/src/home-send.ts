@@ -13,6 +13,18 @@ export function modeForHome(choice: HomeModeChoice | null, provider: string, cwd
   return choice.mode;
 }
 
+/** The pick after the folder changes: one made before any folder is kept
+ * (#105); moving from one folder to another starts over, so neither Auto
+ * nor a Bypass confirmed for one folder follows to the next. */
+export function choiceAfterFolder(
+  choice: HomeModeChoice | null,
+  from: string | null,
+  to: string,
+): HomeModeChoice | null {
+  if (from !== null && from !== to) return null;
+  return choice;
+}
+
 type HomeSendAction =
   | { kind: "disabled" }
   | { kind: "pick-folder" }
