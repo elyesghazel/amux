@@ -11,7 +11,6 @@ use crate::app::{App, Confirm, ModeTarget, Overlay};
 use crate::chat::{self, BYPASS};
 use crate::config::shorten_path;
 use crate::keys::describe;
-use crate::layout::inner;
 use crate::proto::RingKind;
 use crate::settings;
 use crate::view::PaneView;
@@ -55,15 +54,6 @@ fn ring_color(app: &App) -> Color {
     }
     let t = ((secs(app) * std::f32::consts::TAU / 1.4).sin() + 1.0) / 2.0;
     lerp(app.pal.attention, app.pal.border, t * 0.75)
-}
-
-fn border_type(app: &App) -> BorderType {
-    match app.cfg.theme.border_style.as_str() {
-        "plain" => BorderType::Plain,
-        "thick" => BorderType::Thick,
-        "double" => BorderType::Double,
-        _ => BorderType::Rounded,
-    }
 }
 
 pub fn trunc(s: &str, w: usize) -> String {
@@ -249,128 +239,149 @@ fn agent_icon(app: &App, p: &PaneView) -> (&'static str, Style) {
     }
 }
 
-fn draw_pane(f: &mut Frame, app: &App, p: &PaneView, rect: Rect) {
+/// A pane's one-line head: state, title and what it is on the left, its
+/// meter or what happened to it on the right. In a split a rule fills the
+/// middle, so panes are told apart without boxes.
+fn draw_head(f: &mut Frame, app: &App, p: &PaneView, rect: Rect) {
     let pal = &app.pal;
-    let focused = app.focused() == Some(p.meta.id);
-    let scroll = app.scroll_offset(p.meta.id);
-    let (color, ringing) = match &p.meta.ring {
-        Some(r) if r.kind == RingKind::Attention => (ring_color(app), true),
-        Some(_) => (pal.done, true),
-        None if p.meta.exited.is_some_and(|c| c != 0) => (pal.error, false),
-        None if focused => (pal.accent, false),
-        None => (pal.border, false),
-    };
-    let btype = if ringing {
-        BorderType::Thick
-    } else {
-        border_type(app)
-    };
-
-    let mut title = vec![Span::raw(" ")];
-    if p.meta.working {
-        title.push(Span::styled(
-            format!("{} ", spinner(app)),
-            Style::default().fg(pal.working),
-        ));
-    } else if let Some(r) = &p.meta.ring {
-        title.push(Span::styled(
-            "● ",
-            Style::default().fg(if r.kind == RingKind::Attention {
+    let id = p.meta.id;
+    let area = app.pane_head(rect);
+    if area.height == 0 || area.width < 4 {
+        return;
+    }
+    let split = app.pane_rects.len() > 1;
+    let focused = app.focused() == Some(id);
+    let muted = Style::default().fg(pal.muted);
+    let w = area.width as usize;
+    let (icon, ist) = agent_icon(app, p);
+    let ring = p.meta.ring.as_ref().map(|r| {
+        (
+            if r.kind == RingKind::Attention {
                 ring_color(app)
             } else {
                 pal.done
-            }),
-        ));
-    }
-    let tstyle = if focused {
-        Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(pal.muted)
+            },
+            chat_clean(&r.message),
+        )
+    });
+    let title_style = match &ring {
+        Some((c, _)) => Style::default().fg(*c).add_modifier(Modifier::BOLD),
+        None if focused => Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
+        None => Style::default().fg(pal.text2),
     };
+    let mut left = vec![
+        if split && focused {
+            Span::styled("▌", Style::default().fg(pal.accent))
+        } else {
+            Span::raw(" ")
+        },
+        Span::styled(format!("{icon} "), ist),
+    ];
     if p.meta.parent.is_some() {
-        title.push(Span::styled("↳ ", Style::default().fg(pal.muted)));
+        left.push(Span::styled("↳ ", muted));
     }
-    title.push(Span::styled(
-        trunc(
-            &chat_clean(p.title()),
-            rect.width.saturating_sub(6) as usize / 2,
-        ),
-        tstyle,
+    left.push(Span::styled(
+        trunc(&chat_clean(p.title()), w / 2),
+        title_style,
     ));
-    let kids = app.child_count(p.meta.id);
+    // What must show: the mode of an agent, zoom, helpers.
+    let mut tags = vec![];
+    if let Some(meta) = &p.meta.agent {
+        tags.push(Span::styled(
+            format!(" · {}", chat::provider_name(&meta.provider)),
+            muted,
+        ));
+        if meta.permission_mode == BYPASS {
+            tags.push(Span::raw(" "));
+            tags.push(chat::mode_chip(&meta.provider, BYPASS, pal));
+        }
+    }
+    let kids = app.child_count(id);
     if kids > 0 {
-        title.push(Span::styled(
+        tags.push(Span::styled(
             format!(" · {kids} agent{}", if kids == 1 { "" } else { "s" }),
             Style::default().fg(pal.working),
         ));
     }
-    if app.is_zoomed(p.meta.id) {
-        title.push(Span::styled(" ZOOM", Style::default().fg(pal.working)));
+    if app.is_zoomed(id) {
+        tags.push(Span::styled(" ZOOM", Style::default().fg(pal.working)));
     }
-    title.push(Span::raw(" "));
+    left.extend(tags);
 
-    let mut right = String::new();
-    if let Some(c) = &p.meta.cwd {
-        right.push_str(&chat_clean(&shorten_path(c)));
-    }
-    if let Some(b) = &p.meta.branch {
-        right.push_str(&format!("  {}", chat_clean(b)));
-    }
-    let right_w =
-        (rect.width as usize).saturating_sub(title.iter().map(|s| s.width()).sum::<usize>() + 6);
-
-    let mut block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(btype)
-        .border_style(Style::default().fg(color))
-        .title(Line::from(title))
-        .title(
-            Line::from(Span::styled(
-                format!(" {} ", trunc(&right, right_w)),
-                Style::default().fg(pal.muted),
-            ))
-            .right_aligned(),
-        );
-    if let Some(r) = &p.meta.ring {
-        let c = if r.kind == RingKind::Attention {
-            ring_color(app)
-        } else {
-            pal.done
-        };
-        block = block.title_bottom(Line::from(Span::styled(
-            format!(
-                " {} ",
-                trunc(
-                    &chat_clean(&r.message),
-                    (rect.width as usize).saturating_sub(4)
-                )
-            ),
-            Style::default().fg(c),
-        )));
-    }
-    if let Some(code) = p.meta.exited {
-        block = block.title_bottom(
-            Line::from(Span::styled(
-                format!(" exited {code} · {} x closes ", describe(&app.cfg.prefix)),
-                Style::default().fg(pal.error),
-            ))
-            .right_aligned(),
-        );
+    let scroll = app.scroll_offset(id);
+    let (right, right_style) = if let Some(code) = p.meta.exited {
+        (
+            format!("exited {code} · {} x closes", describe(&app.cfg.prefix)),
+            Style::default().fg(pal.error),
+        )
     } else if scroll > 0 {
-        block = block.title_bottom(
-            Line::from(Span::styled(
-                format!(" ↑ {scroll} lines · q to leave "),
-                Style::default().fg(pal.working),
-            ))
-            .right_aligned(),
-        );
+        (
+            format!("↑ {scroll} lines · q to leave"),
+            Style::default().fg(pal.working),
+        )
+    } else if let Some((c, message)) = ring {
+        (message, Style::default().fg(c))
+    } else if let Some(meta) = &p.meta.agent {
+        (chat::meter(meta), muted)
+    } else {
+        let mut where_ = vec![];
+        if let Some(b) = &p.meta.branch {
+            where_.push(format!("⎇ {}", chat_clean(b)));
+        }
+        if let Some(c) = &p.meta.cwd {
+            where_.push(chat_clean(&shorten_path(c)));
+        }
+        (where_.join("  "), muted)
+    };
+    let used: usize = left.iter().map(Span::width).sum();
+    let room = w.saturating_sub(used + 4);
+    let right = if room < 8 {
+        String::new()
+    } else {
+        trunc(&right, room)
+    };
+    let right_w = unicode_width::UnicodeWidthStr::width(right.as_str());
+    let tail = if right.is_empty() { 0 } else { right_w + 2 };
+    let fill = w.saturating_sub(used + tail);
+    if split {
+        if fill > 1 {
+            left.push(Span::styled(
+                format!(" {}", "─".repeat(fill - 1)),
+                Style::default().fg(pal.border),
+            ));
+        }
+    } else {
+        left.push(Span::raw(" ".repeat(fill)));
     }
-    f.render_widget(block, rect);
+    if !right.is_empty() {
+        left.push(Span::styled(format!(" {right} "), right_style));
+    }
+    f.render_widget(Paragraph::new(Line::from(left)), area);
+}
 
-    let ir = inner(rect);
+/// The hairline between a pane and its right neighbour.
+fn draw_divider(f: &mut Frame, app: &App, rect: Rect) {
+    if rect.right() >= app.main_area.right() || rect.width == 0 {
+        return;
+    }
+    let style = Style::default().fg(app.pal.border);
+    let buf = f.buffer_mut();
+    for y in rect.y..rect.bottom() {
+        if let Some(c) = buf.cell_mut((rect.right() - 1, y)) {
+            c.set_symbol("│").set_style(style);
+        }
+    }
+}
+
+fn draw_pane(f: &mut Frame, app: &App, p: &PaneView, rect: Rect) {
+    draw_divider(f, app, rect);
+    draw_head(f, app, p, rect);
+    let focused = app.focused() == Some(p.meta.id);
+    let scroll = app.scroll_offset(p.meta.id);
+    let ir = app.pane_body(rect);
     render_screen(f.buffer_mut(), ir, p.parser.screen());
 
-    let overlay_open = !matches!(app.overlay, Overlay::None);
+    let overlay_open = !matches!(app.overlay, Overlay::None) || app.side_sel.is_some();
     let screen = p.parser.screen();
     if focused && !overlay_open && scroll == 0 && !screen.hide_cursor() && p.meta.exited.is_none() {
         let (row, col) = screen.cursor_position();
@@ -387,91 +398,87 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
-/// A structured agent pane: header with mode and meter, the chat, the composer.
+/// The widest the conversation gets: past this it sits in the middle.
+const COLUMN: u16 = 100;
+
+/// The conversation's column in `body`.
+fn column(body: Rect) -> Rect {
+    if body.width < 12 {
+        return body;
+    }
+    let width = (body.width - 2).min(COLUMN);
+    Rect {
+        x: body.x + (body.width - width) / 2,
+        width,
+        ..body
+    }
+}
+
+/// The end of `line` that fits `width` columns, so the cursor stays in view.
+fn tail_of(line: &str, width: usize) -> String {
+    use unicode_width::UnicodeWidthChar;
+    let mut used = 0;
+    let mut from = line.len();
+    for (i, c) in line.char_indices().rev() {
+        used += c.width().unwrap_or(0);
+        if used > width {
+            break;
+        }
+        from = i;
+    }
+    line[from..].to_string()
+}
+
+/// Key hints, as many as fit in `width`.
+fn hints(pal: &crate::theme::Palette, keys: &[(String, &str)], width: usize) -> Line<'static> {
+    let mut spans = vec![Span::raw(" ")];
+    let mut used = 1;
+    for (k, what) in keys {
+        let k = Span::styled(
+            k.clone(),
+            Style::default().fg(pal.text2).add_modifier(Modifier::BOLD),
+        );
+        let what = Span::styled(format!(" {what}  "), Style::default().fg(pal.muted));
+        used += k.width() + what.width();
+        if used > width + 2 {
+            break;
+        }
+        spans.push(k);
+        spans.push(what);
+    }
+    Line::from(spans)
+}
+
+/// A structured agent pane: its head, the conversation, and the input with
+/// the model and mode beside it.
 fn draw_agent_pane(f: &mut Frame, app: &App, p: &PaneView, rect: Rect) {
     let pal = &app.pal;
     let Some(meta) = p.meta.agent.as_ref() else {
         return;
     };
     let focused = app.focused() == Some(p.meta.id);
-    let color = match &p.meta.ring {
-        Some(r) if r.kind == RingKind::Attention => ring_color(app),
-        Some(_) => pal.done,
-        None if meta.permission_mode == BYPASS => pal.error,
-        None if focused => pal.accent,
-        None => pal.border,
-    };
-    let (icon, ist) = agent_icon(app, p);
-    let meter = chat::meter(meta);
-    let chip = chat::mode_chip(&meta.provider, &meta.permission_mode, pal);
-    let provider = format!(" · {}", chat::provider_name(&meta.provider));
-    // The title gives way first, then the meter: the mode chip always shows.
-    let fixed = 8 + chip.width() + provider.len();
-    let meter = if fixed + meter.len() + 12 > rect.width as usize {
-        String::new()
-    } else {
-        meter
-    };
-    let title_w = (rect.width as usize)
-        .saturating_sub(fixed + meter.len() + 4)
-        .max(4);
-    let mut title = vec![
-        Span::raw(" "),
-        Span::styled(format!("{icon} "), ist),
-        Span::styled(
-            trunc(&chat_clean(p.title()), title_w),
-            if focused {
-                Style::default().fg(pal.text).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(pal.text2)
-            },
-        ),
-        Span::styled(provider, Style::default().fg(pal.muted)),
-        Span::raw(" "),
-        chip,
-        Span::raw(" "),
-    ];
-    if app.is_zoomed(p.meta.id) {
-        title.push(Span::styled("ZOOM ", Style::default().fg(pal.working)));
-    }
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(if p.meta.ring.is_some() {
-            BorderType::Thick
-        } else {
-            border_type(app)
-        })
-        .border_style(Style::default().fg(color))
-        .title(Line::from(title))
-        .title(
-            Line::from(Span::styled(
-                if meter.is_empty() {
-                    String::new()
-                } else {
-                    format!(" {meter} ")
-                },
-                Style::default().fg(pal.muted),
-            ))
-            .right_aligned(),
-        );
-    f.render_widget(block, rect);
-    let ir = inner(rect);
-    if ir.height < 3 || ir.width < 8 {
+    draw_divider(f, app, rect);
+    draw_head(f, app, p, rect);
+    let body = app.pane_body(rect);
+    if body.height < 3 || body.width < 8 {
         return;
     }
+    let col = column(body);
     let empty = crate::chat::ChatUi::default();
     let ui = app.chats.get(&p.meta.id).unwrap_or(&empty);
     let draft_lines: Vec<String> = ui.draft.split('\n').map(chat_clean).collect();
     let draft_h = (draft_lines.len() as u16).clamp(1, 4);
-    let composer_h = (draft_h + 2).min(ir.height.saturating_sub(1));
+    let gap = u16::from(body.height >= 12);
+    let hint_h = u16::from(body.height >= 6);
+    let composer_h = (gap + draft_h + 1 + hint_h).min(body.height.saturating_sub(1));
     let chat_area = Rect {
-        height: ir.height - composer_h,
-        ..ir
+        height: body.height - composer_h,
+        ..col
     };
-    let comp = Rect {
-        y: ir.y + chat_area.height,
-        height: composer_h,
-        ..ir
+    let boxed = Rect {
+        y: chat_area.bottom() + gap,
+        height: (draft_h + 1).min(composer_h - gap),
+        ..col
     };
 
     let events = app
@@ -499,10 +506,16 @@ fn draw_agent_pane(f: &mut Frame, app: &App, p: &PaneView, rect: Rect) {
             Paragraph::new(Span::styled(
                 format!("Message {} to start.", chat::provider_name(&meta.provider)),
                 Style::default().fg(pal.muted),
-            )),
-            chat_area,
+            ))
+            .alignment(Alignment::Center),
+            Rect {
+                y: chat_area.y + chat_area.height / 2,
+                height: 1.min(chat_area.height),
+                ..chat_area
+            },
         );
     } else {
+        // A short conversation starts at the top.
         f.render_widget(Paragraph::new(shown), chat_area);
     }
     if scroll > 0 {
@@ -513,116 +526,142 @@ fn draw_agent_pane(f: &mut Frame, app: &App, p: &PaneView, rect: Rect) {
             ))
             .alignment(Alignment::Right),
             Rect {
-                y: chat_area.y + chat_area.height.saturating_sub(1),
+                y: chat_area.bottom().saturating_sub(1),
                 height: 1,
                 ..chat_area
             },
         );
     }
 
-    // The composer.
-    let sep = Line::from(Span::styled(
-        "─".repeat(comp.width as usize),
-        Style::default().fg(pal.border),
-    ));
+    // The input box: a bar in the colour of its state, no frame.
     let request = chat::open_request(meta).is_some();
     let answering = request && !ui.typing;
     let muted = Style::default().fg(pal.muted);
-    let mut cl = vec![sep];
+    let bar = if answering {
+        pal.attention
+    } else if meta.permission_mode == BYPASS {
+        pal.error
+    } else if meta.busy {
+        pal.working
+    } else if focused {
+        pal.accent
+    } else {
+        pal.border
+    };
+    let bar = Span::styled("┃ ", Style::default().fg(bar));
+    let text_w = (boxed.width as usize).saturating_sub(3);
+    let mut cl: Vec<Line> = vec![];
     if answering {
-        cl.push(Line::from(Span::styled(
-            "Answer the request above, or Tab to write to the agent instead.",
-            Style::default().fg(pal.attention),
-        )));
+        cl.push(Line::from(vec![
+            bar.clone(),
+            Span::styled(
+                trunc("Answer above, or Tab to write to the agent.", text_w),
+                Style::default().fg(pal.attention),
+            ),
+        ]));
     } else if ui.draft.is_empty() {
         let briefing = meta.brief.as_ref().is_some_and(|b| b.state != "ready");
+        let provider = chat::provider_name(&meta.provider);
         cl.push(Line::from(vec![
-            Span::styled("› ", Style::default().fg(pal.accent)),
+            bar.clone(),
             Span::styled(
-                if briefing {
-                    "Writing the handoff brief".to_string()
-                } else if meta.running {
-                    format!("Message {}", meta.provider)
-                } else {
-                    format!("Message {} (restarts it)", meta.provider)
-                },
+                trunc(
+                    &if briefing {
+                        "Writing the handoff brief".to_string()
+                    } else if meta.running {
+                        format!("Message {provider}")
+                    } else {
+                        format!("Message {provider} (restarts it)")
+                    },
+                    text_w,
+                ),
                 muted,
             ),
         ]));
     } else {
         let skip = draft_lines.len().saturating_sub(draft_h as usize);
-        for (n, l) in draft_lines.iter().skip(skip).enumerate() {
+        for l in draft_lines.iter().skip(skip) {
             cl.push(Line::from(vec![
-                Span::styled(
-                    if n == 0 && skip == 0 { "› " } else { "  " },
-                    Style::default().fg(pal.accent),
-                ),
-                Span::styled(l.clone(), Style::default().fg(pal.text)),
+                bar.clone(),
+                Span::styled(tail_of(l, text_w), Style::default().fg(pal.text)),
             ]));
         }
     }
-    let k = |s: &str| Span::styled(s.to_string(), Style::default().fg(pal.accent));
-    let pre = describe(&app.cfg.prefix);
-    let mut hint = vec![
-        chat::mode_chip(&meta.provider, &meta.permission_mode, pal),
-        Span::raw(" "),
-    ];
-    if answering {
-        hint.extend([
-            k("y"),
-            Span::styled(" allow ", muted),
-            k("n"),
-            Span::styled(" deny ", muted),
-            k("v"),
-            Span::styled(" full input", muted),
-        ]);
-    } else {
-        hint.extend([
-            k("enter"),
-            Span::styled(" send ", muted),
-            k("shift+tab"),
-            Span::styled(" mode ", muted),
-            k("↑"),
-            Span::styled(" tools ", muted),
-            k(&format!("{pre} m")),
-            Span::styled(" modes ", muted),
-            k(&format!("{pre} N")),
-            Span::styled(" new thread", muted),
-        ]);
-        if meta.busy {
-            hint.extend([Span::raw(" "), k("ctrl+c"), Span::styled(" stop", muted)]);
-        }
+    while cl.len() < draft_h as usize {
+        cl.push(Line::from(bar.clone()));
     }
-    let hint_y = comp.y + comp.height - 1;
-    f.render_widget(
-        Paragraph::new(cl),
-        Rect {
-            height: comp.height.saturating_sub(1),
-            ..comp
-        },
+    let model = meta
+        .picked_model
+        .as_deref()
+        .or(meta.model.as_deref())
+        .map(chat_clean)
+        .unwrap_or_else(|| "default model".into());
+    let effort = meta
+        .effort
+        .as_deref()
+        .map(|e| format!(" · {}", chat_clean(e)))
+        .unwrap_or_default();
+    let chip = chat::mode_chip(&meta.provider, &meta.permission_mode, pal);
+    let model = trunc(
+        &format!("{model}{effort}"),
+        text_w.saturating_sub(chip.width() + 1),
     );
+    cl.push(Line::from(vec![
+        bar.clone(),
+        Span::styled(model, Style::default().fg(pal.text2)),
+        Span::raw(" "),
+        chip,
+    ]));
     f.render_widget(
-        Paragraph::new(Line::from(hint)),
-        Rect {
-            y: hint_y,
-            height: 1,
-            ..comp
-        },
+        Paragraph::new(cl).style(Style::default().bg(pal.raised)),
+        boxed,
     );
-    let overlay_open = !matches!(app.overlay, Overlay::None);
+    if hint_h > 0 {
+        let pre = describe(&app.cfg.prefix);
+        let mut keys: Vec<(String, &str)> = if answering {
+            vec![
+                ("y".into(), "allow"),
+                ("n".into(), "deny"),
+                ("v".into(), "full input"),
+                ("tab".into(), "write"),
+            ]
+        } else {
+            vec![
+                ("enter".into(), "send"),
+                ("shift+tab".into(), "mode"),
+                ("/".into(), "commands"),
+                ("@".into(), "files"),
+                ("↑".into(), "tools"),
+                (format!("{pre} m"), "modes"),
+                (format!("{pre} N"), "new thread"),
+            ]
+        };
+        if meta.busy && !answering {
+            keys.insert(0, ("ctrl+c".into(), "stop"));
+        }
+        f.render_widget(
+            Paragraph::new(hints(pal, &keys, col.width as usize)),
+            Rect {
+                y: boxed.bottom(),
+                height: 1,
+                ..col
+            },
+        );
+    }
+    let overlay_open = !matches!(app.overlay, Overlay::None) || app.side_sel.is_some();
     if focused && !answering && !overlay_open {
         let last = draft_lines
             .last()
-            .map(|l| unicode_width::UnicodeWidthStr::width(l.as_str()))
+            .map(|l| unicode_width::UnicodeWidthStr::width(tail_of(l, text_w).as_str()))
             .unwrap_or(0);
-        let row = comp.y + draft_h.min(draft_lines.len() as u16).max(1);
-        let col = if ui.draft.is_empty() {
+        let row = boxed.y + draft_h.min(draft_lines.len() as u16).max(1) - 1;
+        let at = if ui.draft.is_empty() {
             2
         } else {
             2 + last as u16
         };
-        if col < comp.width {
-            f.set_cursor_position((comp.x + col, row));
+        if at < boxed.width && row < boxed.bottom() {
+            f.set_cursor_position((boxed.x + at, row));
         }
     }
 }
@@ -703,19 +742,45 @@ fn draw_home(f: &mut Frame, app: &App, area: Rect) {
         Paragraph::new(Span::styled(sub, muted)).wrap(Wrap { trim: true }),
     );
     y += sub_h + 1;
-    let focus = |n: usize| if h.field == n { pal.accent } else { pal.border };
-    let prompt: Vec<Line> = if h.prompt.is_empty() {
-        vec![Line::from(Span::styled(
-            "Describe the task. Shift+Enter for a new line.",
-            muted,
-        ))]
+    let bar = Span::styled(
+        "┃ ",
+        Style::default().fg(if h.mode == BYPASS {
+            pal.error
+        } else if h.field == 0 {
+            pal.accent
+        } else {
+            pal.border
+        }),
+    );
+    let text_w = (r.width as usize).saturating_sub(3);
+    let typed: Vec<Line> = if h.prompt.is_empty() {
+        vec![Line::from(vec![
+            bar.clone(),
+            Span::styled(
+                trunc("Describe the task. Shift+Enter for a new line.", text_w),
+                muted,
+            ),
+        ])]
     } else {
         let all: Vec<&str> = h.prompt.split('\n').collect();
         all[all.len().saturating_sub(lines_n as usize)..]
             .iter()
-            .map(|l| Line::from(Span::styled(chat_clean(l), Style::default().fg(pal.text))))
+            .map(|l| {
+                Line::from(vec![
+                    bar.clone(),
+                    Span::styled(
+                        tail_of(&chat_clean(l), text_w),
+                        Style::default().fg(pal.text),
+                    ),
+                ])
+            })
             .collect()
     };
+    let mut prompt = vec![Line::from(bar.clone())];
+    prompt.extend(typed);
+    while prompt.len() < lines_n as usize + 2 {
+        prompt.push(Line::from(bar.clone()));
+    }
     let pbox = Rect {
         y,
         height: lines_n + 2,
@@ -723,21 +788,20 @@ fn draw_home(f: &mut Frame, app: &App, area: Rect) {
     };
     if pbox.bottom() <= r.bottom() {
         f.render_widget(
-            Paragraph::new(prompt).wrap(Wrap { trim: false }).block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_type(BorderType::Rounded)
-                    .border_style(Style::default().fg(focus(0)))
-                    .style(Style::default().bg(pal.raised)),
-            ),
+            Paragraph::new(prompt).style(Style::default().bg(pal.raised)),
             pbox,
         );
-        if h.field == 0 && matches!(app.overlay, Overlay::None) {
+        if h.field == 0 && matches!(app.overlay, Overlay::None) && app.side_sel.is_none() {
             let last = h.prompt.split('\n').next_back().unwrap_or("");
             let n = h.prompt.split('\n').count().min(lines_n as usize) as u16;
-            let col = unicode_width::UnicodeWidthStr::width(chat_clean(last).as_str()) as u16;
+            let col = if h.prompt.is_empty() {
+                0
+            } else {
+                unicode_width::UnicodeWidthStr::width(tail_of(&chat_clean(last), text_w).as_str())
+                    as u16
+            };
             if col + 2 < pbox.width {
-                f.set_cursor_position((pbox.x + 1 + col, pbox.y + n.max(1)));
+                f.set_cursor_position((pbox.x + 2 + col, pbox.y + n.max(1)));
             }
         }
     }

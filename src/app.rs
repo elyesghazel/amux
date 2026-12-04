@@ -14,7 +14,7 @@ use ratatui::layout::Rect;
 use crate::config::{Config, Palette, shorten_path};
 use crate::event::AppEvent;
 use crate::keys::{self, KeySpec};
-use crate::layout::{self, Dir, PaneId, Split, inner};
+use crate::layout::{self, Dir, PaneId, Split};
 use crate::proto::{
     ClientMsg, Command, PaneMeta, PaneSize, ResizeReport, Resume, RingKind, ScheduleMeta,
     ServerMsg, Subscription, WatcherMeta, WorkspaceId, WorkspaceMeta,
@@ -565,7 +565,7 @@ impl App {
             .pane_rects
             .iter()
             .find(|(id, _)| *id == pane)
-            .map(|(_, r)| inner(*r))
+            .map(|(_, r)| self.pane_body(*r))
             .unwrap_or(self.main_area);
         let (rows, cols) = match split {
             Split::Horizontal => (rect.height, rect.width / 2),
@@ -627,6 +627,27 @@ impl App {
     }
 
     // ----- layout ----------------------------------------------------------
+
+    /// A pane's head line: its first row, less the divider to a right
+    /// neighbour.
+    pub fn pane_head(&self, rect: Rect) -> Rect {
+        let divider = u16::from(rect.right() < self.main_area.right());
+        Rect {
+            width: rect.width.saturating_sub(divider),
+            height: rect.height.min(1),
+            ..rect
+        }
+    }
+
+    /// What a pane shows below its head: the PTY's size.
+    pub fn pane_body(&self, rect: Rect) -> Rect {
+        let head = self.pane_head(rect);
+        Rect {
+            y: rect.y + head.height,
+            height: rect.height - head.height,
+            ..head
+        }
+    }
 
     pub fn layout(&mut self, area: Rect) {
         self.area = area;
@@ -702,7 +723,7 @@ impl App {
                 panes: rects
                     .iter()
                     .map(|(id, r)| {
-                        let ir = inner(*r);
+                        let ir = self.pane_body(*r);
                         PaneSize {
                             id: *id,
                             rows: ir.height.max(2),
@@ -1719,7 +1740,7 @@ impl App {
         }
         let hit = self.pane_rects.iter().find(|(_, r)| contains(r)).copied();
         let Some((id, rect)) = hit else { return };
-        let ir = inner(rect);
+        let ir = self.pane_body(rect);
         let in_inner = contains(&ir);
 
         if let MouseEventKind::Down(_) = m.kind

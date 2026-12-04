@@ -1,24 +1,24 @@
-╭ ⠋ parser fix · Claude  Ask  ─────────╮╭ shell ────────── /srv/app  fix-tests ╮
-│                                      ││                                      │
-│The test fails on empty input:        ││                                      │
-│                                      ││                                      │
-│• read parse.rs                       ││                                      │
-│• fix the guard                       ││                                      │
-│                                      ││                                      │
-│ rust                                 ││                                      │
-│ if input.is_empty() { return None; } ││                                      │
-│                                      ││                                      │
-││ file     │ change │                 ││                                      │
-│├──────────┼────────┤                 ││                                      │
-││ parse.rs │ guard  │                 ││                                      │
-│                                      ││                                      │
-│  ✓ Read src/parse.rs                 ││                                      │
-│  ✓ Edited src/parse.rs +3 -1         ││                                      │
-│  ⠋ Ran cargo test parser             ││                                      │
-│                                      ││                                      │
-│⠋ Working · 12s · Ran cargo test par… ││                                      │
-│──────────────────────────────────────││                                      │
-│› Message claude                      ││                                      │
-│ Ask  enter send shift+tab mode ↑ tool││                                      │
-╰──────────────────────────────────────╯╰──────────────────────────────────────╯
+▌⠋ parser fix · Claude ─ ctx 21% · $0… │ ⠋ shell ──────── ⎇ fix-tests  /srv/app
+                                       │
+  rust                                 │
+  if input.is_empty() { return None;   │
+  }                                    │
+                                       │
+ │ file     │ change │                 │
+ ├──────────┼────────┤                 │
+ │ parse.rs │ guard  │                 │
+                                       │
+   ✓ Read src/parse.rs                 │
+   ✓ Edited src/parse.rs +3 …          │
+     - a                               │
+     + b                               │
+     + c                               │
+     + d                               │
+   ⠋ Ran cargo test parser             │
+                                       │
+ ⠋ Working · 12s · Ran cargo test pa…  │
+                                       │
+ ┃ Message Claude                      │
+ ┃ default model  Ask                  │
+  ctrl+c stop  enter send              │
  ● devbox                                         ⠋ 1  ● 0 need you  ✓ 0  12:00

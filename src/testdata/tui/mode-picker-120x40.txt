@@ -1,40 +1,40 @@
- ◯ perch           ^K search │╭ ⠋ parser fix · Claude  Ask  ──────────────╮╭ shell ─────────────── /srv/app  fix-tests ╮
-                             ││› Fix the failing parser test              ││                                           │
- + New task            C-b o ││                                           ││                                           │
-                             ││Plan                                       ││                                           │
- Needs you                   ││                                           ││                                           │
-   Nothing needs you         ││The test fails on empty input:             ││                                           │
-                             ││                                           ││                                           │
- Workspaces                  ││• read parse.rs                            ││                                           │
- ▾ app                       ││• fix the guard                            ││                                           │
-▌  ⠋ app           fix-tests ││                                           ││                                           │
-   ⠋ parser fix              ││ rust                                      ││                                           │
-   ⠋ shell                   ││ if input.is_empty() { return None; }      ││                                           │
-                             ││                                           ││                                           │
- Rooms                       │││ file     │ change │                      ││                                           │
-   @mention a profil╭ Permission mode ─────────────────────────────────────────────────────────────╮                   │
-                    │ Ask           Ask before edits and commands ✓                                │                   │
-                    │ Accept edits  Edits run, commands still ask                                  │                   │
-                    │ Plan          Reads and plans, changes nothing                               │                   │
-                    │ Auto          Claude's classifier allows safe tools, asks for risky ones     │                   │
-                    │──────────────────────────────────────────────────────────────────────────────│                   │
-                    │ ⚠ Bypass      Runs every tool without asking                                 │                   │
-                    │                                                                              │                   │
-                    │Shift+Tab cycles Ask, Accept edits, Plan, Auto. Bypass only from here.        │                   │
-                    │                                                                              │                   │
-                    │                                                                              │                   │
-                    ╰──────────────────────────────────────────────────────────────────────────────╯                   │
-                             ││                                           ││                                           │
-                             ││                                           ││                                           │
-                             ││                                           ││                                           │
-                             ││                                           ││                                           │
-                             ││                                           ││                                           │
-                             ││                                           ││                                           │
-                             ││                                           ││                                           │
-                             ││                                           ││                                           │
-                             ││                                           ││                                           │
-                             ││───────────────────────────────────────────││                                           │
-                             ││› Message claude                           ││                                           │
- Watchers                    ││ Ask  enter send shift+tab mode ↑ tools C-b││                                           │
-   None yet                  │╰───────────────────────────────────────────╯╰───────────────────────────────────────────╯
+ ◯ perch           ^K search │▌⠋ parser fix · Claude ─ ctx 21% · $0.31 ·… │ ⠋ shell ───────────── ⎇ fix-tests  /srv/app
+                             │ › Fix the failing parser test              │
+ + New task            C-b o │                                            │
+                             │ Plan                                       │
+ Needs you                   │                                            │
+   Nothing needs you         │ The test fails on empty input:             │
+                             │                                            │
+ Workspaces                  │ • read parse.rs                            │
+ ▾ app                       │ • fix the guard                            │
+▌  ⠋ app           fix-tests │                                            │
+   ⠋ parser fix              │  rust                                      │
+   ⠋ shell                   │  if input.is_empty() { return None; }      │
+                             │                                            │
+ Rooms                       │ │ file     │ change │                      │
+   @mention a profil╭ Permission mode ─────────────────────────────────────────────────────────────╮
+                    │ Ask           Ask before edits and commands ✓                                │
+                    │ Accept edits  Edits run, commands still ask                                  │
+                    │ Plan          Reads and plans, changes nothing                               │
+                    │ Auto          Claude's classifier allows safe tools, asks for risky ones     │
+                    │──────────────────────────────────────────────────────────────────────────────│
+                    │ ⚠ Bypass      Runs every tool without asking                                 │
+                    │                                                                              │
+                    │Shift+Tab cycles Ask, Accept edits, Plan, Auto. Bypass only from here.        │
+                    │                                                                              │
+                    │                                                                              │
+                    ╰──────────────────────────────────────────────────────────────────────────────╯
+                             │                                            │
+                             │                                            │
+                             │                                            │
+                             │                                            │
+                             │                                            │
+                             │                                            │
+                             │                                            │
+                             │                                            │
+                             │                                            │
+                             │                                            │
+                             │ ┃ Message Claude                           │
+ Watchers                    │ ┃ default model  Ask                       │
+   None yet                  │  ctrl+c stop  enter send  shift+tab mode   │
  ● devbox          connected │                                                            ⠋ 1  ● 0 need you  ✓ 0  12:00

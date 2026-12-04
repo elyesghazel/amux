@@ -11,11 +11,11 @@
  Rooms                       │     It starts in the folder below. You can close the terminal, it keeps running on
    @mention a profile        │     devbox.
                              │
-                             │     ╭──────────────────────────────────────────────────────────────────────────────╮
-                             │     │Describe the task. Shift+Enter for a new line.                                │
-                             │     │                                                                              │
-                             │     │                                                                              │
-                             │     ╰──────────────────────────────────────────────────────────────────────────────╯
+                             │     ┃
+                             │     ┃ Describe the task. Shift+Enter for a new line.
+                             │     ┃
+                             │     ┃
+                             │     ┃
                              │      ⌂ /srv/app   Claude default model    Ask
                              │
                              │     enter start  tab next field  shift+tab mode

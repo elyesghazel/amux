@@ -1,40 +1,40 @@
- ◯ perch           ^K search │┏ ● parser fix · Claude  Ask  ━━━━━━━━━━━━━━┓╭ ○ Ada · Claude  Ask  ─────────────────────╮
-                             │┃› Fix the failing parser test              ┃│Message Claude to start.                   │
- + New task            C-b o │┃                                           ┃│                                           │
-                             │┃Plan                                       ┃│                                           │
- Needs you                   │┃                                           ┃│                                           │
- ● parser fix                │┃The test fails on empty input:             ┃│                                           │
- ● review comments   1 waits │┃                                           ┃│                                           │
-                             │┃• read parse.rs                            ┃│                                           │
- Workspaces                  │┃• fix the guard                            ┃│                                           │
- ▾ app                       │┃                                           ┃│                                           │
-▌  ● app           fix-tests │┃ rust                                      ┃│                                           │
-     Bash wants to run       │┃ if input.is_empty() { return None; }      ┃│                                           │
-   ● parser fix              │┃                                           ┃│                                           │
-     ↳ ○ Ada                 │┃│ file     │ change │                      ┃│                                           │
-                             │┃├──────────┼────────┤                      ┃│                                           │
- Rooms                       │┃│ parse.rs │ guard  │                      ┃│                                           │
-   ● parser fix         @ada │┃                                           ┃│                                           │
-                             │┃  ✓ Read src/parse.rs                      ┃│                                           │
-                             │┃  ✓ Edited src/parse.rs +3 -1              ┃│                                           │
-                             │┃  ✓ Ran cargo test parser ok               ┃│                                           │
-                             │┃                                           ┃│                                           │
-                             │┃╭─ [1] Bash wants to run ────────────────╮ ┃│                                           │
-                             │┃│ echo step 0                            │ ┃│                                           │
-                             │┃│ the agent's description: Run the       │ ┃│                                           │
-                             │┃│ migration                              │ ┃│                                           │
-                             │┃│                                        │ ┃│                                           │
-                             │┃│ y allow  a always: allow Bash(echo:*)  │ ┃│                                           │
-                             │┃│ (session)  n deny  tab write instead   │ ┃│                                           │
-                             │┃╰────────────────────────────────────────╯ ┃│                                           │
-                             │┃                                           ┃│                                           │
-                             │┃                                           ┃│                                           │
-                             │┃                                           ┃│                                           │
-                             │┃                                           ┃│                                           │
-                             │┃                                           ┃│                                           │
-                             │┃                                           ┃│                                           │
- Watchers                    │┃───────────────────────────────────────────┃│───────────────────────────────────────────│
- ● review comments   1 waits │┃Answer the request above, or Tab to write t┃│› Message claude                           │
- ○ morning digest next 12:00 │┃ Ask  y allow n deny v full input          ┃│ Ask  enter send shift+tab mode ↑ tools C-b│
- ✓ nightly te… ran 06:00, ok │┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰───────────────────────────────────────────╯
+ ◯ perch           ^K search │▌● parser fix · Claude · 1 agent ─ Bash wa… │ ○ ↳ Ada · Claude ─ ctx 21% · $0.31 · 4m 12s
+                             │ › Fix the failing parser test              │
+ + New task            C-b o │                                            │
+                             │ Plan                                       │
+ Needs you                   │                                            │
+ ● parser fix                │ The test fails on empty input:             │
+ ● review comments   1 waits │                                            │
+                             │ • read parse.rs                            │
+ Workspaces                  │ • fix the guard                            │
+ ▾ app                       │                                            │
+▌  ● app           fix-tests │  rust                                      │
+     Bash wants to run       │  if input.is_empty() { return None; }      │
+   ● parser fix              │                                            │
+     ↳ ○ Ada                 │ │ file     │ change │                      │
+                             │ ├──────────┼────────┤                      │
+ Rooms                       │ │ parse.rs │ guard  │                      │
+   ● parser fix         @ada │                                            │
+                             │   ✓ Read src/parse.rs                      │
+                             │   ✓ Edited src/parse.rs +3 -1              │          Message Claude to start.
+                             │     - a                                    │
+                             │     + b                                    │
+                             │     + c                                    │
+                             │     + d                                    │
+                             │   ✓ Ran cargo test parser ok               │
+                             │                                            │
+                             │ ╭─ [1] Bash wants to run ───────────────╮  │
+                             │ │ echo step 0                           │  │
+                             │ │ the agent's description: Run the      │  │
+                             │ │ migration                             │  │
+                             │ │                                       │  │
+                             │ │ y allow  a always: allow Bash(echo:*) │  │
+                             │ │ (session)  n deny  tab write instead  │  │
+                             │ ╰───────────────────────────────────────╯  │
+                             │                                            │
+                             │                                            │
+ Watchers                    │                                            │
+ ● review comments   1 waits │ ┃ Answer above, or Tab to write to the a…  │ ┃ Message Claude
+ ○ morning digest next 12:00 │ ┃ sonnet · high  Ask                       │ ┃ default model  Ask
+ ✓ nightly te… ran 06:00, ok │  y allow  n deny  v full input  tab write  │  enter send  shift+tab mode  / commands
  ● devbox          connected │                                                ○ 0  ● 1 need you  ✓ 0  C-b u jump  12:00

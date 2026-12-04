@@ -357,6 +357,120 @@ pub fn tool_label(name: &str, input: &Value) -> String {
     }
 }
 
+/// Diff lines a folded edit row shows before Enter opens the rest.
+pub const DIFF_LINES: usize = 8;
+/// The most diff lines an opened row draws.
+const DIFF_MAX: usize = 400;
+
+/// One line of an inline diff: `+`, `-`, ` ` (context) or `@` (a file or
+/// hunk heading), and its text, safe to draw.
+pub type DiffLine = (char, String);
+
+/// What changed from `old` to `new`: the lines between what both ends share,
+/// with one line of context around them.
+fn changed(old: &str, new: &str, out: &mut Vec<DiffLine>) {
+    // Nothing is no lines, not one empty one.
+    let split = |s: &str| if s.is_empty() { vec![] } else { clean_lines(s) };
+    let (old, new) = (split(old), split(new));
+    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let tail = old[head..]
+        .iter()
+        .rev()
+        .zip(new[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    if head > 0 {
+        out.push((' ', old[head - 1].clone()));
+    }
+    out.extend(old[head..old.len() - tail].iter().map(|l| ('-', l.clone())));
+    out.extend(new[head..new.len() - tail].iter().map(|l| ('+', l.clone())));
+    if tail > 0 {
+        out.push((' ', old[old.len() - tail].clone()));
+    }
+}
+
+/// The diff an edit tool's own input describes: Claude's Edit, MultiEdit and
+/// Write, Codex's `apply_patch` and an ACP agent's diffs. Empty for other
+/// tools.
+pub fn diff_lines(name: &str, input: &Value) -> Vec<DiffLine> {
+    let mut out = vec![];
+    let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let heading = |path: &Value| ('@', clean(path.as_str().unwrap_or("?")));
+    match name {
+        "Edit" => changed(
+            &text(&input["old_string"]),
+            &text(&input["new_string"]),
+            &mut out,
+        ),
+        "MultiEdit" => {
+            for e in input["edits"].as_array().into_iter().flatten() {
+                changed(&text(&e["old_string"]), &text(&e["new_string"]), &mut out);
+            }
+        }
+        "Write" => changed("", &text(&input["content"]), &mut out),
+        "apply_patch" => {
+            let changes = input["changes"].as_array().cloned().unwrap_or_default();
+            for c in &changes {
+                out.push(heading(&c["path"]));
+                let kind = c["kind"]["type"].as_str().unwrap_or("");
+                for l in clean_lines(&text(&c["diff"])) {
+                    out.push(match (kind, l.chars().next()) {
+                        // A new or removed file comes as its content.
+                        ("add", _) => ('+', l),
+                        ("delete", _) => ('-', l),
+                        (_, Some(m @ ('+' | '-' | ' '))) => (m, l[1..].to_string()),
+                        _ => ('@', l),
+                    });
+                }
+            }
+        }
+        _ => {
+            let diffs = input["diff"].as_array().cloned().unwrap_or_default();
+            for d in &diffs {
+                out.push(heading(&d["path"]));
+                changed(&text(&d["oldText"]), &text(&d["newText"]), &mut out);
+            }
+        }
+    }
+    out
+}
+
+/// The diff under a tool row: the first lines folded, all of them opened.
+fn diff_rows(diff: &[DiffLine], open: bool, w: usize, pal: &Palette) -> Vec<Line<'static>> {
+    let limit = if open { DIFF_MAX } else { DIFF_LINES };
+    let muted = Style::default().fg(pal.muted);
+    let mut out: Vec<Line> = diff
+        .iter()
+        .take(limit)
+        .map(|(mark, text)| {
+            let (lead, st) = match mark {
+                '+' => ("+ ", Style::default().fg(pal.done)),
+                '-' => ("- ", Style::default().fg(pal.error)),
+                '@' => ("  ", muted.add_modifier(Modifier::BOLD)),
+                _ => ("  ", muted),
+            };
+            let text = text.replace('\t', "    ");
+            Line::from(vec![
+                Span::raw("    "),
+                Span::styled(lead, st),
+                Span::styled(crate::ui::trunc(&text, w.saturating_sub(7)), st),
+            ])
+        })
+        .collect();
+    if diff.len() > limit {
+        let more = diff.len() - limit;
+        out.push(Line::from(Span::styled(
+            if open {
+                format!("    … {more} more lines")
+            } else {
+                format!("    … {more} more lines: ↑ picks the row, enter opens it")
+            },
+            muted,
+        )));
+    }
+    out
+}
+
 fn pretty(v: &Value) -> Vec<String> {
     clean_lines(&serde_json::to_string_pretty(v).unwrap_or_default())
 }
@@ -523,9 +637,16 @@ pub fn render(
                     ),
                 ];
                 out.push(Line::from(row));
+                // Edits show their diff in place; a failed one shows why
+                // when opened.
+                let diff = diff_lines(name, input);
+                if !diff.is_empty() {
+                    out.extend(diff_rows(&diff, open_row, w, pal));
+                }
                 if open_row {
                     let bar = vec![Span::styled("    │ ", Style::default().fg(pal.border))];
-                    for l in pretty(input) {
+                    // The diff above already says what an edit's input does.
+                    for l in pretty(input).into_iter().filter(|_| diff.is_empty()) {
                         out.extend(wrap(
                             vec![Span::styled(l, muted)],
                             w,
@@ -1014,6 +1135,37 @@ mod tests {
         ui.full.insert("r1".into());
         assert!(!shows_all(&p, None, &ui));
         assert!(shows_all(&p, Some(&ev(json!({"command": "ls"}))), &ui));
+    }
+
+    #[test]
+    fn edits_show_what_changed_with_one_line_of_context() {
+        let d = diff_lines(
+            "Edit",
+            &json!({"old_string": "a\nb\nc\nd", "new_string": "a\nb\nC\u{001b}[2J\nd"}),
+        );
+        assert_eq!(
+            d,
+            [
+                (' ', "b".to_string()),
+                ('-', "c".to_string()),
+                ('+', "C<U+001B>[2J".to_string()),
+                (' ', "d".to_string()),
+            ]
+        );
+        let patch = diff_lines(
+            "apply_patch",
+            &json!({"changes": [
+                {"path": "a.rs", "kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n-x\n+y"},
+                {"path": "n.rs", "kind": {"type": "add"}, "diff": "-not a removal"},
+            ]}),
+        );
+        assert_eq!(patch.iter().map(|l| l.0).collect::<String>(), "@@-+@+");
+        let acp = diff_lines(
+            "edit",
+            &json!({"diff": [{"path": "p", "oldText": null, "newText": "new"}]}),
+        );
+        assert_eq!(acp[1], ('+', "new".to_string()));
+        assert!(diff_lines("Bash", &json!({"command": "ls"})).is_empty());
     }
 
     #[test]

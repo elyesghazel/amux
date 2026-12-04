@@ -1,24 +1,24 @@
- ◯ perch           ^K search │━━━━━━━━━┓╭ ○ Ada · Claude  Ask  ────────────────╮
-                             │         ┃│Message Claude to start.              │
- + New task            C-b o │         ┃│                                      │
-                             │         ┃│                                      │
- Needs you                   │         ┃│                                      │
- ● parser fix                │         ┃│                                      │
- ● review comments   1 waits │         ┃│                                      │
-                             │         ┃│                                      │
- Workspaces                  │         ┃│                                      │
- ▾ app                       │         ┃│                                      │
-▌  ● app           fix-tests │───────╮ ┃│                                      │
-     Bash wants to run       │       │ ┃│                                      │
-   ● parser fix              │n the  │ ┃│                                      │
-     ↳ ○ Ada                 │       │ ┃│                                      │
-                             │       │ ┃│                                      │
- Rooms                       │       │ ┃│                                      │
-   ● parser fix         @ada │eny    │ ┃│                                      │
-                             │       │ ┃│                                      │
- Watchers                    │───────╯ ┃│                                      │
- ● review comments   1 waits │─────────┃│──────────────────────────────────────│
- ○ morning digest next 12:00 │Tab to wr┃│› Message claude                      │
- ✓ nightly te… ran 06:00, ok │nput     ┃│ Ask  enter send shift+tab mode ↑ tool│
- ● devbox          connected │━━━━━━━━━┛╰──────────────────────────────────────╯
+ ◯ perch           ^K search │nt ──────│ ○ ↳ Ada · Claude ─ ctx 21% · $0.31 · …
+                             │         │
+ + New task            C-b o │         │
+                             │         │
+ Needs you                   │         │
+ ● parser fix                │         │
+ ● review comments   1 waits │         │
+                             │         │
+ Workspaces                  │         │
+ ▾ app                       │         │
+▌  ● app           fix-tests │──────╮  │        Message Claude to start.
+     Bash wants to run       │      │  │
+   ● parser fix              │n the │  │
+     ↳ ○ Ada                 │      │  │
+                             │      │  │
+ Rooms                       │      │  │
+   ● parser fix         @ada │eny   │  │
+                             │      │  │
+ Watchers                    │──────╯  │
+ ● review comments   1 waits │         │
+ ○ morning digest next 12:00 │te to …  │ ┃ Message Claude
+ ✓ nightly te… ran 06:00, ok │         │ ┃ default model  Ask
+ ● devbox          connected │t        │  enter send  shift+tab mode
  ● devbox                             ○ 0  ● 1 need you  ✓ 0  C-b u jump  12:00
