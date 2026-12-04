@@ -113,6 +113,12 @@ perch mention 3 @reviewer "check the last commit"
 
 The first mention starts a Claude session next to that thread, in its folder, and later ones go to the same session, also after the pane was closed or perch restarted. Every thread has its own session per profile. The file is read again at every start; a session whose profile is gone or invalid does not start. Profiles run on Claude only.
 
+**Watchers** are in **Schedules** in the web client. Start with **New watcher** or turn a plain-language description into an editable draft with **Describe a watcher**. Choose a GitHub issue, review comment, CI failure, Maildir message, native webhook, cron schedule or file change as the source. Set the agent preset, working folder, prompt template, filters and run limits before enabling the watcher.
+
+GitHub and Maildir watchers require an author allowlist. Maildir watchers always ask before starting. The default **Ask in inbox** setting shows the complete prompt for each matching item. For a GitHub pull request, select **Open pull request** and use a local checkout of the watched repository. The agent commits in a separate worktree. With **Ask before publishing** enabled, the inbox shows the proposed result before perch pushes that commit. GitHub polling and publishing use the daemon user's authenticated `gh`.
+
+A webhook watcher shows its secret when created or rotated. Send JSON to `POST /hook/<id>` on the daemon using either `X-Hub-Signature-256: sha256=<HMAC>` (SHA-256 over the raw body with the secret) or an `Authorization: Bearer <secret>` header. Keep the secret on the sender and use TLS when sending it across a network.
+
 ## Rings
 
 A ring goes up when:
