@@ -35,6 +35,7 @@ pub struct Config {
     pub agents: AgentsConfig,
     pub schedules: ScheduleConfig,
     pub server: ServerConfig,
+    pub dictation: DictationConfig,
     pub worktrees: WorktreesConfig,
     pub theme: Theme,
     pub presets: Vec<Preset>,
@@ -120,6 +121,37 @@ impl Default for ServerConfig {
             remote: None,
             tailscale: None,
             tailscale_https_port: 443,
+        }
+    }
+}
+
+/// Dictation (#63): speech to text on the daemon's host. Read at daemon start,
+/// and only from this file: no client can change what runs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DictationConfig {
+    pub enabled: bool,
+    /// The speech engine as an argument list (never run through a shell). It
+    /// gets `{audio}` (a 16 kHz mono WAV), `{model}` (the model file), `{size}`
+    /// and `{language}` filled in, and prints the text. Empty: `whisper-cli`
+    /// from whisper.cpp.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub command: Vec<String>,
+    /// Where `ggml-<size>.bin` Whisper models lie. Unset:
+    /// `~/.local/share/perch/whisper`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub models_dir: Option<PathBuf>,
+    /// The longest recording taken, in seconds (at most 600).
+    pub max_seconds: u64,
+}
+
+impl Default for DictationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            command: Vec::new(),
+            models_dir: None,
+            max_seconds: 300,
         }
     }
 }
@@ -381,6 +413,7 @@ impl Default for Config {
             agents: AgentsConfig::default(),
             schedules: ScheduleConfig::default(),
             server: ServerConfig::default(),
+            dictation: DictationConfig::default(),
             worktrees: WorktreesConfig::default(),
             theme: Theme::default(),
             presets: vec![

@@ -8,6 +8,7 @@ mod claude;
 mod client;
 mod continuation;
 mod cron;
+mod dictation;
 mod files;
 mod handoff;
 mod listen;
@@ -163,7 +164,11 @@ fn serve_at(
     // Bound the PTY-to-actor handoff as well. If the parser falls behind, the
     // reader waits for the actor, whose socket handoffs are all nonblocking.
     let (events, rx) = mpsc::sync_channel(64);
-    let files = Arc::new(files::Files::new(&cfg.server));
+    let scratch = socket.with_file_name(format!("dictation-{env}"));
+    let files = Arc::new(
+        files::Files::new(&cfg.server)
+            .with_dictation(dictation::Dictation::open(&cfg.dictation, scratch)),
+    );
     let mut shared = listen::Shared {
         files: Arc::clone(&files),
         events: events.clone(),

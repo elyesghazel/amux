@@ -33,6 +33,7 @@ use crate::transport::Stream;
 
 use super::ServerEvent;
 use super::agent::{invisible, visible};
+use super::dictation::Dictation;
 use super::remote::{self, Head, Remote};
 
 /// The request target every file transfer starts with.
@@ -77,11 +78,11 @@ pub struct AgentFolder {
 pub struct Refusal {
     pub status: u16,
     pub message: String,
-    drain: u64,
+    pub(super) drain: u64,
 }
 
 impl Refusal {
-    fn new(status: u16, message: impl Into<String>) -> Self {
+    pub(super) fn new(status: u16, message: impl Into<String>) -> Self {
         Self {
             status,
             message: message.into(),
@@ -642,6 +643,8 @@ pub struct Files {
     guard: Guard,
     running: Mutex<HashMap<String, usize>>,
     stopping: AtomicBool,
+    /// Dictation (#63) shares the listeners' transfer rules.
+    pub(super) dictation: Dictation,
 }
 
 /// One of the running transfers, released on drop.
@@ -670,7 +673,14 @@ impl Files {
             guard: Guard::system(),
             running: Mutex::new(HashMap::new()),
             stopping: AtomicBool::new(false),
+            dictation: Dictation::default(),
         }
+    }
+
+    /// Also take recordings for dictation.
+    pub fn with_dictation(mut self, dictation: Dictation) -> Self {
+        self.dictation = dictation;
+        self
     }
 
     /// The daemon is going away: running transfers end at their next poll.
@@ -701,56 +711,11 @@ impl Files {
 
     /// Check who asks and what for. Nothing is read from disk here.
     pub fn parse(&self, head: &[u8], peer: Peer) -> Checked<Request> {
-        let bad = |why: &str| Refusal::new(400, why);
-        let head = std::str::from_utf8(head).map_err(|_| bad("bad request"))?;
-        let mut lines = head.split("\r\n");
-        let mut first = lines.next().unwrap_or_default().split(' ');
-        let (method, target, version) = (first.next(), first.next(), first.next());
-        let (Some(method), Some(target)) = (method, target) else {
-            return Err(bad("bad request"));
-        };
-        if first.next().is_some() || !version.is_some_and(|v| v.starts_with("HTTP/1.")) {
-            return Err(bad("bad request"));
-        }
-        let mut headers = Vec::new();
-        for line in lines.filter(|line| !line.is_empty()) {
-            let (name, value) = line.split_once(':').ok_or_else(|| bad("bad header"))?;
-            headers.push((name.trim(), value.trim()));
-        }
-        let only = |wanted: &str| -> Checked<Option<&str>> {
-            let mut found = headers
-                .iter()
-                .filter(|(name, _)| name.eq_ignore_ascii_case(wanted))
-                .map(|(_, value)| *value);
-            match (found.next(), found.next()) {
-                (value, None) => Ok(value),
-                _ => Err(Refusal::new(400, format!("repeated {wanted} header"))),
-            }
-        };
-        let writes = method == "PUT";
-        let device = match peer {
-            Peer::Local { in_pane: true } => {
-                return Err(Refusal::new(403, IN_PANE));
-            }
-            Peer::Local { in_pane: false } => None,
-            Peer::Remote(remote) => {
-                let site = only("sec-fetch-site")?;
-                let checked = Head::from_pairs(headers.iter().copied())
-                    .and_then(|head| remote.check_files(&head, writes, site));
-                Some(checked.map_err(refused)?.id)
-            }
-        };
+        let head = request_head(head)?;
+        let (method, target) = (head.method, head.target);
+        let device = authorize(&head, method == "PUT", peer)?;
         // Everything below is for an authenticated client only.
-        let length = only("content-length")?
-            .map(|value| {
-                value
-                    .bytes()
-                    .all(|c| c.is_ascii_digit())
-                    .then(|| value.parse::<u64>().ok())
-                    .flatten()
-                    .ok_or_else(|| bad("bad content length"))
-            })
-            .transpose()?;
+        let length = head.content_length()?;
         let drain = length
             .unwrap_or(0)
             .min(self.upload_limit.max(1024 * 1024).saturating_mul(4));
@@ -758,12 +723,13 @@ impl Files {
             refusal.drain = drain;
             refusal
         };
-        let chunked = only("transfer-encoding")?.is_some();
+        let chunked = head.only("transfer-encoding")?.is_some();
         let (pane, op) = self
             .operation(method, target, length, chunked)
             .map_err(authenticated)?;
-        let expect_continue =
-            only("expect")?.is_some_and(|value| value.eq_ignore_ascii_case("100-continue"));
+        let expect_continue = head
+            .only("expect")?
+            .is_some_and(|value| value.eq_ignore_ascii_case("100-continue"));
         Ok(Request {
             pane,
             op,
@@ -842,6 +808,79 @@ impl Files {
     }
 }
 
+/// A request head split into its parts, not yet authorized.
+pub(super) struct RequestHead<'a> {
+    pub method: &'a str,
+    pub target: &'a str,
+    headers: Vec<(&'a str, &'a str)>,
+}
+
+impl<'a> RequestHead<'a> {
+    /// A header that may appear once at most.
+    pub fn only(&self, wanted: &str) -> Checked<Option<&'a str>> {
+        let mut found = self
+            .headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case(wanted))
+            .map(|(_, value)| *value);
+        match (found.next(), found.next()) {
+            (value, None) => Ok(value),
+            _ => Err(Refusal::new(400, format!("repeated {wanted} header"))),
+        }
+    }
+
+    pub fn content_length(&self) -> Checked<Option<u64>> {
+        self.only("content-length")?
+            .map(|value| {
+                value
+                    .bytes()
+                    .all(|c| c.is_ascii_digit())
+                    .then(|| value.parse::<u64>().ok())
+                    .flatten()
+                    .ok_or_else(|| Refusal::new(400, "bad content length"))
+            })
+            .transpose()
+    }
+}
+
+pub(super) fn request_head(head: &[u8]) -> Checked<RequestHead<'_>> {
+    let bad = |why: &str| Refusal::new(400, why);
+    let head = std::str::from_utf8(head).map_err(|_| bad("bad request"))?;
+    let mut lines = head.split("\r\n");
+    let mut first = lines.next().unwrap_or_default().split(' ');
+    let (method, target, version) = (first.next(), first.next(), first.next());
+    let (Some(method), Some(target)) = (method, target) else {
+        return Err(bad("bad request"));
+    };
+    if first.next().is_some() || !version.is_some_and(|v| v.starts_with("HTTP/1.")) {
+        return Err(bad("bad request"));
+    }
+    let mut headers = Vec::new();
+    for line in lines.filter(|line| !line.is_empty()) {
+        let (name, value) = line.split_once(':').ok_or_else(|| bad("bad header"))?;
+        headers.push((name.trim(), value.trim()));
+    }
+    Ok(RequestHead {
+        method,
+        target,
+        headers,
+    })
+}
+
+/// Who may go on: the device that asked, or `None` for the local user.
+pub(super) fn authorize(head: &RequestHead, writes: bool, peer: Peer) -> Checked<Option<String>> {
+    match peer {
+        Peer::Local { in_pane: true } => Err(Refusal::new(403, IN_PANE)),
+        Peer::Local { in_pane: false } => Ok(None),
+        Peer::Remote(remote) => {
+            let site = head.only("sec-fetch-site")?;
+            let checked = Head::from_pairs(head.headers.iter().copied())
+                .and_then(|parsed| remote.check_files(&parsed, writes, site));
+            Ok(Some(checked.map_err(refused)?.id))
+        }
+    }
+}
+
 const IN_PANE: &str = "refused inside a perch pane: a process a pane started must not move files \
      through the daemon";
 
@@ -890,7 +929,7 @@ pub fn handles(head: &[u8]) -> bool {
 }
 
 /// `a=1&b=x%20y`. `None` for a malformed or repeated parameter.
-fn parse_query(query: &str) -> Option<HashMap<String, String>> {
+pub(super) fn parse_query(query: &str) -> Option<HashMap<String, String>> {
     let mut params = HashMap::new();
     for pair in query.split('&').filter(|pair| !pair.is_empty()) {
         let (key, value) = pair.split_once('=')?;
@@ -970,7 +1009,7 @@ fn disposition(path: &str) -> String {
     )
 }
 
-fn json_response(status: u16, body: &Value) -> Vec<u8> {
+pub(super) fn json_response(status: u16, body: &Value) -> Vec<u8> {
     let body = body.to_string();
     format!(
         "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
@@ -998,7 +1037,7 @@ fn download_head(path: &str, length: u64) -> Vec<u8> {
 
 /// A connection in the middle of a transfer: every blocking call returns after
 /// [`POLL`] so the limits below are looked at.
-struct Link<'a> {
+pub(super) struct Link<'a> {
     conn: Stream,
     files: &'a Files,
     alive: &'a dyn Fn() -> bool,
@@ -1008,7 +1047,11 @@ struct Link<'a> {
 }
 
 impl<'a> Link<'a> {
-    fn new(conn: Stream, files: &'a Files, alive: &'a dyn Fn() -> bool) -> io::Result<Self> {
+    pub(super) fn new(
+        conn: Stream,
+        files: &'a Files,
+        alive: &'a dyn Fn() -> bool,
+    ) -> io::Result<Self> {
         conn.set_read_timeout(Some(POLL))?;
         conn.set_write_timeout(Some(POLL))?;
         let now = Instant::now();
@@ -1042,7 +1085,28 @@ impl<'a> Link<'a> {
         Err(io::Error::new(io::ErrorKind::TimedOut, why))
     }
 
-    fn receive(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+    pub(super) fn into_conn(self) -> Stream {
+        self.conn
+    }
+
+    /// While nothing is due from the client: fail when the transfer's limits
+    /// are up (a stall aside) or the client closed the connection.
+    pub(super) fn waiting(&mut self) -> io::Result<()> {
+        self.moved = Instant::now();
+        self.check()?;
+        let mut byte = [0u8; 1];
+        match self.conn.read(&mut byte) {
+            Ok(0) => Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "the client went away",
+            )),
+            Ok(_) => Ok(()),
+            Err(error) if retry(&error) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) fn receive(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
             self.check()?;
             match self.conn.read(buf) {
@@ -1062,7 +1126,7 @@ impl<'a> Link<'a> {
         }
     }
 
-    fn send(&mut self, mut bytes: &[u8]) -> io::Result<()> {
+    pub(super) fn send(&mut self, mut bytes: &[u8]) -> io::Result<()> {
         while !bytes.is_empty() {
             self.check()?;
             match self.conn.write(bytes) {

@@ -27,6 +27,7 @@ use crate::proto::{ClientMsg, NotifyMsg, PROTOCOL_VERSION, Request, ServerMsg};
 use crate::transport::{self, HANDSHAKE_TIMEOUT, Stream};
 
 use super::client::{CLIENT_TIMEOUT, Client};
+use super::dictation;
 use super::files::{self, Files, Peer, Refusal};
 use super::remote::{self, Auth, Head, Remote};
 use super::remote_access::{self, Caller, RemoteAccess};
@@ -498,6 +499,29 @@ fn serve_files(
     )?)
 }
 
+/// Dictation (#63) from a TCP peer, under the same pre-auth rules as a file
+/// transfer. The Unix socket doesn't serve it.
+fn serve_dictation(
+    stream: TcpStream,
+    ticket: Ticket,
+    head: &[u8],
+    rest: &[u8],
+    shared: &Shared,
+    remote: &Remote,
+) -> Result<()> {
+    let conn = Stream::Tcp(stream);
+    let request = match dictation::parse(&shared.files, head, Peer::Remote(remote)) {
+        Ok(request) => request,
+        Err(refusal) => return Ok(files::refuse(conn, rest.len(), refusal)?),
+    };
+    if !ticket.release() {
+        return Ok(());
+    }
+    let device = request.device.clone();
+    let alive = || remote.active(&device);
+    Ok(dictation::run(&shared.files, conn, request, rest, &alive)?)
+}
+
 fn serve_tcp(
     stream: TcpStream,
     ticket: Ticket,
@@ -518,6 +542,9 @@ fn serve_tcp(
             ticket.head_read();
             if files::handles(&head) {
                 return serve_files(stream, ticket, &head, &rest, shared, remote);
+            }
+            if dictation::handles(&head) {
+                return serve_dictation(stream, ticket, &head, &rest, shared, remote);
             }
             if head.starts_with(b"P") {
                 stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;

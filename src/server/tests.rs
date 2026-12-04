@@ -941,6 +941,7 @@ mod tcp {
 
     const KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
 
+    mod dictation;
     mod files;
     mod remote;
 
