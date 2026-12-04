@@ -148,7 +148,10 @@ for line in sys.stdin:
                 "codexErrorInfo": "usageLimitExceeded", "additionalDetails": None},
                 "startedAt": 1, "completedAt": 2, "durationMs": 5}}})
             continue
-        if word == "meter":
+        if text.startswith("[perch] handoff brief"):
+            record({"brief": True})
+            finish(turn, "Continue: fake codex task\n## Goal\nKeep going.\n## Done\nnothing yet")
+        elif word == "meter":
             token_usage(turn, int(text.split()[1]))
             finish(turn, "metered")
         elif word in ("compact", "compact-quiet"):

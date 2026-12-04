@@ -6,8 +6,11 @@
 # that claims to reset at N and refuses every later prompt too, each time
 # reporting a reset S seconds later (default 0: a stale resetsAt); "meter N"
 # reports a context of N tokens and "compact" compacts, both in the message
-# shapes of Claude Code 2.1's SDK; anything else is echoed.
-import json, os, sys, uuid
+# shapes of Claude Code 2.1's SDK; perch's handoff brief prompt gets a brief
+# (FAKE_BRIEF=tool asks for a tool first, =html writes markup and a bidi
+# override, =empty writes nothing; FAKE_BRIEF_DELAY waits that many seconds
+# before answering); anything else is echoed.
+import json, os, sys, time, uuid
 
 args = sys.argv[1:]
 def arg(flag):
@@ -48,9 +51,35 @@ def usage(model, read, parent=None):
              "input_tokens": 4, "cache_creation_input_tokens": 1000,
              "cache_read_input_tokens": read, "output_tokens": 50}}})
 
+BRIEF = """Continue: fake timing diagram
+## Goal
+Exhaust overlay and PDF export for the timing diagram, mm stays default.
+## Done
+exhaust arc behind showExhaust (a3f91c2), PDF export A4 + Letter (c42e9a8). 17/17 tests pass.
+## Decisions
+unit setting is app-wide; inches only as a toggle.
+## Open
+PDF export is slow on diagrams with more than 6 ports.
+## Files
+src/components/TimingDiagram.tsx, src/lib/export.ts
+## Branch
+port-diagram from main, 3 ahead.
+## Pitfalls
+old saves have no exhaust field, keep the guard."""
+HTML_BRIEF = ("Continue: <img src=x onerror=alert(1)> <script>alert(2)</script>\n"
+              "## Goal\nrm -rf ~ #\u202etxt.exe\n## Done\n<b>bold</b>")
+
+def brief():
+    delay = float(os.environ.get("FAKE_BRIEF_DELAY") or 0)
+    if delay:
+        time.sleep(delay)
+    kind = os.environ.get("FAKE_BRIEF", "")
+    finish({"html": HTML_BRIEF, "empty": ""}.get(kind, BRIEF))
+
 pending = {}
 count = 0
 stuck = None
+brief_tool = False
 for line in sys.stdin:
     message = json.loads(line)
     kind = message.get("type")
@@ -72,6 +101,7 @@ for line in sys.stdin:
             out({"type": "control_response", "response": {"subtype": "success",
                  "request_id": message["request_id"], "response": {}}})
         elif request["subtype"] == "interrupt":
+            record({"interrupt": True})
             out({"type": "control_response", "response": {"subtype": "success",
                  "request_id": message["request_id"], "response": {}}})
     elif kind == "user":
@@ -153,6 +183,22 @@ for line in sys.stdin:
                 out({"type": "assistant", "session_id": session,
                      "message": {"content": [{"type": "text", "text": f"line {i}"}]}})
             finish("flooded")
+        elif text.startswith("[perch] handoff brief"):
+            record({"brief": True})
+            if os.environ.get("FAKE_BRIEF") == "tool":
+                # Asks to run a tool in the brief turn: perch denies it.
+                count += 1
+                command = {"command": "touch brief-tool", "description": "Look around"}
+                out({"type": "assistant", "session_id": session, "message": {"content": [
+                    {"type": "tool_use", "id": f"toolu_{count}", "name": "Bash", "input": command}]}})
+                request_id = f"req-{uuid.uuid4()}"
+                pending[request_id] = (f"toolu_{count}", "brief-tool")
+                brief_tool = True
+                out({"type": "control_request", "request_id": request_id, "request": {
+                    "subtype": "can_use_tool", "tool_name": "Bash", "input": command,
+                    "tool_use_id": f"toolu_{count}"}})
+            else:
+                brief()
         elif text.startswith("[perch]"):
             finish("echo: " + text[:60])  # a handoff transcript
         else:
@@ -173,4 +219,8 @@ for line in sys.stdin:
             out({"type": "user", "session_id": session, "message": {"content": [
                 {"type": "tool_result", "tool_use_id": tool_use,
                  "content": decision.get("message", "denied"), "is_error": True}]}})
-            finish("DENIED")
+            if brief_tool:
+                brief_tool = False
+                brief()
+            else:
+                finish("DENIED")
