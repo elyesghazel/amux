@@ -2063,21 +2063,25 @@ kbd {
     border-left: 1px solid var(--line);
   }
 }
-/* The plan panel (#46): a bar over the top of the chat that opens into the
- * list; docked as a column beside the chat when there is room for both. */
+/* The plan panel (#46): a row above the chat that opens into the list;
+ * docked as a column beside the chat when there is room for both. */
+.chat-surface:has(> .plan-panel) {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.chat-surface:has(> .plan-panel) > .chat {
+  grid-area: 2 / 1;
+}
+.chat-surface:has(> .plan-panel) > .file-preview {
+  grid-row: 1 / 3;
+}
 .chat-surface > .plan-panel {
   grid-area: 1 / 1;
-  align-self: start;
-  z-index: 3;
-  margin: 0.5rem 0.75rem 0;
-  max-height: calc(100% - 1rem);
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: var(--float);
-  border: 1px solid var(--line-2);
-  border-radius: var(--r);
-  box-shadow: var(--shadow);
+  max-height: 45vh;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--line);
   font-size: var(--fs-s);
 }
 .chat-surface:has(> .file-preview) > .plan-panel {
@@ -2088,7 +2092,7 @@ kbd {
   align-items: center;
   gap: 0.5rem;
   min-height: var(--row);
-  padding: 0.25rem 0.625rem;
+  padding: 0.25rem 0.75rem;
   background: none;
   border: 0;
   color: var(--text);
@@ -2126,7 +2130,7 @@ kbd {
   display: none;
   min-height: 0;
   overflow: auto;
-  padding: 0 0.625rem 0.5rem;
+  padding: 0 0.75rem 0.5rem;
 }
 .plan-panel.open .plan-body {
   display: block;
@@ -2202,17 +2206,15 @@ kbd {
   margin: 0.5rem 0 0;
 }
 @container (min-width: 50rem) {
+  .chat-surface:has(> .plan-panel):not(:has(> .file-preview)) > .chat {
+    grid-area: 1 / 1 / 3 / 2;
+  }
   .chat-surface:not(:has(> .file-preview)) > .plan-panel {
-    grid-area: 1 / 2;
-    align-self: stretch;
+    grid-area: 1 / 2 / 3 / 3;
     width: min(30cqw, 18rem);
     max-height: none;
-    margin: 0;
-    border: 0;
+    border-bottom: 0;
     border-left: 1px solid var(--line);
-    border-radius: 0;
-    box-shadow: none;
-    background: var(--chrome);
   }
   .chat-surface:not(:has(> .file-preview)) > .plan-panel .plan-head {
     cursor: default;
