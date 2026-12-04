@@ -698,6 +698,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn view_devices_cannot_install_dictation() {
+        use crate::proto::Request;
+        for req in [
+            Request::DictationSetup,
+            Request::DictationInstall {
+                model: "tiny".into(),
+                confirm: None,
+            },
+            Request::DictationCancel,
+            Request::DictationRemove {
+                model: "tiny".into(),
+            },
+        ] {
+            let message = ClientMsg::Request { id: 1, req };
+            assert!(Scope::View.check(access(&message)).is_err());
+            assert!(Scope::Full.check(access(&message)).is_ok());
+        }
+    }
+
+    #[test]
     fn answering_an_agent_needs_the_command_scope() {
         let answer = ClientMsg::Cmd {
             id: 1,
