@@ -7049,3 +7049,17 @@ input[type="radio"] {
 .dict-offer {
   margin-left: 0.5rem;
 }
+/* A long model name never widens the settings on a phone. */
+.set-opts {
+  grid-template-columns: minmax(0, 1fr);
+}
+.set-opt,
+.set-opt > div,
+.set-sub {
+  min-width: 0;
+}
+.set-sub select,
+.dict-act select {
+  max-width: 100%;
+  min-width: 0;
+}
