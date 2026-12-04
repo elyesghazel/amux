@@ -156,11 +156,10 @@ impl Server {
         }
     }
 
-    /// The private folder next to the socket.
-    pub(super) fn runtime_dir(&self) -> PathBuf {
-        self.socket
-            .parent()
-            .map_or_else(|| PathBuf::from("."), Into::into)
+    /// This daemon's folder for the persona files of its profile sessions
+    /// (#34), in the private runtime dir next to the socket.
+    pub(super) fn prompt_dir(&self) -> PathBuf {
+        super::profiles::prompt_dir(&self.socket)
     }
 
     pub(super) fn next_pane(&self) -> PaneId {

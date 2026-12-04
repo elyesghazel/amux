@@ -144,6 +144,9 @@ fn serve_at(
     };
     ipc::ensure_socket_dir(&socket)?;
     let lifetime_lock = ipc::lock(&socket.with_extension("serve.lock"), true)?;
+    // Persona files of a daemon that was killed (#34); the lock makes this
+    // the only daemon on the socket.
+    let _ = std::fs::remove_dir_all(profiles::prompt_dir(&socket));
     // Before any pane starts: orphans of pane processes come back to the
     // daemon, so the pane check still sees a process that detached (#68).
     if let Err(error) = reaper::enable() {

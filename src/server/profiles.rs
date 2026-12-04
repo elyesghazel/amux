@@ -1,9 +1,9 @@
 //! Reusable Claude personas configured by the account that runs the daemon.
 
-use std::fs::OpenOptions;
+use std::fs::{DirBuilder, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -16,6 +16,11 @@ use super::agent::{AgentPane, MAX_PROMPT, new_agent_id};
 use super::state::Server;
 
 const MAX_PROFILE_BYTES: usize = 64 * 1024;
+
+/// Where the daemon on `socket` keeps persona files.
+pub(super) fn prompt_dir(socket: &Path) -> PathBuf {
+    socket.with_extension("prompts")
+}
 
 /// Links an open profile session to the stable ID of its host thread.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -141,6 +146,10 @@ impl Profile {
     /// command line is visible to other users of the machine.
     pub fn launch(&self, runtime: &Path, argv: &mut Vec<String>) -> Result<NamedTempFile, String> {
         let write_prompt = || -> std::io::Result<NamedTempFile> {
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(runtime)?;
             let mut file = tempfile::Builder::new()
                 .prefix("profile-prompt-")
                 .tempfile_in(runtime)?;
@@ -299,8 +308,6 @@ impl Server {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use serde_json::Value;
 
     use super::*;

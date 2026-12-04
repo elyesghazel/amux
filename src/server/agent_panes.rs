@@ -328,7 +328,7 @@ impl Server {
         let created_ms = self.wall_ms();
         agent.links.last_activity_ms = Some(created_ms);
         agent.continue_at = self.cfg.agents.continue_at();
-        let runtime = self.runtime_dir();
+        let runtime = self.prompt_dir();
         let mut env = self.agent_env(id, parent);
         let (allocation, warning) = self.worktree_environment(agent.spec.cwd.as_deref(), &mut env);
         agent.start_with_profile(
@@ -581,7 +581,7 @@ impl Server {
             }
             None => None,
         };
-        let runtime = self.runtime_dir();
+        let runtime = self.prompt_dir();
         let agent = self.agent_mut(pane)?;
         agent.spec.project_settings = trusted;
         if let Some((profile, binding, preset_model)) = &profile {

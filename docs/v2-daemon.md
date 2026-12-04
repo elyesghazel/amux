@@ -433,7 +433,7 @@ only that agent.
     first Claude preset. The binding is `{thread: agent id, handle}` in `agents.profile` (store v8).
     A closed profile session's row is kept after its 30 days of history are dropped; `agents purge --all`
     forgets it. `AgentMeta.profile?:{handle, name, avatar?}`.
-  - `instructions` and `memory` go into a 0600 file in the runtime dir, passed with
+  - `instructions` and `memory` go into a 0600 file in `<socket>.prompts/` (0700, emptied at daemon start), passed with
     `--append-system-prompt-file` (never on the command line or the wire) and removed with the process.
     `tools` becomes `--tools` plus `--strict-mcp-config`. The file is read at every start; without a valid
     profile the session does not start, so a restart never drops its limits. It cannot be handed off to
