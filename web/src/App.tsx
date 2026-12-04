@@ -1057,6 +1057,10 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
       run: () => show("search"),
     },
     { id: "settings", icon: "sliders" as const, group: "Settings", label: "Settings", opens: true, run: () => setDialog("settings") },
+    { id: "memory", icon: "search" as const, group: "Settings", label: "Memory", opens: true, run: () => {
+      setSettingsAt("memory");
+      setDialog("settings");
+    } },
     {
       id: "remote-setup", icon: "globe" as const,
       group: "Settings",
