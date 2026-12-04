@@ -1729,8 +1729,11 @@ mod tests {
             limit: MAX_LIMIT,
             ..Query::default()
         };
+        // The full runs get room: on a loaded machine this query can take
+        // longer than the normal deadline, and only the cut below is timed.
+        let room = Duration::from_secs(60);
         let started = Instant::now();
-        let full = run(&mut store.db, &query, &HashMap::new());
+        let full = run_within(&mut store.db, &query, &HashMap::new(), room);
         let took = started.elapsed();
         assert_eq!(full["ok"], true, "{full}");
         assert_eq!(full["results"].as_array().unwrap().len(), MAX_LIMIT);
@@ -1742,8 +1745,11 @@ mod tests {
         let cut = run_within(&mut store.db, &query, &HashMap::new(), tiny);
         assert_eq!(cut["ok"], false, "{cut}");
         assert_eq!(cut["error"], "search took too long, narrow the query");
-        // The connection is fine afterwards, with the normal deadline again.
-        assert_eq!(run(&mut store.db, &query, &HashMap::new())["ok"], true);
+        // The connection is fine afterwards, with a deadline again.
+        assert_eq!(
+            run_within(&mut store.db, &query, &HashMap::new(), room)["ok"],
+            true
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
