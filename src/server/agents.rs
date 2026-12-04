@@ -63,6 +63,8 @@ impl Server {
             | Request::Providers
             | Request::ProviderSet { .. }
             | Request::ProviderAccountAdd { .. }
+            | Request::ProviderSuggest
+            | Request::ProviderInstall { .. }
             | Request::NotifyStatus
             | Request::PushSubscribe { .. }
             | Request::PushUnsubscribe { .. }
@@ -223,6 +225,9 @@ impl Server {
                 Err(e) => err(format!("{e:#}")),
             },
             Request::Providers => err("providers requires an attached client"),
+            Request::ProviderSuggest | Request::ProviderInstall { .. } => {
+                err("installing providers requires an attached client")
+            }
             Request::ProviderSet { preset, change } => match self.provider_set(&preset, change) {
                 Ok(()) => json!({ "ok": true }),
                 Err(e) => err(format!("{e:#}")),

@@ -13,6 +13,7 @@ mod cron;
 mod dictation;
 mod files;
 mod handoff;
+mod install;
 mod listen;
 mod memory;
 mod peer;
@@ -100,6 +101,8 @@ enum ServerEvent {
     SearchDone(ClientId, u64, Value),
     /// The setup checks of a client's request finished (#35).
     SetupDone(ClientId, u64, serde_json::Value),
+    /// A provider download was checked and unpacked, or failed (#79).
+    ProviderFetched(ClientId, u64, Box<install::Plan>, Result<String, String>),
 }
 
 /// `local` is the auto-started daemon, which never opens TCP.
@@ -402,6 +405,31 @@ fn run(
                 } => server.providers_status(id, request),
                 ClientMsg::Request {
                     id: request,
+                    req: Request::ProviderSuggest,
+                } => server.provider_suggest(id, request),
+                ClientMsg::Request {
+                    id: request,
+                    req:
+                        Request::ProviderInstall {
+                            package,
+                            runtime,
+                            model,
+                            base_url,
+                            confirm,
+                        },
+                } => server.provider_install(
+                    id,
+                    request,
+                    install::InstallAsk {
+                        package,
+                        runtime,
+                        model,
+                        base_url,
+                    },
+                    confirm,
+                ),
+                ClientMsg::Request {
+                    id: request,
                     req: Request::Memory(req),
                 } => {
                     let result = server.memory_request(id, req);
@@ -484,6 +512,9 @@ fn run(
             }
             Ok(ServerEvent::Connector(call, reply)) => {
                 let _ = reply.send(server.connector_call(call));
+            }
+            Ok(ServerEvent::ProviderFetched(client, request, plan, result)) => {
+                server.provider_fetched(client, request, &plan, result)
             }
             Ok(ServerEvent::ConnectorRevoked(client)) => server.connector_revoked(&client),
             Ok(ServerEvent::Request(Request::Search(search), reply)) => {

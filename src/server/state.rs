@@ -112,6 +112,8 @@ pub(super) struct Server {
     pub(super) worktree_envs: super::worktree_env::WorktreeEnvironments,
     /// A setup check is running (#35): one at a time.
     pub(super) setup_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The vetted packages and runtime addresses (#79).
+    pub(crate) installer: super::install::Installer,
     pub(super) profile_dir: PathBuf,
     /// Agent turns each room has left before it waits for the user (#36), by
     /// the thread's agent id. Memory only: after a restart a room waits.
@@ -174,6 +176,7 @@ impl Server {
             worktree_conflicts_running: false,
             worktree_envs: Default::default(),
             setup_busy: Default::default(),
+            installer: Default::default(),
             profile_dir: crate::config::config_dir().join("profiles"),
             rooms: Default::default(),
             config_file,

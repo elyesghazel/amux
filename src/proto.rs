@@ -1314,6 +1314,25 @@ pub enum Request {
         from: String,
         name: String,
     },
+    /// Local model runtimes and agent CLIs on this machine, and the vetted
+    /// packages that fit (#79). Attached clients only; refused in a pane.
+    ProviderSuggest,
+    /// Install a vetted package (#79). Without `confirm` the reply is the
+    /// plan (URL, pinned hash, folder, exact commands, preset) and its hash;
+    /// sending that hash back as `confirm` runs exactly that plan.
+    ProviderInstall {
+        package: String,
+        /// `ollama`, `lmstudio` or `openai` (with `base_url`) to point the
+        /// agent at a local or own model.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        runtime: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirm: Option<String>,
+    },
     /// The Web Push key, how many phones are subscribed and the ntfy topic
     /// (#35). The ntfy token itself is never sent back.
     NotifyStatus,
@@ -1415,6 +1434,8 @@ impl Request {
                 | Request::Providers
                 | Request::ProviderSet { .. }
                 | Request::ProviderAccountAdd { .. }
+                | Request::ProviderSuggest
+                | Request::ProviderInstall { .. }
                 | Request::NotifyStatus
                 | Request::PushSubscribe { .. }
                 | Request::PushUnsubscribe { .. }
