@@ -6367,6 +6367,44 @@ input[type="radio"] {
   flex-basis: 100%;
 }
 
+/* Suggested providers and their install plan (#79). */
+.prov-suggest {
+  display: grid;
+  gap: 0.5rem;
+}
+.prov-suggest h4 {
+  margin: 0;
+  font-size: var(--fs-s);
+  color: var(--text-2);
+}
+.prov-plan {
+  display: grid;
+  gap: 0.375rem;
+  padding: 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  min-width: 0;
+}
+.prov-plan pre {
+  margin: 0;
+  padding: 0.5rem;
+  max-height: 14rem;
+  overflow: auto;
+  font-size: var(--fs-s);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--inset);
+  font-family: var(--f-mono);
+  border-radius: var(--r);
+}
+.prov-plan code {
+  overflow-wrap: anywhere;
+}
+.prov-done {
+  color: var(--ok);
+  overflow-wrap: anywhere;
+}
+
 /* Model and effort picker (#77). */
 .effort-row {
   display: flex;

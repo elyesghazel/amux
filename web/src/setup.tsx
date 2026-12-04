@@ -15,6 +15,7 @@ import type {
   Request,
   SetupStatus,
 } from "./protocol";
+import { SuggestedProviders } from "./provider-install";
 import { Qr, RemoteSetup, useRemote } from "./remote";
 import { leaveRemoteWarning, pairOffer, shareablePairUrl, type RemoteChoice } from "./remote-pair";
 
@@ -106,10 +107,14 @@ function Foot({
 
 function Accounts({
   setup,
+  request,
+  live,
   onSignIn,
   onNext,
 }: {
   setup: ReturnType<typeof useSetupStatus>;
+  request: Ask;
+  live: boolean;
   onSignIn(target: Target): void;
   onNext(): void;
 }) {
@@ -155,6 +160,7 @@ function Accounts({
           {checking ? "Checking..." : "Check again"}
         </button>
       </div>
+      <SuggestedProviders request={request} live={live} />
       <Foot onNext={onNext} />
     </div>
   );
@@ -704,7 +710,7 @@ export function SetupWizard({
               {signInError}
             </p>
           )}
-          {step === 0 && <Accounts setup={setup} onSignIn={(t) => void signIn(t)} onNext={next} />}
+          {step === 0 && <Accounts setup={setup} request={request} live={live} onSignIn={(t) => void signIn(t)} onNext={next} />}
           {step === 1 && (
             <RemoteSetup
               request={request}

@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { Icon, ProviderMark } from "./icons";
+import { SuggestedProviders } from "./provider-install";
 import type {
   ProviderCard,
   ProviderChange,
@@ -85,6 +86,7 @@ export function ProvidersSettings({
         signing in happens in a terminal pane with the CLI&apos;s own login, so
         perch never sees the token.
       </p>
+      <SuggestedProviders request={request} live={live} onInstalled={() => void check()} />
       {!cards && (
         <p className="muted small">{error ?? "Checking this machine..."}</p>
       )}

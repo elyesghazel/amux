@@ -390,6 +390,15 @@ export type Request =
   | { op: "providers" }
   | ({ op: "provider_set"; preset: string } & ProviderChange)
   | { op: "provider_account_add"; from: string; name: string }
+  | { op: "provider_suggest" }
+  | {
+      op: "provider_install";
+      package: string;
+      runtime?: string;
+      model?: string;
+      base_url?: string;
+      confirm?: string;
+    }
   | { op: "setup_defaults"; preset: string; model?: string; mode?: string }
   | { op: "notify_status" }
   | { op: "push_subscribe"; endpoint: string; p256dh: string; auth: string }
@@ -719,6 +728,38 @@ export interface ProviderCard {
   signed_in: boolean | null;
   plan: string | null;
   error: string | null;
+}
+
+/** `provider_suggest` (#79): local runtimes and vetted packages. */
+export interface ProviderSuggest {
+  ok: true;
+  runtimes: { id: string; name: string; base_url: string; models: string[] }[];
+  packages: ProviderPackage[];
+  clis: Record<string, boolean>;
+}
+
+export interface ProviderPackage {
+  package: string;
+  name: string;
+  version: string;
+  url: string;
+  sha256: string;
+  installed: { version: string; sha256: string } | null;
+  suggested: boolean;
+  runtime: string | null;
+  model: string | null;
+  reason: string;
+}
+
+/** The daemon's install plan (#79), shown before anything runs. */
+export interface InstallPlan {
+  artifact: { package: string; name: string; version: string; url: string; sha256: string };
+  folder: string;
+  program: string;
+  commands: string[][];
+  preset: string;
+  preset_command: string[];
+  agent_config: [string, unknown] | null;
 }
 
 export interface ProviderChange {
