@@ -426,7 +426,8 @@ only that agent.
   worktree it works in.
 - Agent profiles (#34): `profiles/<handle>.toml` in the config folder (`name`, `avatar?`, `model?`,
   `instructions`, `tools?`, `memory?`; handle `[a-z][a-z0-9-]*`, a regular file of at most 64 KiB, no
-  symlink, no unknown field). It is trusted like `config.toml`; parse errors never quote it.
+  symlink, no unknown field). It must belong to the daemon user with permissions `0600` or stricter.
+  It is trusted like `config.toml`; parse errors never quote it.
   - `request{ProfileMention{thread, handle, text}}` (`perch mention`; full scope, refused from inside a
     pane) sends `text` to the profile's session of that thread: the open pane, else the closed one brought
     back (same agent id, history and `--resume`), else a new Claude pane in the thread's folder from the
@@ -439,9 +440,11 @@ only that agent.
     profile the session does not start, so a restart never drops its limits. It cannot be handed off to
     another provider. Folder trust and permission modes are those of any agent. A profile with `tools` does
     not start from a preset whose command has `--tools`, `--agents` or `--plugin-dir`. A session that can't
-    be saved with its binding is not started, and the daemon does not open a store of a newer version.
-  - Limits: a perch from before store v8 ignores the binding and would resume such a session as a plain
-    agent. "Continue in new thread" from a profile session starts a plain agent, as the person picks it.
+    be saved with its binding is not started. The row carries a provider marker that older daemons
+    reject on restore. Perch chooses a new Claude session UUID or resumes the bound ID. It refuses
+    preset session-selection flags and stops the process if Claude reports the wrong ID.
+    Profile panes accept prompts from full-scope clients outside panes on every input path.
+  - "Continue in new thread" from a profile session starts a plain agent, as the person picks it.
     User-level Claude settings (hooks, plugins) still load.
 - Config: a preset with `agent = "claude"` (plus optional `model`, `permission_mode`) starts an agent pane
   wherever a preset is used (`new_workspace`, `split`, `perch spawn --preset`). The default config has
@@ -1021,6 +1024,11 @@ The daemon is a remote shell. One auth or Origin bug means remote code execution
   - Scopes: `full` and `view`.
   - Not from inside a pane: on Linux the daemon reads the requester's pid (`SO_PEERCRED`) and refuses `pair` and `devices revoke` when that process or an ancestor (walking `/proc/<pid>/stat` up to pid 1, at most 128 hops) is a process a pane started, when it is in the session such a process leads, or when the daemon started it (pane check above: a process that detaches with `setsid` is adopted by the daemon and still caught). Unreadable `/proc` entries fail closed. The error says to run `perch pair` from a shell outside perch; `perch devices ls` stays allowed. This stops an agent minting a network credential by running `perch pair`, not one that gets a program outside perch to run it (`systemd-run --user`); like the pane token, it is a guardrail, not a sandbox. Other platforms skip the check.
 - **Origin and Host checks:** always check `Origin` against the daemon's own origin plus the Tauri origins (WebSocket upgrades are not covered by CORS), and check `Host` against an allowlist (against DNS rebinding).
+- **TCP pane check on Linux (#34):** authenticated full-scope WebSockets check the actual loopback
+  socket's kernel UID and owning processes, regardless of `Host` or proxy headers. A same-UID socket
+  held by a pane process and any unverified socket are refused for outside-pane operations. A socket
+  owned by another UID (for example the system Tailscale service) has regular device privileges.
+  Pairing and remote settings still require a direct same-UID connection outside panes.
 - `Tailscale-User-Login` may be logged, and is trusted only when the peer is 127.0.0.1 behind `tailscale serve`. It never replaces the token.
 - **Permission modes (#62):** Bypass runs every tool without asking, so picking a mode is agent control: a
   command (full scope), refused from inside a pane on the WebSocket (`SO_PEERCRED` walk), absent from the

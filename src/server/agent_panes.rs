@@ -627,13 +627,16 @@ impl Server {
         json!({"kind": "notice", "level": "warn", "text": text})
     }
 
-    /// Refuse a prompt from inside a pane when `pane` runs Claude in Auto or
-    /// Bypass (#62): those agents run tools without asking, so only a client
-    /// outside every pane may tell them what to do.
-    pub(super) fn refuse_elevated(&self, pane: PaneId) -> Result<(), String> {
+    /// Profiles and Claude in Auto or Bypass take prompts from outside panes.
+    pub(super) fn check_in_pane_prompt(&self, pane: PaneId) -> Result<(), String> {
         let Some(agent) = self.panes.get(&pane).and_then(|p| p.agent.as_deref()) else {
             return Ok(());
         };
+        if agent.profile.is_some() {
+            return Err(format!(
+                "pane {pane} is a profile session: only a client outside perch's panes may prompt it"
+            ));
+        }
         let spec = &agent.spec;
         if spec.provider == "codex"
             || !agent::ELEVATED_MODES.contains(&spec.permission_mode.as_str())
@@ -866,6 +869,13 @@ impl Server {
     /// Keys typed into an agent pane from a terminal client.
     /// `outside`: the client runs outside every pane and may answer.
     pub(super) fn agent_typed(&mut self, pane: PaneId, bytes: &[u8], outside: bool) {
+        if !outside && let Err(error) = self.check_in_pane_prompt(pane) {
+            self.agent_emit(
+                pane,
+                vec![json!({"kind": "notice", "level": "error", "text": error})],
+            );
+            return;
+        }
         let Ok(agent) = self.active_agent_mut(pane) else {
             return;
         };
@@ -873,9 +883,6 @@ impl Server {
             let result = match typed {
                 Typed::Prompt(text) => match self.typed_answer(pane, &text, outside) {
                     Some(result) => result,
-                    None if !outside => self
-                        .refuse_elevated(pane)
-                        .and_then(|()| self.agent_prompt(pane, &text)),
                     None => self.agent_prompt(pane, &text),
                 },
                 Typed::Interrupt => self.agent_interrupt(pane),
@@ -1022,6 +1029,23 @@ impl Server {
             return;
         }
         agent.line_handled();
+        if let Line::Json(message) = &line
+            && agent.profile.is_some()
+            && !agent.profile_session_matches(message)
+        {
+            agent.kill();
+            agent.generation += 1;
+            let generation = agent.generation;
+            self.agent_emit(
+                pane,
+                vec![json!({
+                    "kind": "notice", "level": "error",
+                    "text": "Claude reported a different or missing profile session ID.",
+                })],
+            );
+            self.agent_exited(pane, generation);
+            return;
+        }
         let before = (agent.busy, agent.pending.len(), agent.session_id.clone());
         let meters = agent.meters.clone();
         let events = match line {

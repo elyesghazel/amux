@@ -2,7 +2,7 @@
 
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,46 @@ use super::state::Server;
 const MAX_PROFILE_BYTES: usize = 64 * 1024;
 
 /// Preset arguments that could give a profile with a tool list more tools.
-const WIDENING_FLAGS: &[&str] = &["--tools", "--agents", "--plugin-dir"];
+const WIDENING_FLAGS: &[&str] = &[
+    "--tools",
+    "--agent",
+    "--agents",
+    "--plugin-dir",
+    "--plugin-url",
+    "--channels",
+    "--chrome",
+];
+const SESSION_FLAGS: &[&str] = &[
+    "--continue",
+    "--resume",
+    "--session-id",
+    "--fork-session",
+    "--resume-session-at",
+    "--no-session-persistence",
+    "--cloud",
+    "--teleport",
+    "--attach",
+    "--",
+    "-c",
+    "-r",
+];
+
+/// Claude requires an RFC 4122 UUID for a new conversation.
+pub(super) fn new_session_id() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|error| format!("no random bytes: {error}"))?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    ))
+}
 
 /// Where the daemon on `socket` keeps persona files.
 pub(super) fn prompt_dir(socket: &Path) -> PathBuf {
@@ -89,12 +128,16 @@ impl Profile {
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(dir.join(format!("{handle}.toml")))
             .map_err(|error| format!("opening profile @{handle}: {error}"))?;
-        if !file
+        let metadata = file
             .metadata()
-            .map_err(|error| format!("checking profile @{handle}: {error}"))?
-            .is_file()
-        {
+            .map_err(|error| format!("checking profile @{handle}: {error}"))?;
+        if !metadata.is_file() {
             return Err(format!("profile @{handle} must be a regular file"));
+        }
+        if metadata.uid() != crate::ipc::uid() || metadata.mode() & 0o077 != 0 {
+            return Err(format!(
+                "profile @{handle} must be owned by the daemon user with mode 0600 or stricter"
+            ));
         }
         let mut bytes = Vec::new();
         (&mut file)
@@ -145,6 +188,27 @@ impl Profile {
         }
     }
 
+    pub fn validate_program(&self, program: &[String]) -> Result<(), String> {
+        for arg in program.iter().skip(1) {
+            let flag = arg.split_once('=').map_or(arg.as_str(), |(flag, _)| flag);
+            let short_session_flag = flag.strip_prefix('-').is_some_and(|short| {
+                !short.starts_with('-') && (short.contains('c') || short.contains('r'))
+            });
+            if SESSION_FLAGS.contains(&flag) || short_session_flag {
+                return Err(
+                    "perch selects the session for a profile; remove session flags from the preset"
+                        .into(),
+                );
+            }
+            if self.tools.is_some() && WIDENING_FLAGS.contains(&flag) {
+                return Err(format!(
+                    "the preset's command has {flag}, which could widen a profile's tools"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Keep the persona text in a private file for the child to read. A
     /// command line is visible to other users of the machine.
     pub fn launch(&self, runtime: &Path, argv: &mut Vec<String>) -> Result<NamedTempFile, String> {
@@ -163,16 +227,6 @@ impl Profile {
             }
             Ok(file)
         };
-        if self.tools.is_some()
-            && let Some(flag) = argv.iter().find_map(|arg| {
-                let flag = arg.split_once('=').map_or(arg.as_str(), |(flag, _)| flag);
-                WIDENING_FLAGS.contains(&flag).then_some(flag)
-            })
-        {
-            return Err(format!(
-                "the preset's command has {flag}, which could widen a profile's tools"
-            ));
-        }
         let file = write_prompt().map_err(|error| format!("preparing profile prompt: {error}"))?;
         let path = file
             .path()
@@ -320,6 +374,8 @@ impl Server {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use serde_json::Value;
 
     use super::*;
@@ -338,7 +394,19 @@ memory = "Tabs, not spaces."
 
     fn write(h: &Harness, handle: &str, text: &str) {
         std::fs::create_dir_all(&h.server.profile_dir).unwrap();
-        std::fs::write(h.server.profile_dir.join(format!("{handle}.toml")), text).unwrap();
+        write_private(&h.server.profile_dir.join(format!("{handle}.toml")), text);
+    }
+
+    fn write_private(path: &Path, text: &str) {
+        OpenOptions::new()
+            .mode(0o600)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
     }
 
     fn harness(name: &str) -> Harness {
@@ -433,6 +501,16 @@ memory = "Tabs, not spaces."
         assert_ne!(a, b);
         let (session_a, session_b) = (session(&h, a), session(&h, b));
         assert_ne!(session_a, session_b);
+        assert_eq!(
+            launches(&h)
+                .iter()
+                .map(|argv| argv
+                    .iter()
+                    .find_map(|arg| arg.strip_prefix("--session-id="))
+                    .unwrap())
+                .collect::<Vec<_>>(),
+            [&session_a, &session_b]
+        );
         let id_a = h.server.panes[&a].agent.as_deref().unwrap().id.clone();
 
         h.server.command(0, Command::Close { pane: a }).unwrap();
@@ -539,6 +617,97 @@ memory = "Tabs, not spaces."
     }
 
     #[test]
+    fn a_profile_rejects_input_from_panes_on_every_prompt_path() {
+        let mut h = harness("profile-input");
+        let thread = h.new_agent();
+        let pane = mention(&mut h, thread, "first").unwrap();
+        h.attach_as(1, true);
+        let error = h
+            .server
+            .command(
+                1,
+                Command::AgentPrompt {
+                    pane,
+                    text: "structured".into(),
+                },
+            )
+            .unwrap_err();
+        assert!(error.contains("only a client outside"));
+        let reply = h.server.request(Request::Send {
+            from: None,
+            token: None,
+            pane,
+            text: "legacy".into(),
+            enter: true,
+            in_pane: true,
+        });
+        assert_eq!(reply["ok"], false);
+        h.server.input_as_client(1, pane, b"staged");
+        h.server.input(pane, b"\r");
+        let users = h
+            .events(pane)
+            .into_iter()
+            .filter(|event| event["kind"] == "user")
+            .count();
+        assert_eq!(users, 1);
+        assert_eq!(mention(&mut h, thread, "outside").unwrap(), pane);
+    }
+
+    #[test]
+    fn a_profile_discards_output_from_the_wrong_conversation() {
+        let mut h = harness("profile-mismatch");
+        let thread = h.new_agent();
+        let pane = mention(&mut h, thread, "first").unwrap();
+        let original = session(&h, pane);
+        h.server.command(0, Command::Close { pane }).unwrap();
+        h.server
+            .cfg
+            .presets
+            .iter_mut()
+            .find(|p| p.name == "fake-agent")
+            .unwrap()
+            .env
+            .insert("FAKE_WRONG_RESUME".into(), "1".into());
+        let pane = h
+            .server
+            .profile_mention(thread, "reviewer".into(), "try again")
+            .unwrap();
+        h.pump("wrong profile session is stopped", |server| {
+            !server.panes[&pane].agent.as_ref().unwrap().running()
+        });
+        assert_eq!(session(&h, pane), original);
+        assert!(
+            h.events(pane)
+                .iter()
+                .any(|e| e["text"] == "Claude reported a different or missing profile session ID.")
+        );
+        assert!(
+            !h.events(pane)
+                .iter()
+                .any(|e| e["text"] == "echo: try again")
+        );
+    }
+
+    #[test]
+    fn a_legacy_store_reader_cannot_start_a_profile_as_plain_claude() {
+        let mut h = harness("profile-rollback");
+        let thread = h.new_agent();
+        let pane = mention(&mut h, thread, "first").unwrap();
+        let agent = h.server.panes[&pane].agent.as_deref().unwrap();
+        let store = h.server.store.as_ref().unwrap();
+        let mut spec = agent.spec.clone();
+        spec.provider = store
+            .db
+            .query_row(
+                "SELECT provider FROM agents WHERE id = ?1",
+                [&agent.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(spec.validate().unwrap_err().contains("not supported"));
+    }
+
+    #[test]
     fn an_old_closed_profile_session_keeps_its_session_id_only() {
         let mut h = harness("profile-prune");
         let thread = h.new_agent();
@@ -625,9 +794,28 @@ memory = "Tabs, not spaces."
         let h = harness("profile-widen");
         let profile = Profile::load(&h.server.profile_dir, "reviewer").unwrap();
         for arg in ["--tools", "--tools=Bash", "--plugin-dir", "--agents"] {
-            let mut argv = vec!["claude".to_string(), arg.to_string()];
-            let error = profile.launch(&h.dir.join("p"), &mut argv).unwrap_err();
+            let argv = vec!["claude".to_string(), arg.to_string()];
+            let error = profile.validate_program(&argv).unwrap_err();
             assert!(error.contains("widen"), "{error}");
+        }
+        for arg in [
+            "--continue",
+            "-c",
+            "-pc",
+            "--resume=other",
+            "-rother",
+            "--session-id",
+            "--fork-session",
+            "--",
+        ] {
+            let argv = vec!["claude".to_string(), arg.to_string()];
+            assert!(
+                profile
+                    .validate_program(&argv)
+                    .unwrap_err()
+                    .contains("perch selects"),
+                "{arg}"
+            );
         }
     }
 
@@ -636,7 +824,7 @@ memory = "Tabs, not spaces."
         let dir: PathBuf = Harness::new("profile-files").dir.join("p");
         std::fs::create_dir_all(&dir).unwrap();
         let load = |text: &str| {
-            std::fs::write(dir.join("a.toml"), text).unwrap();
+            write_private(&dir.join("a.toml"), text);
             Profile::load(&dir, "a")
         };
         let base = "name = \"A\"\ninstructions = \"i\"\n";
@@ -653,6 +841,9 @@ memory = "Tabs, not spaces."
             ))
             .is_err()
         );
+        std::fs::set_permissions(dir.join("a.toml"), std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+        assert!(Profile::load(&dir, "a").unwrap_err().contains("mode 0600"));
         std::fs::write(dir.join("real"), base).unwrap();
         std::os::unix::fs::symlink(dir.join("real"), dir.join("link.toml")).unwrap();
         assert!(Profile::load(&dir, "link").is_err());

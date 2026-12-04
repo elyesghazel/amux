@@ -336,6 +336,7 @@ pub struct Parked {
 
 struct Proc {
     _profile_prompt: Option<tempfile::NamedTempFile>,
+    profile_session: Option<String>,
     child: Child,
     stdin: SyncSender<Vec<u8>>,
     /// One entry per line read but not yet handled (see `LINES_IN_FLIGHT`).
@@ -547,6 +548,19 @@ impl AgentPane {
         }
         let dir = self.spec.start_dir()?;
         let mut argv = self.spec.argv(self.session_id.as_deref());
+        let profile_session = if let Some((profile, _)) = profile {
+            profile.validate_program(&self.spec.program)?;
+            match &self.session_id {
+                Some(id) => Some(id.clone()),
+                None => {
+                    let id = profiles::new_session_id()?;
+                    argv.push(format!("--session-id={id}"));
+                    Some(id)
+                }
+            }
+        } else {
+            None
+        };
         let profile_prompt = profile
             .map(|(profile, runtime)| profile.launch(runtime, &mut argv))
             .transpose()?;
@@ -630,6 +644,7 @@ impl AgentPane {
         });
         self.proc = Some(Proc {
             _profile_prompt: profile_prompt,
+            profile_session,
             child,
             stdin: tx,
             lines,
@@ -645,6 +660,21 @@ impl AgentPane {
         }))?;
         self.ask_usage(true);
         Ok(())
+    }
+
+    /// A profile may only take output and session IDs from its assigned conversation.
+    pub(super) fn profile_session_matches(&self, message: &Value) -> bool {
+        let Some(expected) = self
+            .proc
+            .as_ref()
+            .and_then(|p| p.profile_session.as_deref())
+        else {
+            return self.profile.is_none();
+        };
+        if let Some(session) = message.get("session_id") {
+            return session.as_str() == Some(expected);
+        }
+        !(str_at(message, "type") == Some("system") && str_at(message, "subtype") == Some("init"))
     }
 
     /// Queue one JSON line for the agent's stdin. Never blocks the daemon.

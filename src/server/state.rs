@@ -593,7 +593,7 @@ impl Server {
             }
             Command::AgentPrompt { pane, text } => {
                 if self.client_in_pane(client) {
-                    self.refuse_elevated(pane)?;
+                    self.check_in_pane_prompt(pane)?;
                 }
                 self.agent_prompt(pane, &text)?
             }

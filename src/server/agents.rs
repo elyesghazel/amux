@@ -179,7 +179,7 @@ impl Server {
                     return err(e);
                 }
                 if (in_pane || from.is_some())
-                    && let Err(e) = self.refuse_elevated(pane)
+                    && let Err(e) = self.check_in_pane_prompt(pane)
                 {
                     return err(e);
                 }

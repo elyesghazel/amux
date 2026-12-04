@@ -103,6 +103,8 @@ tools = ["Read", "Grep"]     # optional: the only built-in tools it gets, and no
 memory = "We use tabs."      # optional, added after the instructions
 ```
 
+Keep the profile owned by the daemon user with permissions `0600` or stricter.
+
 Mention it from a shell outside perch with the pane id of a thread:
 
 ```sh

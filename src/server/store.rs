@@ -80,6 +80,9 @@ const BUSY: std::time::Duration = std::time::Duration::from_secs(5);
 /// (#31), 4 the schedules (#26), 5 the search index (#29), 6 `agents.meters`
 /// (#45), 7 `agents.links` (#57), 8 `agents.profile` (#34).
 const VERSION: i64 = 8;
+/// Pre-profile daemons reject this provider instead of resuming the session
+/// with the ordinary Claude preset. Current readers require its binding.
+const PROFILE_PROVIDER: &str = "claude-profile";
 
 /// An agent that was open when the daemon stopped.
 pub struct StoredAgent {
@@ -265,6 +268,7 @@ impl Store {
         now_ms: u64,
     ) -> rusqlite::Result<usize> {
         let program = serde_json::to_string(&spec.program).unwrap_or_else(|_| "[]".into());
+        let provider = profile.map_or(spec.provider.as_str(), |_| PROFILE_PROVIDER);
         self.db.execute(
             "INSERT OR REPLACE INTO agents
              (id, label, provider, program, cwd, model, permission_mode, session_id, created_ms,
@@ -273,7 +277,7 @@ impl Store {
             params![
                 id,
                 label,
-                spec.provider,
+                provider,
                 program,
                 spec.cwd.as_ref().map(|p| p.display().to_string()),
                 spec.model,
@@ -351,7 +355,7 @@ impl Store {
         now_ms: u64,
     ) -> bool {
         let result = self.insert_agent(id, label, spec, Some(profile), now_ms);
-        self.check("adding a profile session", result).is_some()
+        self.check("adding a profile session", result) == Some(1)
     }
 
     /// The closed session with this binding, the latest closed one.
@@ -602,7 +606,8 @@ impl Store {
         // Nothing can mention a profile in a thread that is gone for good.
         self.db.execute(
             "DELETE FROM agents WHERE closed_ms < ?1 AND profile IS NOT NULL
-             AND json_extract(profile, '$.thread') NOT IN (SELECT id FROM agents)",
+             AND (CASE WHEN json_valid(profile) THEN json_extract(profile, '$.thread') END)
+                 NOT IN (SELECT id FROM agents)",
             params![cutoff],
         )?;
         if deleted > 0 {
@@ -636,11 +641,18 @@ impl Store {
             let agents = query
                 .query_map(values, |row| {
                     let program: String = row.get(3)?;
+                    let provider: String = row.get(2)?;
+                    let profile: Option<String> = row.get(13)?;
+                    let provider = if provider == PROFILE_PROVIDER && profile.is_some() {
+                        "claude".into()
+                    } else {
+                        provider
+                    };
                     Ok(StoredAgent {
                         id: row.get(0)?,
                         label: row.get(1)?,
                         spec: AgentSpec {
-                            provider: row.get(2)?,
+                            provider,
                             program: serde_json::from_str(&program).unwrap_or_default(),
                             cwd: row.get::<_, Option<String>>(4)?.map(PathBuf::from),
                             env: Vec::new(),
@@ -656,7 +668,7 @@ impl Store {
                         limit: row.get(10)?,
                         meters: row.get(11)?,
                         links: row.get(12)?,
-                        profile: row.get(13)?,
+                        profile,
                         last_activity_ms: row.get::<_, i64>(14)?.max(0) as u64,
                     })
                 })?
