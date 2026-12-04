@@ -552,17 +552,20 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     [],
   );
 
-  // A brief this window asked for opens as a draft once it is ready; one that
-  // failed or was cancelled is forgotten.
+  // A brief this window asked for opens as a draft once it is ready (without
+  // focus, and never over another draft); one that failed or was cancelled
+  // is forgotten.
+  const draftFrom = draft?.from;
   useEffect(() => {
     for (const pane of [...askedBrief.current]) {
       const brief = panes.get(pane)?.agent?.brief;
       if (brief?.state === "ready") {
         askedBrief.current.delete(pane);
-        continueIn(pane);
+        if (draftFrom === undefined || draftFrom === pane) continueIn(pane);
+        else setNotice("A handoff brief is ready: open it from its pane");
       } else if (!brief) askedBrief.current.delete(pane);
     }
-  }, [panes, continueIn]);
+  }, [panes, continueIn, draftFrom]);
 
   const agents: AgentHost = useMemo(
     () => ({

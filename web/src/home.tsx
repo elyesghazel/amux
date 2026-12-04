@@ -77,7 +77,11 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
   const box = useRef<HTMLTextAreaElement>(null);
   const chosen = folder ?? folders[0] ?? null;
 
-  useEffect(() => box.current?.focus(), []);
+  // A brief can open by itself when it is ready: it takes no focus then, so
+  // keys meant for something else don't land in it.
+  useEffect(() => {
+    if (!draft) box.current?.focus();
+  }, [draft]);
 
   async function send() {
     const prompt = text.trim();
@@ -108,7 +112,9 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
   }
 
   function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+    // In a brief Enter is a new line; only Ctrl/Cmd+Enter or the button sends.
+    const sends = draft ? e.ctrlKey || e.metaKey : !e.shiftKey;
+    if (e.key === "Enter" && sends && !e.nativeEvent.isComposing) {
       e.preventDefault();
       void send();
     }
@@ -134,7 +140,7 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
           <h1 className="home-h">
             Continue in a new thread
             <span>
-              Brief from {draft.title}
+              Brief from {visible(draft.title)}
               {draft.cwd ? ` in ${basename(draft.cwd)}` : ""}, written by the agent: check it, edit anything, then
               Send. The old thread stays as it is until then.
             </span>
@@ -201,7 +207,7 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
               type="button"
               className="send"
               aria-label="Send"
-              title="Send (Enter)"
+              title={draft ? "Send (Ctrl+Enter)" : "Send (Enter)"}
               disabled={!text.trim() || busy}
               onClick={() => void send()}
             >
@@ -285,7 +291,7 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
         {draft && (
           <div className="home-cont">
             <span>
-              From {draft.title}. Folder, model and mode carried over
+              From {visible(draft.title)}. Ctrl+Enter or the arrow sends. Folder, model and mode carried over
               {draft.branch ? `; it works on ${draft.branch} in the same folder` : ""}.
             </span>
             {draft.was && (

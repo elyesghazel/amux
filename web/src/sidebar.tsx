@@ -309,7 +309,7 @@ export function AgentTree({ projects, selectedWs, focused, onWorkspace, onPane }
                         title={pane.agent?.continued_to ? `Continued in ${visible(pane.agent.continued_to.title)}` : pane.title}
                       >
                         <Avatar pane={pane} />
-                        <span className="ag-name">{pane.title}</span>
+                        <span className="ag-name">{visible(pane.title)}</span>
                         <span className="ag-msg">{visible(pane.last_message || "") || "settled"}</span>
                       </button>
                     </li>
