@@ -142,6 +142,9 @@ pub fn remote(args: &[String]) -> Result<()> {
     if let Some(listen) = reply["listen"].as_str() {
         println!("  listen  {listen}");
     }
+    for note in reply["still_reachable"].as_array().into_iter().flatten() {
+        println!("  note: {}", note.as_str().unwrap_or_default());
+    }
     if reply["tailscale"]["found"] == false {
         println!(
             "  tailscale: {}",
