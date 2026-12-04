@@ -91,7 +91,18 @@ pub struct ChatUi {
     pub full: HashSet<String>,
     /// Keys answer the open request instead of typing (Tab switches).
     pub typing: bool,
+    /// The request whose card is up, and since when (ms): answer keys wait a
+    /// moment so a key meant for the composer or a held key can't answer it.
+    pub armed: Option<(String, u64)>,
+    /// The request the last answer key went to, and when: a repeat soon
+    /// after does nothing (a refused answer can be given again).
+    pub answered: Option<(String, u64)>,
+    /// When the composer last took a key (ms).
+    pub last_typed: u64,
 }
+
+/// How long a card is up before its answer keys work.
+pub const ARM_MS: u64 = 400;
 
 #[derive(Debug, Clone)]
 pub enum Item {

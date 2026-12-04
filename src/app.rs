@@ -857,6 +857,11 @@ impl App {
     }
 
     pub fn handle_message(&mut self, message: ServerMsg) {
+        self.handle_server(message);
+        self.arm_cards();
+    }
+
+    fn handle_server(&mut self, message: ServerMsg) {
         match message {
             ServerMsg::State {
                 rev,

@@ -162,6 +162,45 @@ impl App {
             .apply(agent, reset, events);
     }
 
+    /// The client's clock in ms (fixed in tests).
+    pub(super) fn clock_ms(&self) -> u64 {
+        self.now_ms.unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or_default()
+        })
+    }
+
+    /// Note when each pane's open request got its card on screen. A request
+    /// that comes in while the person is typing leaves the keys with the
+    /// composer: Tab switches to the card.
+    pub(super) fn arm_cards(&mut self) {
+        let now = self.clock_ms();
+        let panes: Vec<(PaneId, String, u64)> = self
+            .views
+            .values()
+            .filter_map(|p| {
+                let req = chat::open_request(p.meta.agent.as_ref()?)?;
+                Some((p.meta.id, req.request_id.clone(), req.event))
+            })
+            .collect();
+        for (pane, request_id, event) in panes {
+            let shown = self
+                .logs
+                .get(&pane)
+                .is_some_and(|l| l.events.iter().any(|e| e["id"].as_u64() == Some(event)));
+            let ui = self.chats.entry(pane).or_default();
+            if !shown || ui.armed.as_ref().is_some_and(|(id, _)| *id == request_id) {
+                continue;
+            }
+            ui.armed = Some((request_id, now));
+            if !ui.draft.is_empty() || now.saturating_sub(ui.last_typed) < 1000 {
+                ui.typing = true;
+            }
+        }
+    }
+
     fn agent_cmd(&mut self, command: Command) {
         self.command(command);
     }
@@ -172,6 +211,7 @@ impl App {
             return;
         };
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let now = self.clock_ms();
         let request = chat::open_request(&meta).cloned();
         let ui = self.chats.entry(pane).or_default();
         if request.is_none() {
@@ -191,6 +231,18 @@ impl App {
                 })
                 .cloned();
             let ui = self.chats.entry(pane).or_default();
+            // Answer keys work on the card that is up, once it has been up
+            // for a moment, and once per request.
+            let ready = event.is_some()
+                && ui.armed.as_ref().is_some_and(|(id, since)| {
+                    *id == req.request_id && now.saturating_sub(*since) >= chat::ARM_MS
+                })
+                && !ui.answered.as_ref().is_some_and(|(id, at)| {
+                    *id == req.request_id && now.saturating_sub(*at) < 1500
+                });
+            if !ready && matches!(k.code, KeyCode::Char('y' | 'a' | 'n')) && !ctrl {
+                return;
+            }
             let decision = match k.code {
                 KeyCode::Char('y') if !ctrl => Some(AgentDecision::Allow),
                 KeyCode::Char('a') if !ctrl && !req.suggestions.is_empty() => {
@@ -219,6 +271,7 @@ impl App {
                 // Only a card that showed the whole input may say so; the
                 // daemon refuses to allow a `needs_review` request without it.
                 let full_view = chat::shows_all(req, event.as_ref(), ui);
+                ui.answered = Some((req.request_id.clone(), now));
                 self.agent_cmd(Command::AgentAnswer {
                     pane,
                     request_id: req.request_id.clone(),
@@ -281,6 +334,7 @@ impl App {
             _ => {
                 if let Some(c) = plain_char(&k) {
                     ui.draft.push(c);
+                    ui.last_typed = now;
                 }
             }
         }

@@ -271,6 +271,10 @@ fn permission_card_screens_and_keys() {
     let (mut a, sent) = asking(Depth::True, 1);
     snapshot("agent-permission-120x40", &render(&mut a, 120, 40));
     snapshot("agent-permission-80x24", &render(&mut a, 80, 24));
+    // The card's keys wait a moment after it comes up.
+    key(&mut a, &sent, KeyCode::Char('y'), KeyModifiers::NONE);
+    assert!(commands(&sent).is_empty());
+    later(&mut a, 500);
     // Typing 'y' on the card allows, saying the whole input was shown.
     key(&mut a, &sent, KeyCode::Char('y'), KeyModifiers::NONE);
     let cmds = commands(&sent);
@@ -278,6 +282,44 @@ fn permission_card_screens_and_keys() {
         matches!(cmds.last(), Some(Command::AgentAnswer { request_id, full_view: true, decision: crate::proto::AgentDecision::Allow, .. }) if request_id == "r1"),
         "{cmds:?}"
     );
+    // A held or repeated key doesn't answer again.
+    key(&mut a, &sent, KeyCode::Char('y'), KeyModifiers::NONE);
+    assert_eq!(commands(&sent).len(), cmds.len());
+}
+
+fn later(a: &mut App, ms: u64) {
+    a.now_ms = Some(a.now_ms.unwrap() + ms);
+}
+
+#[test]
+fn a_request_arriving_while_typing_leaves_the_keys_with_the_composer() {
+    let (mut a, sent) = working(Depth::True);
+    render(&mut a, 120, 40);
+    for c in "say".chars() {
+        key(&mut a, &sent, KeyCode::Char(c), KeyModifiers::NONE);
+    }
+    // The request comes in mid-word.
+    let (pending, event) = permission_event(1);
+    let mut p = pane(
+        1,
+        "parser fix",
+        Some(agent_meta(json!({"pending": [pending], "last_event": 10}))),
+    );
+    p.state = crate::proto::AgentState::NeedsInput;
+    state(&mut a, vec![p, pane(2, "shell", None)]);
+    events(&mut a, 1, vec![event]);
+    later(&mut a, 2000);
+    for c in "yan".chars() {
+        key(&mut a, &sent, KeyCode::Char(c), KeyModifiers::NONE);
+    }
+    assert!(
+        !commands(&sent)
+            .iter()
+            .any(|c| matches!(c, Command::AgentAnswer { .. })),
+        "{:?}",
+        commands(&sent)
+    );
+    assert_eq!(a.chats[&1].draft, "sayyan");
 }
 
 #[test]
@@ -288,6 +330,7 @@ fn long_requests_need_the_full_view_before_allow_says_so() {
         t.contains("… 20 more lines: v shows the whole input"),
         "{t}"
     );
+    later(&mut a, 500);
     key(&mut a, &sent, KeyCode::Char('y'), KeyModifiers::NONE);
     assert!(matches!(
         commands(&sent).last(),
@@ -297,6 +340,7 @@ fn long_requests_need_the_full_view_before_allow_says_so() {
         })
     ));
     key(&mut a, &sent, KeyCode::Char('v'), KeyModifiers::NONE);
+    later(&mut a, 2000);
     key(&mut a, &sent, KeyCode::Char('y'), KeyModifiers::NONE);
     assert!(matches!(
         commands(&sent).last(),
