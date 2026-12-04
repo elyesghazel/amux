@@ -92,7 +92,7 @@ function Body({ widget, off, send }: { widget: Widget; off: boolean; send(text: 
               <span className="widget-bar-track" aria-hidden="true">
                 <span className="widget-bar-fill" style={{ width: `${(Math.abs(bar.value) / top) * 100}%` }} />
               </span>
-              <span className="widget-bar-value mono">
+              <span className="widget-bar-value num">
                 {bar.value}
                 {widget.unit && ` ${widget.unit}`}
               </span>
@@ -105,7 +105,7 @@ function Body({ widget, off, send }: { widget: Widget; off: boolean; send(text: 
       return (
         <div className="widget-progress">
           <progress value={widget.value} max={widget.max} />
-          <span className="mono faint">
+          <span className="num faint">
             {widget.value} / {widget.max}
           </span>
         </div>
@@ -152,7 +152,7 @@ function Form({ widget, off, send }: { widget: Extract<Widget, { type: "form" }>
                 <span className="widget-range">
                   <input type="range" min={f.min} max={f.max} step={f.step} value={String(values[i])} disabled={off}
                     onChange={(e) => set(i, e.target.value)} />
-                  <span className="mono">{String(values[i])}</span>
+                  <span className="num">{String(values[i])}</span>
                 </span>
               ) : (
                 <span className="dlg-in">

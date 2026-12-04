@@ -327,10 +327,11 @@ the web UI. It opens the URL of a daemon, local or remote, and uses the UI
 served there. It is its own Cargo workspace, so a `cargo build` at the
 repository root never builds it.
 
-**Sharp text on Linux.** The web client ships its fonts (Inter Tight and
-JetBrains Mono, OFL) and draws every icon as SVG, so nothing in the page is a
-bitmap. If text still looks soft, as if scaled up, the window is most likely
-being scaled by the compositor:
+**Sharp text on Linux.** The web client uses the system font on Apple and
+Windows and ships Inter and JetBrains Mono (OFL) for everything else, and
+draws every icon as SVG, so nothing in the page is a bitmap. If text still
+looks soft, as if scaled up, the window is most likely being scaled by the
+compositor:
 
 - WebKitGTK uses GTK 3, which knows only whole scale factors. Under native
   Wayland at a fractional scale (1.25, 1.5) GTK draws at 2x and the

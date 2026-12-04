@@ -1156,7 +1156,7 @@ function ContinueBar({ meta, host }: { meta: PaneMeta; host: AgentHost }) {
           <span className="continue-live">
             <span className="sd working" aria-hidden="true" />
             Writing handoff brief
-            <span className="faint mono">{elapsed(brief.since_ms)}</span>
+            <span className="faint num">{elapsed(brief.since_ms)}</span>
           </span>
         </>
       )}
