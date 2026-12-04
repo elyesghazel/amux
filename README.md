@@ -150,10 +150,17 @@ command = 'curl -fsS --data-raw "$PERCH_TITLE: $PERCH_MESSAGE" https://ntfy.exam
   <img src="assets/demo.gif" width="800" alt="Splits, workspaces, jumping to the agent that needs you, the ring inbox and zoom, with every hotkey shown as a caption">
 </p>
 
+The screen is one thread and one input, with a narrow column on the left like the web's: what needs you, workspaces, rooms, and watchers at the bottom. `ctrl+k` searches everything (in a terminal pane it goes to the program; use `ctrl+b ctrl+k` there). In an agent pane `/` completes its commands and `@` files and profiles.
+
 The prefix is `ctrl+b`, then:
 
 | key | |
 |---|---|
+| `ctrl+k` | command palette (also without the prefix) |
+| `tab`, `w` | walk the sidebar; `enter` opens, also a watcher's detail |
+| `b` | show / hide the sidebar (also `f2`) |
+| `o` | new agent prompt |
+| `m`, `N` | the agent's permission mode / continue in a new thread |
 | `a` | launch a preset (claude, codex, shell, ...) as a workspace or split |
 | `c` | new workspace |
 | `\|` `-` | split right / down |
@@ -196,7 +203,7 @@ perch claude     # first workspace runs Claude Code
 perch -- htop    # or any command
 ```
 
-perch runs inside your terminal like tmux does, so on a server you `ssh` in and start it there. A truecolor terminal looks best.
+perch runs inside your terminal like tmux does, so on a server you `ssh` in and start it there. A truecolor terminal looks best; 256 and 16 colours work too.
 
 ## Run as a service
 
