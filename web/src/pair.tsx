@@ -1,6 +1,7 @@
 import { deviceLabel } from "./device-label";
+import { cleanCode, CODE_LENGTH } from "./pair-code";
 import { Logo } from "./icons";
-import { type FormEvent, Fragment, type ReactNode, useEffect, useState } from "react";
+import { type FormEvent, Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 
 /** The one-time code from a `perch pair` QR link (`/#pair=CODE`). It is taken
  * out of the address bar at once, so it never stays in history. */
@@ -13,18 +14,6 @@ export function takePairCode(): string | null {
 
 export function defaultLabel(): string {
   return deviceLabel(navigator.userAgent, window.__PERCH_DESKTOP__?.environments === true);
-}
-
-/** Pairing codes are eight characters of this alphabet (`src/auth`): no 0, O,
- * 1 or I. Anything else typed or pasted is dropped; a pasted pairing link
- * gives its code. */
-const CODE_LENGTH = 8;
-export function cleanCode(raw: string): string {
-  const linked = /#pair=([A-Za-z0-9-]+)/.exec(raw);
-  return (linked ? linked[1] : raw)
-    .toUpperCase()
-    .replace(/[^A-HJ-NP-Z2-9]/g, "")
-    .slice(0, CODE_LENGTH);
 }
 
 /** One real input under eight boxes, so paste and phone keyboards just work. */
@@ -74,12 +63,24 @@ function Shell({ children }: { children: ReactNode }) {
   );
 }
 
-export function PairForm({ code: linked = "", onPaired }: { code?: string; onPaired(label: string): void }) {
+export function PairForm({ code: linked = "", autoSubmit = false, onPaired }: {
+  code?: string;
+  autoSubmit?: boolean;
+  onPaired(label: string): void;
+}) {
   const [code, setCode] = useState(() => cleanCode(linked));
   const [label, setLabel] = useState(defaultLabel);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const complete = code.length === CODE_LENGTH;
+  const form = useRef<HTMLFormElement>(null);
+  const started = useRef(false);
+
+  useEffect(() => {
+    if (!autoSubmit || started.current || !form.current) return;
+    started.current = true;
+    form.current.requestSubmit();
+  }, [autoSubmit]);
 
   // Another link opened while this one is on screen.
   useEffect(() => {
@@ -120,7 +121,7 @@ export function PairForm({ code: linked = "", onPaired }: { code?: string; onPai
         On the server run <code>perch pair --label NAME</code> and type the code it shows, or scan
         its QR code with the phone.
       </p>
-      <form onSubmit={submit}>
+      <form ref={form} onSubmit={submit}>
         <CodeBoxes
           value={code}
           onChange={(next) => {

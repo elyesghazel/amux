@@ -16,6 +16,7 @@ import { Overview } from "./overview";
 import { type ScheduleActions, Schedules } from "./schedules";
 import { Palette, type PaletteItem, PauseAll, Settings } from "./palette";
 import { SetupWizard, type SetupStep, setupDone } from "./setup";
+import { shouldSubmitPairLink } from "./pair-code";
 import { PairForm, Refused, defaultLabel, takePairCode } from "./pair";
 import { Layout, type PaneHost } from "./panes";
 import { parsePorts } from "./ports";
@@ -54,26 +55,33 @@ import { CloseWorkspace, NewWorktree } from "./worktree";
 import { DiffPanel } from "./diff";
 
 export function App() {
-  const [code, setCode] = useState(takePairCode);
+  const [pairLink, setPairLink] = useState(() => {
+    const code = takePairCode();
+    return code ? {
+      code,
+      autoSubmit: shouldSubmitPairLink(code, window.__PERCH_DESKTOP__?.environments === true),
+    } : null;
+  });
   const [name, setName] = useState(defaultLabel);
   const [session, setSession] = useState(0);
 
   useEffect(() => {
     const onHash = () => {
       const next = takePairCode();
-      if (next) setCode(next);
+      if (next) setPairLink({ code: next, autoSubmit: false });
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
-  if (code) {
+  if (pairLink) {
     return (
       <PairForm
-        code={code}
+        code={pairLink.code}
+        autoSubmit={pairLink.autoSubmit}
         onPaired={(label) => {
           if (label) setName(label);
-          setCode(null);
+          setPairLink(null);
           setSession((n) => n + 1);
         }}
       />
