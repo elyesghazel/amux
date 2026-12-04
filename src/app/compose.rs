@@ -249,18 +249,16 @@ impl App {
                 }
             }
             (Asked::Profiles, Some(v)) => self.composer.profiles = profiles_of(v),
-            (Asked::Room(pane, text), v) => {
-                if v.is_none() {
-                    let why = match result {
-                        Ok(v) => clean(v["error"].as_str().unwrap_or("not sent")),
-                        Err(e) => clean(e),
-                    };
-                    self.flash(why, true);
-                    // Nothing typed since: the message comes back.
-                    let ui = self.chats.entry(pane).or_default();
-                    if ui.draft.is_empty() {
-                        ui.draft = text;
-                    }
+            (Asked::Room(pane, text), None) => {
+                let why = match result {
+                    Ok(v) => clean(v["error"].as_str().unwrap_or("not sent")),
+                    Err(e) => clean(e),
+                };
+                self.flash(why, true);
+                // Nothing typed since: the message comes back.
+                let ui = self.chats.entry(pane).or_default();
+                if ui.draft.is_empty() {
+                    ui.draft = text;
                 }
             }
             _ => {}

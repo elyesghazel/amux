@@ -425,17 +425,16 @@ impl App {
         let from = scroll(upper.len(), upper_h, keep);
         let upper_sel = upper_cursor.and_then(|c| nth(&upper, c));
         let mut rows = vec![];
-        let mut y = sb.y + head as u16;
-        for (i, row) in upper.into_iter().enumerate().skip(from).take(upper_h) {
+        let shown = upper.into_iter().enumerate().skip(from).take(upper_h);
+        for (y, (i, row)) in (sb.y + head as u16..).zip(shown) {
             rows.push((y, row, upper_sel == Some(i)));
-            y += 1;
         }
         if watch_h > 0 {
             let watch_sel = cursor
                 .and_then(|c| c.checked_sub(upper_hits))
                 .and_then(|c| nth(&watch, c));
             let from = scroll(watch.len(), watch_h, watch_sel);
-            let mut y = sb.bottom() - u16::from(footer.is_some()) - watch_h as u16 - 1;
+            let y = sb.bottom() - u16::from(footer.is_some()) - watch_h as u16 - 1;
             let more = watch.len() - watch_h;
             rows.push((
                 y,
@@ -446,10 +445,9 @@ impl App {
                 }),
                 false,
             ));
-            y += 1;
-            for (i, row) in watch.into_iter().enumerate().skip(from).take(watch_h) {
+            let shown = watch.into_iter().enumerate().skip(from).take(watch_h);
+            for (y, (i, row)) in (y + 1..).zip(shown) {
                 rows.push((y, row, watch_sel == Some(i)));
-                y += 1;
             }
         }
         SideLayout { rows, footer }
