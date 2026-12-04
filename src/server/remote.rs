@@ -4,7 +4,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
@@ -14,7 +14,7 @@ use crate::auth::{self, Access, Device, PairingStore, Reject, Scope};
 use crate::config::ServerConfig;
 use crate::proto::ClientMsg;
 
-use super::watchers::{Hook, MAX_HOOK_BODY};
+use super::watchers::{Hook, HookAdmission, MAX_HOOK_BODY};
 
 /// Cookie a served web app authenticates with over plain http (HttpOnly,
 /// SameSite=Strict). Cookies are scoped per host, not per port.
@@ -137,6 +137,7 @@ impl Origins {
 }
 
 pub struct Remote {
+    pub(super) hooks: Arc<HookAdmission>,
     allowed_hosts: Vec<String>,
     app_origins: Vec<String>,
     /// None while no TCP listener runs.
@@ -150,6 +151,7 @@ impl Remote {
         let store = PairingStore::open(devices)
             .with_context(|| format!("opening {}", devices.display()))?;
         Ok(Self {
+            hooks: Arc::default(),
             allowed_hosts: cfg.allowed_hosts.clone(),
             app_origins: cfg.allowed_origins.clone(),
             origins: RwLock::new(None),
@@ -429,7 +431,9 @@ impl Remote {
         let length = one("content-length")
             .and_then(|v| v.parse::<usize>().ok())
             .filter(|length| *length <= MAX_HOOK_BODY);
-        let Some(length) = length.filter(|_| one("transfer-encoding").is_none()) else {
+        let Some(length) =
+            length.filter(|_| !headers.iter().any(|(name, _)| name == "transfer-encoding"))
+        else {
             respond(stream, 400, &json!({"error": "bad content length"}))?;
             return Ok(None);
         };
@@ -640,12 +644,12 @@ pub fn access(message: &ClientMsg) -> Access {
         | ClientMsg::Unsubscribe { .. }
         | ClientMsg::AgentSubscribe { .. }
         | ClientMsg::AgentUnsubscribe { .. }
-        | ClientMsg::ScheduleSubscribe
-        | ClientMsg::WatcherSubscribe => Access::Read,
+        | ClientMsg::ScheduleSubscribe => Access::Read,
         ClientMsg::Input { .. } => Access::Input,
         // Focus moves the server's focus and claims pane sizes; acks clear rings
         // for everyone. Like resize, config, commands and requests they mutate state.
-        ClientMsg::ResizeReport(_)
+        ClientMsg::WatcherSubscribe
+        | ClientMsg::ResizeReport(_)
         | ClientMsg::Focus { .. }
         | ClientMsg::AckRing { .. }
         | ClientMsg::Cmd { .. }

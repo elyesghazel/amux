@@ -10,6 +10,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::process::{Command as ProcessCommand, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::Duration;
 
@@ -20,8 +22,8 @@ use subtle::ConstantTimeEq;
 
 use crate::layout::{PaneId, inner};
 use crate::proto::{
-    ItemMeta, ItemStatus, Request, ResultKind, ServerMsg, WatcherGate, WatcherMeta, WatcherSource,
-    WatcherSpec, WorktreeMeta, WorktreeSpec,
+    ItemMeta, ItemStatus, Request, ResultKind, ServerMsg, WatcherGate, WatcherLimits, WatcherMeta,
+    WatcherSource, WatcherSpec, WorktreeMeta, WorktreeSpec,
 };
 
 use super::cron::Cron;
@@ -112,6 +114,7 @@ struct Item {
 
 #[derive(Default)]
 pub struct Watchers {
+    pub(super) hooks: Arc<HookAdmission>,
     list: Vec<Watcher>,
     /// Oldest first.
     items: Vec<Item>,
@@ -132,6 +135,71 @@ impl Watchers {
                 .iter()
                 .any(|i| matches!(i.meta.status, ItemStatus::Pending | ItemStatus::Review))
     }
+}
+
+/// Authenticated webhook requests that may wait for the daemon at once.
+const MAX_PENDING_HOOKS: usize = 4;
+
+/// A listener-side copy of enabled webhook credentials. Its permits bound
+/// authenticated requests queued for the daemon, including timed-out clients.
+#[derive(Default)]
+pub(super) struct HookAdmission {
+    secrets: RwLock<HashMap<u64, String>>,
+    pending: AtomicUsize,
+}
+
+impl HookAdmission {
+    fn set(&self, id: u64, secret: Option<&str>) {
+        let mut secrets = self.secrets.write().unwrap_or_else(|p| p.into_inner());
+        if let Some(secret) = secret {
+            secrets.insert(id, secret.to_string());
+        } else {
+            secrets.remove(&id);
+        }
+    }
+
+    pub(super) fn admit(self: &Arc<Self>, hook: &Hook) -> Result<HookPermit, u16> {
+        let secrets = self.secrets.read().unwrap_or_else(|p| p.into_inner());
+        if !secrets
+            .get(&hook.id)
+            .is_some_and(|secret| authentic(hook, secret))
+        {
+            return Err(401);
+        }
+        // Dropping the permit gives the slot back, also on refusal.
+        let waiting = self.pending.fetch_add(1, Ordering::AcqRel);
+        let permit = HookPermit(Arc::clone(self));
+        if waiting >= MAX_PENDING_HOOKS {
+            return Err(503);
+        }
+        Ok(permit)
+    }
+}
+
+pub(super) struct HookPermit(Arc<HookAdmission>);
+
+impl Drop for HookPermit {
+    fn drop(&mut self) {
+        self.0.pending.fetch_sub(1, Ordering::Release);
+    }
+}
+
+/// Claude's own flags for a run's limits, so the provider applies them
+/// before it spends or starts a sub-agent. What perch counts afterwards
+/// stays as the second check. One argument each: `=` ends the tool list.
+fn limit_args(limits: &WatcherLimits) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(cents) = limits.max_cost_cents {
+        args.push(format!(
+            "--max-budget-usd={}.{:02}",
+            cents / 100,
+            cents % 100
+        ));
+    }
+    if limits.max_subagents == 0 {
+        args.push("--disallowedTools=Task,Agent".into());
+    }
+    args
 }
 
 /// A webhook request, still unverified.
@@ -237,6 +305,12 @@ impl Server {
             .iter()
             .filter_map(|b| serde_json::from_str(b).ok())
             .collect();
+        for watcher in &self.watchers.list {
+            self.watchers.hooks.set(
+                watcher.id(),
+                watcher.secret.as_deref().filter(|_| watcher.spec.enabled),
+            );
+        }
         self.watchers.next_watcher = store.counter("next_watcher_id");
         self.watchers.next_item = store.counter("next_watch_item_id");
         let cut: Vec<(u64, &str)> = self
@@ -263,6 +337,9 @@ impl Server {
         let Some(w) = self.watchers.list.iter().find(|w| w.id() == id) else {
             return;
         };
+        self.watchers
+            .hooks
+            .set(id, w.secret.as_deref().filter(|_| w.spec.enabled));
         if let (Some(store), Ok(body)) = (self.store.as_mut(), serde_json::to_string(w)) {
             store.save_watcher(id, &body);
         }
@@ -336,13 +413,13 @@ impl Server {
         }
     }
 
-    fn watcher_metas(&self, watched: bool) -> Vec<WatcherMeta> {
+    fn watcher_metas(&self) -> Vec<WatcherMeta> {
         self.watchers
             .list
             .iter()
             .map(|w| {
                 let mut spec = w.spec.clone();
-                let prompt_clipped = watched && clip_chars(&mut spec.action.prompt, CLIPPED);
+                let prompt_clipped = clip_chars(&mut spec.action.prompt, CLIPPED);
                 let waiting = |s| matches!(s, ItemStatus::Pending | ItemStatus::Review);
                 let mine = || {
                     self.watchers
@@ -357,10 +434,8 @@ impl Server {
                     .chain(mine().filter(|i| !waiting(i.meta.status)).take(SENT_ITEMS))
                     .map(|i| {
                         let mut meta = i.meta.clone();
-                        // What approval sends is shown whole.
-                        if watched && meta.status != ItemStatus::Pending {
-                            meta.prompt_clipped = clip_chars(&mut meta.prompt, CLIPPED);
-                        }
+                        meta.prompt.clear();
+                        meta.summary = None;
                         meta.pane = meta.agent.as_deref().and_then(|a| self.pane_of(a));
                         meta
                     })
@@ -382,7 +457,7 @@ impl Server {
         if self.watchers.subscribers.is_empty() {
             return;
         }
-        let watchers = self.watcher_metas(true);
+        let watchers = self.watcher_metas();
         let clients: Vec<ClientId> = self.watchers.subscribers.iter().copied().collect();
         for client in clients {
             if self.has_client(client) {
@@ -395,8 +470,11 @@ impl Server {
     }
 
     pub fn watcher_subscribe(&mut self, client: ClientId) {
+        if self.client_in_pane(client) {
+            return;
+        }
         self.watchers.subscribers.insert(client);
-        let watchers = self.watcher_metas(true);
+        let watchers = self.watcher_metas();
         self.send_to(client, ServerMsg::Watchers { watchers });
     }
 
@@ -404,7 +482,14 @@ impl Server {
     /// changes, that it comes from outside every pane.
     pub(super) fn watcher_request(&mut self, req: Request) -> Value {
         let result = match req {
-            Request::WatcherList => Ok(json!({ "watchers": self.watcher_metas(false) })),
+            Request::WatcherGet { id } => self
+                .watcher(id)
+                .map(|w| json!({"watcher": w.spec}))
+                .ok_or_else(|| format!("no watcher {id}")),
+            Request::WatcherItemGet { item } => self
+                .item(item)
+                .map(|i| json!({"item": i.meta}))
+                .ok_or_else(|| format!("no watcher item {item}")),
             Request::WatcherSave {
                 watcher,
                 new_secret,
@@ -518,8 +603,11 @@ impl Server {
                 "list who may trigger this watcher: events from anyone else are ignored".into(),
             );
         }
-        if matches!(spec.source, WatcherSource::Mail { .. }) && spec.gate == WatcherGate::Auto {
-            return Err("mail senders can be forged: a mail watcher always asks first".into());
+        if spec.gate == WatcherGate::Auto && source::requires_approval(&spec.source) {
+            return Err(
+                "this source always asks first because the author of the text cannot be verified"
+                    .into(),
+            );
         }
         let provider = self.schedule_preset(&spec.action.preset)?;
         if spec.action.prompt.trim().is_empty() || spec.action.prompt.len() > MAX_TEMPLATE {
@@ -631,11 +719,7 @@ impl Server {
         };
         self.save_watcher(id);
         self.publish_watchers();
-        let meta = self
-            .watcher_metas(false)
-            .into_iter()
-            .find(|m| m.spec.id == Some(id));
-        let mut reply = json!({ "watcher": meta });
+        let mut reply = json!({ "watcher": self.watcher(id).map(|w| &w.spec) });
         if webhook {
             reply["hook"] = format!("/hook/{id}").into();
         }
@@ -656,13 +740,16 @@ impl Server {
             .filter(|i| {
                 matches!(
                     i.meta.status,
-                    ItemStatus::Pending | ItemStatus::Queued | ItemStatus::Review
+                    ItemStatus::Pending
+                        | ItemStatus::Queued
+                        | ItemStatus::Finishing
+                        | ItemStatus::Review
                 )
             })
             .map(|i| (i.meta.id, i.meta.status, i.keys.clone()))
             .collect();
         for (id, status, keys) in waiting {
-            if status != ItemStatus::Review
+            if matches!(status, ItemStatus::Pending | ItemStatus::Queued)
                 && let Some(w) = self.watcher_mut(watcher)
             {
                 w.seen.retain(|k| !keys.contains(k));
@@ -706,6 +793,7 @@ impl Server {
     /// Delete a watcher and its history. A run still going keeps its pane.
     fn watcher_delete(&mut self, id: u64, rev: Option<u64>) -> Result<(), String> {
         self.watcher_rev(id, rev)?;
+        self.watchers.hooks.set(id, None);
         self.watchers.list.retain(|w| w.id() != id);
         self.watchers.items.retain(|i| i.meta.watcher != id);
         if let Some(store) = self.store.as_mut() {
@@ -947,7 +1035,12 @@ impl Server {
             return false;
         }
         let w = self.watcher(id).unwrap();
-        let (name, rev, gate) = (w.spec.name.clone(), w.spec.rev, w.spec.gate);
+        let (name, rev) = (w.spec.name.clone(), w.spec.rev);
+        let gate = if source::requires_approval(&w.spec.source) {
+            WatcherGate::Ask
+        } else {
+            w.spec.gate
+        };
         let floor = self
             .watchers
             .items
@@ -1144,6 +1237,7 @@ impl Server {
             return Err("the watcher changed while the item was starting".into());
         }
         let (action, name) = (w.spec.action.clone(), w.spec.name.clone());
+        let run_args = limit_args(&w.spec.limits);
         let provider = self.schedule_preset(&action.preset)?;
         let cwd = worktree
             .as_ref()
@@ -1152,13 +1246,14 @@ impl Server {
             self.resolve_agent(Some(provider), Some(action.preset), Some(cwd), None)?;
         let area = self.nominal(0);
         let r = inner(area);
-        let pane = self.spawn_structured(
+        let pane = self.spawn_limited(
             &label,
             agent,
             r.height.max(10),
             r.width.max(20),
             None,
             Some(&prompt),
+            run_args,
         )?;
         let wi = self.add_workspace(pane, Some(format!("{name} #{id}")), area);
         self.workspaces[wi].worktree = worktree;
@@ -1332,7 +1427,7 @@ impl Server {
                 }
                 self.watcher_job(move || Job::Inspected {
                     item: id,
-                    result: publish::inspect(&wt.path, &wt.branch, &wt.base, false),
+                    result: publish::inspect(&wt.repo, &wt.branch, &wt.base),
                 });
             }
         }
@@ -1345,6 +1440,9 @@ impl Server {
         let Some(w) = self.watcher(item.meta.watcher) else {
             return;
         };
+        if w.spec.rev != item.meta.rev {
+            return self.item_end(id, ItemStatus::Rejected, Some("the watcher changed".into()));
+        }
         let (review, name) = (w.spec.result.review, w.spec.name.clone());
         if review {
             self.item_edit(id, |i| i.meta.status = ItemStatus::Review);
@@ -1361,6 +1459,9 @@ impl Server {
         let Some(w) = self.watcher(item.meta.watcher) else {
             return;
         };
+        if w.spec.rev != item.meta.rev {
+            return self.item_end(id, ItemStatus::Rejected, Some("the watcher changed".into()));
+        }
         let kind = w.spec.result.kind;
         let issues = matches!(w.spec.source, WatcherSource::GithubIssues { .. });
         let Some(repo) = source::repo(&w.spec.source).map(str::to_string) else {

@@ -1031,8 +1031,13 @@ pub enum Request {
         enabled: bool,
         rev: u64,
     },
-    /// The watchers and their items (#30).
-    WatcherList,
+    /// One watcher configuration, or the prompt and result of one item.
+    WatcherGet {
+        id: u64,
+    },
+    WatcherItemGet {
+        item: u64,
+    },
     /// Create a watcher, or edit the one with `watcher.id`. Refused from
     /// inside a pane, like every change to watchers and their items. A new
     /// webhook watcher's secret is in this reply only; `new_secret` replaces it.
@@ -1121,6 +1126,8 @@ impl Request {
                 | Request::ScheduleDelete { .. }
                 | Request::ScheduleRun { .. }
                 | Request::ScheduleEnable { .. }
+                | Request::WatcherGet { .. }
+                | Request::WatcherItemGet { .. }
                 | Request::WatcherSave { .. }
                 | Request::WatcherEnable { .. }
                 | Request::WatcherDelete { .. }

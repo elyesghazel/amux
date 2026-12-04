@@ -563,9 +563,21 @@ fn serve_tcp(
                 let Some(hook) = remote.read_hook(request, &stream)? else {
                     return Ok(());
                 };
-                let (reply, answer) = mpsc::channel();
-                shared.events.send(ServerEvent::Webhook(hook, reply))?;
-                let status = answer.recv_timeout(HANDSHAKE_TIMEOUT).unwrap_or(503);
+                let status = match remote.hooks.admit(&hook) {
+                    Err(status) => status,
+                    Ok(permit) => {
+                        let (reply, answer) = mpsc::channel();
+                        if shared
+                            .events
+                            .try_send(ServerEvent::Webhook(hook, reply, permit))
+                            .is_ok()
+                        {
+                            answer.recv_timeout(HANDSHAKE_TIMEOUT).unwrap_or(503)
+                        } else {
+                            503
+                        }
+                    }
+                };
                 let body = json!({"ok": status < 300});
                 return remote::respond(&stream, status, &body);
             }
@@ -1164,7 +1176,9 @@ fn websocket(
 fn reject_view(socket: &mut Socket, message: &ClientMsg) -> Result<()> {
     const DENIED: &str = "view-only device: input and control are not allowed";
     let reply = match message {
-        ClientMsg::Focus { .. } | ClientMsg::AckRing { .. } => return Ok(()),
+        ClientMsg::Focus { .. } | ClientMsg::AckRing { .. } | ClientMsg::WatcherSubscribe => {
+            return Ok(());
+        }
         ClientMsg::Cmd { id, .. } | ClientMsg::Request { id, .. } => ServerMsg::Reply {
             id: *id,
             result: Err(DENIED.into()),

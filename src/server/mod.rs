@@ -81,7 +81,7 @@ enum ServerEvent {
     /// A worker thread finished a watcher step (#30).
     Watcher(Box<watchers::Job>),
     /// `POST /hook/<id>` from the TCP listener.
-    Webhook(watchers::Hook, Sender<u16>),
+    Webhook(watchers::Hook, Sender<u16>, watchers::HookPermit),
     /// A search finished for a client's `request{id}`.
     SearchDone(ClientId, u64, Value),
 }
@@ -237,6 +237,9 @@ fn serve_at(
         Err(error) => {
             eprintln!("perch: no trusted folders, agents load user settings only: {error:#}")
         }
+    }
+    if let Some(remote) = &remote {
+        server.watchers.hooks = Arc::clone(&remote.hooks);
     }
     if let Some(store) = store {
         server.restore_agents(store);
@@ -395,7 +398,7 @@ fn run(
             }
             Ok(ServerEvent::Worktree(job)) => server.worktree_done(*job),
             Ok(ServerEvent::Watcher(job)) => server.watcher_done(*job),
-            Ok(ServerEvent::Webhook(hook, reply)) => {
+            Ok(ServerEvent::Webhook(hook, reply, _permit)) => {
                 let _ = reply.send(server.webhook(hook));
             }
             Ok(ServerEvent::Request(Request::Search(search), reply)) => {

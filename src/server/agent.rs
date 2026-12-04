@@ -417,6 +417,10 @@ pub struct AgentPane {
     pub brief: Option<Brief>,
     /// `[agents] handoff_at` as a percentage, None when off (#57).
     pub continue_at: Option<u8>,
+    /// Flags perch adds to every Claude process of this pane: the limits of
+    /// a watcher run (#30).
+    pub run_args: Vec<String>,
+    /// Continued in / continued from another thread (#57).
     pub links: Links,
     /// Workspace to rejoin if it still exists in this daemon.
     pub archived_from: Option<crate::proto::WorkspaceId>,
@@ -458,6 +462,7 @@ impl AgentPane {
             relaunch: false,
             brief: None,
             continue_at: None,
+            run_args: Vec::new(),
             links: Links::default(),
             archived_from: None,
             profile: None,
@@ -550,6 +555,9 @@ impl AgentPane {
         }
         let dir = self.spec.start_dir()?;
         let mut argv = self.spec.argv(self.session_id.as_deref());
+        if self.spec.provider == "claude" {
+            argv.extend(self.run_args.iter().cloned());
+        }
         let profile_session = if let Some((profile, _)) = profile {
             profile.validate_program(&self.spec.program)?;
             match &self.session_id {

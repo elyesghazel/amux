@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use serde_json::Value;
@@ -52,6 +52,16 @@ pub fn has_authors(source: &WatcherSource) -> bool {
             | WatcherSource::GithubReviewComments { .. }
             | WatcherSource::GithubCi { .. }
             | WatcherSource::Mail { .. }
+    )
+}
+
+/// Whether items of this source never start on their own.
+pub fn requires_approval(source: &WatcherSource) -> bool {
+    matches!(
+        source,
+        WatcherSource::Mail { .. }
+            | WatcherSource::GithubIssues { .. }
+            | WatcherSource::GithubReviewComments { .. }
     )
 }
 
@@ -440,44 +450,78 @@ pub fn parse_mail(key: String, raw: &str) -> Event {
     }
 }
 
-/// The messages of a Maildir (`new/` and `cur/`).
+/// The messages of a Maildir (`new/` and `cur/`). Hold the directory
+/// descriptors from listing through reading, so a renamed folder or a
+/// substituted symlink cannot change which mailbox is read.
 fn mail(dir: &Path) -> Result<Vec<Event>, String> {
-    let mut found: Vec<(std::time::SystemTime, String, PathBuf)> = Vec::new();
-    let mut folders = 0;
-    for sub in ["new", "cur"] {
-        let Ok(entries) = fs::read_dir(dir.join(sub)) else {
-            continue;
-        };
-        folders += 1;
-        for entry in entries.flatten().take(20_000) {
-            let Ok(meta) = entry.metadata() else { continue };
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !meta.is_file() || name.starts_with('.') {
-                continue;
+    use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, open, openat, statat};
+
+    let directory = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let err = |e| format!("{}: {e}", dir.display());
+    let mut root = open("/", directory, Mode::empty()).map_err(err)?;
+    for part in dir.components() {
+        use std::path::Component;
+        match part {
+            Component::RootDir => {}
+            Component::Normal(name) => {
+                root = openat(&root, name, directory, Mode::empty()).map_err(err)?
             }
-            // The part before the flags stays when a message is read.
-            let id = name.split(':').next().unwrap_or(&name).to_string();
-            let at = meta.modified().unwrap_or(UNIX_EPOCH);
-            found.push((at, id, entry.path()));
+            _ => return Err(format!("invalid Maildir path {}", dir.display())),
         }
     }
-    if folders == 0 {
+
+    let mut folders = Vec::new();
+    let mut found = Vec::new();
+    for sub in ["new", "cur"] {
+        let Ok(folder) = openat(&root, sub, directory, Mode::empty()) else {
+            continue;
+        };
+        let Ok(entries) = Dir::read_from(&folder) else {
+            continue;
+        };
+        let index = folders.len();
+        for entry in entries.take(20_000).flatten() {
+            let name = entry.file_name();
+            if name.to_bytes().starts_with(b".") {
+                continue;
+            }
+            let Ok(stat) = statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW) else {
+                continue;
+            };
+            if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+                continue;
+            }
+            let key = name.to_string_lossy();
+            let id = key.split(':').next().unwrap_or(&key).to_string();
+            found.push((
+                stat.st_mtime,
+                stat.st_mtime_nsec,
+                id,
+                index,
+                name.to_owned(),
+            ));
+        }
+        folders.push(folder);
+    }
+    if folders.is_empty() {
         return Err(format!(
-            "{} is not a Maildir (no new/ or cur/)",
+            "{} is not a Maildir (no regular new/ or cur/ directory)",
             dir.display()
         ));
     }
-    found.sort();
+    found.sort_unstable();
     let skip = found.len().saturating_sub(MAX_MAILS);
     Ok(found
         .into_iter()
         .skip(skip)
-        .filter_map(|(_, id, path)| {
+        .filter_map(|(_, _, id, index, name)| {
+            let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+            let file = fs::File::from(openat(&folders[index], &*name, flags, Mode::empty()).ok()?);
+            if !file.metadata().ok()?.is_file() {
+                return None;
+            }
             let mut raw = Vec::new();
-            open_plain(&path)?
-                .take(MAX_MAIL)
-                .read_to_end(&mut raw)
-                .ok()?;
+            file.take(MAX_MAIL).read_to_end(&mut raw).ok()?;
             Some(parse_mail(
                 format!("mail:{id}"),
                 &String::from_utf8_lossy(&raw),
@@ -486,18 +530,7 @@ fn mail(dir: &Path) -> Result<Vec<Event>, String> {
         .collect())
 }
 
-/// Open a regular file without following a link or blocking on a pipe.
-fn open_plain(path: &Path) -> Option<fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .ok()?;
-    file.metadata().ok()?.is_file().then_some(file)
-}
-
-/// `*` matches any run of characters.
+/// Match a file pattern where `*` stands for any sequence of bytes.
 pub fn matches(pattern: &str, path: &str) -> bool {
     let (p, t) = (pattern.as_bytes(), path.as_bytes());
     let (mut i, mut j, mut star) = (0, 0, None);

@@ -311,7 +311,8 @@ export type Request =
   | { op: "schedule_run"; id: number; rev?: number }
   | { op: "schedule_get"; id: number }
   | { op: "schedule_enable"; id: number; enabled: boolean; rev: number }
-  | { op: "watcher_list" }
+  | { op: "watcher_get"; id: number }
+  | { op: "watcher_item_get"; item: number }
   | { op: "watcher_save"; watcher: WatcherSpec; new_secret?: boolean }
   | { op: "watcher_enable"; id: number; enabled: boolean; rev: number }
   | { op: "watcher_delete"; id: number; rev: number }

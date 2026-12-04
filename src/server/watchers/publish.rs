@@ -114,7 +114,7 @@ fn strings(args: &[&str]) -> Vec<String> {
 
 /// `GET path` with `key=value` fields.
 pub fn gh_get(program: &str, path: &str, fields: &[String]) -> Result<Value, String> {
-    let mut args = strings(&["api", "--method", "GET", path]);
+    let mut args = strings(&["api", "--method", "GET", path, "--hostname", "github.com"]);
     for field in fields {
         // `-f` takes the value literally (`-F` would read `@file`).
         args.push("-f".into());
@@ -138,7 +138,8 @@ pub fn comment(
 ) -> Result<Option<String>, String> {
     let mut args = strings(&["issue", "comment"]);
     args.push(number.to_string());
-    args.extend(strings(&["--repo", repo, "--body-file", "-"]));
+    let target = format!("github.com/{repo}");
+    args.extend(strings(&["--repo", &target, "--body-file", "-"]));
     let out = gh(program, &args, Some(&defuse(body)))?;
     Ok(link(&out))
 }
@@ -150,45 +151,45 @@ fn link(out: &str) -> Option<String> {
         .map(|w| clip(w, 500))
 }
 
-/// The commit a pull request from `worktree` would publish: its `HEAD`, on
-/// `branch`, ahead of `base`, with nothing left uncommitted.
-pub fn inspect(worktree: &Path, branch: &str, base: &str, trusted: bool) -> Result<String, String> {
-    let on = git(worktree, trusted, ["symbolic-ref", "--short", "HEAD"])
-        .map_err(|_| "the worktree is not on a branch".to_string())?;
-    if on != branch {
-        return Err(format!("the worktree is on {on}, not on {branch}"));
-    }
-    let dirty = git(
-        worktree,
-        trusted,
-        ["status", "--porcelain", "--untracked-files=normal"],
-    )?;
-    if !dirty.is_empty() {
-        return Err("the agent left uncommitted changes in the worktree".into());
-    }
+/// Inspect the branch in the repository's object database. Reading the
+/// worktree would run configured clean filters on agent-written files.
+pub fn inspect(repo: &Path, branch: &str, base: &str) -> Result<String, String> {
+    let reference = format!("refs/heads/{branch}^{{commit}}");
     let head = git(
-        worktree,
-        trusted,
-        ["rev-parse", "--verify", "HEAD^{commit}"],
+        repo,
+        false,
+        ["--no-replace-objects", "rev-parse", "--verify", &reference],
     )?;
-    let ahead = git(
-        worktree,
-        trusted,
-        ["rev-list", "--count", &format!("{base}..{head}")],
-    )?;
-    if ahead == "0" {
+    if head == base {
         return Err("the agent committed nothing".into());
     }
+    git(
+        repo,
+        false,
+        [
+            "--no-replace-objects",
+            "merge-base",
+            "--is-ancestor",
+            base,
+            &head,
+        ],
+    )
+    .map_err(|_| "the proposed commit does not descend from the worktree base".to_string())?;
     Ok(head)
 }
 
 /// Whether the remote `url` is the GitHub repository `repo`.
 pub fn remote_is(url: &str, repo: &str) -> bool {
-    let url = url.trim_end_matches('/');
-    let url = url.strip_suffix(".git").unwrap_or(url).to_lowercase();
-    let repo = repo.to_lowercase();
-    url.strip_suffix(&repo)
-        .is_some_and(|head| head.ends_with('/') || head.ends_with(':'))
+    let path = url
+        .strip_prefix("https://github.com/")
+        .or_else(|| url.strip_prefix("git@github.com:"))
+        .or_else(|| url.strip_prefix("ssh://git@github.com/"));
+    path.is_some_and(|path| {
+        let path = path.trim_end_matches('/');
+        path.strip_suffix(".git")
+            .unwrap_or(path)
+            .eq_ignore_ascii_case(repo)
+    })
 }
 
 pub struct PullRequest {
@@ -214,6 +215,10 @@ pub fn pull_request(pr: &PullRequest) -> Result<Option<String>, String> {
             pr.repo
         ));
     }
+    let resolved = git(&pr.root, false, ["ls-remote", "--get-url", "--", &url])?;
+    if resolved != url {
+        return Err("Git rewrites the verified push URL: nothing pushed".into());
+    }
     let refspec = format!("{}:refs/heads/{}", pr.commit, pr.branch);
     git_for(
         &pr.root,
@@ -222,7 +227,8 @@ pub fn pull_request(pr: &PullRequest) -> Result<Option<String>, String> {
         PUSH_TIMEOUT,
     )
     .map_err(|e| format!("push failed: {e}"))?;
-    let mut args = strings(&["pr", "create", "--repo", &pr.repo, "--head", &pr.branch]);
+    let target = format!("github.com/{}", pr.repo);
+    let mut args = strings(&["pr", "create", "--repo", &target, "--head", &pr.branch]);
     args.push(format!("--title={}", defuse(&pr.title)));
     args.extend(strings(&["--body-file", "-"]));
     let out = gh(&pr.gh, &args, Some(&defuse(&pr.body)))

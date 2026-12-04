@@ -71,6 +71,19 @@ export function WatcherApproval({
   const review = status === "review";
   const pane = item.pane;
   const [expanded, setExpanded] = useState(false);
+  const [detail, setDetail] = useState<WatcherItem | null>(null);
+  const [loading, setLoading] = useState(false);
+  async function reveal(opened: boolean) {
+    setExpanded(opened);
+    if (!opened || detail || loading || !live) return;
+    setLoading(true);
+    setError("");
+    const answer = result<{ item: WatcherItem }>(await request({ op: "watcher_item_get", item: item.id }));
+    if (typeof answer === "string") setError(answer);
+    else if (answer.item.status === status) setDetail(answer.item);
+    else setError("This item is no longer waiting for that answer.");
+    setLoading(false);
+  }
   async function decide(approve: boolean) {
     setBusy(true);
     setError("");
@@ -86,12 +99,13 @@ export function WatcherApproval({
       </div>
       <p className="question">{visible(item.title)}{item.author && <> · {visible(item.author)}</>}</p>
       {review && item.commit && <p><code>{visible(item.branch ?? "")} · {item.commit.slice(0, 12)}</code></p>}
-      <details onToggle={(event) => setExpanded(event.currentTarget.open)}>
+      <details onToggle={(event) => void reveal(event.currentTarget.open)}>
         <summary>{review ? "View result" : "View full prompt"}</summary>
-        <pre className="watcher-text">{visible(review ? item.summary ?? "No summary" : item.prompt)}</pre>
+        {loading && <p className="muted" role="status">Loading…</p>}
+        {detail && <pre className="watcher-text">{visible(review ? detail.summary ?? "No summary" : detail.prompt)}</pre>}
       </details>
       <div className="actions">
-        <button type="button" className="button primary" disabled={!live || busy || !expanded}
+        <button type="button" className="button primary" disabled={!live || busy || !expanded || !detail}
           onClick={() => void decide(true)}>
           {review ? (watcher.result.kind === "pr" ? "Publish pull request" : "Post comment") : "Approve run"}
         </button>
@@ -164,14 +178,10 @@ export function Watchers({ watchers, presets, live, request, open }: {
       return;
     }
     setBusy(true);
-    const answer = result<{ watchers: WatcherMeta[] }>(await request({ op: "watcher_list" }));
+    const answer = result<{ watcher: WatcherSpec }>(await request({ op: "watcher_get", id: watcher.id }));
     setBusy(false);
     if (typeof answer === "string") setError(answer);
-    else {
-      const loaded = answer.watchers.find((entry) => entry.id === watcher.id);
-      if (loaded) setEditing(loaded);
-      else setError("The watcher was removed.");
-    }
+    else setEditing(answer.watcher);
   }
 
   const idle = live && !busy && !editing && !drafting;
@@ -313,6 +323,8 @@ function WatcherForm({ initial, presets, missing, disabled, save, cancel }: {
   const { source, action, limits, result: output } = spec;
   const github = "repo" in source;
   const canPoll = github || source.type === "mail" || source.type === "files";
+  const asksFirst = (type: WatcherSource["type"]) =>
+    type === "mail" || type === "github_issues" || type === "github_review_comments";
   const update = (patch: Partial<WatcherSpec>) => setSpec((current) => ({ ...current, ...patch }));
   const tokens = (text: string) => text.split(",").map((part) => part.trim()).filter(Boolean);
 
@@ -337,7 +349,7 @@ function WatcherForm({ initial, presets, missing, disabled, save, cancel }: {
           <select value={source.type} onChange={(event) => {
             const type = event.target.value as WatcherSource["type"];
             setNewSecret(false);
-            update({ source: newSource(type), gate: type === "mail" ? "ask" : spec.gate,
+            update({ source: newSource(type), gate: asksFirst(type) ? "ask" : spec.gate,
               result: { kind: "none", review: true } });
           }}>
             {Object.entries(sources).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
@@ -406,7 +418,7 @@ function WatcherForm({ initial, presets, missing, disabled, save, cancel }: {
         <label>Start
           <select value={spec.gate} onChange={(event) => update({ gate: event.target.value as WatcherSpec["gate"] })}>
             <option value="ask">Ask in inbox</option>
-            <option value="auto" disabled={source.type === "mail"}>Start automatically</option>
+            <option value="auto" disabled={asksFirst(source.type)}>Start automatically</option>
           </select>
         </label>
         <label>Result
@@ -445,6 +457,10 @@ function WatcherForm({ initial, presets, missing, disabled, save, cancel }: {
             onChange={(event) => update({ limits: { ...limits, max_cost_cents: event.target.valueAsNumber || undefined } })} />
         </label>
       </div>
+      <p className="muted">
+        Claude gets the cost limit and a limit of 0 sub-agents at launch. Its cost is an estimate that a
+        running turn can overshoot. A higher sub-agent limit stops the run once it is passed.
+      </p>
       <label className="check"><input type="checkbox" checked={spec.enabled}
         onChange={(event) => update({ enabled: event.target.checked })} /> Enabled</label>
       <div className="actions">

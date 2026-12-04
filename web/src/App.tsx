@@ -593,7 +593,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
   const inbox = (
     <Inbox items={items} live={live} actions={inboxActions}>
       {approvals.map((approval) => (
-        <WatcherApproval key={approval.item.id} {...approval} live={live} request={request} open={inboxActions.open} />
+        <WatcherApproval key={`${approval.item.id}-${approval.status}`} {...approval} live={live} request={request} open={inboxActions.open} />
       ))}
     </Inbox>
   );

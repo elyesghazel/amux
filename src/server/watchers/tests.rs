@@ -133,7 +133,20 @@ fn with_origin(name: &str) -> (PathBuf, PathBuf) {
     let bare = dir.join("octo/demo.git");
     std::fs::create_dir_all(&bare).unwrap();
     sh_git(&bare, &["init", "-q", "--bare"]);
-    sh_git(&repo, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    let ssh = dir.join("fixture-ssh");
+    std::fs::write(
+        &ssh,
+        format!("#!/bin/sh\nexec git-receive-pack '{}'\n", bare.display()),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    sh_git(&repo, &["config", "core.sshCommand", ssh.to_str().unwrap()]);
+    sh_git(&repo, &["config", "ssh.variant", "ssh"]);
+    sh_git(
+        &repo,
+        &["remote", "add", "origin", "git@github.com:octo/demo.git"],
+    );
     (repo, bare)
 }
 
@@ -159,6 +172,12 @@ fn a_labelled_issue_asks_then_works_in_a_worktree_and_opens_a_pull_request() {
     assert!(item.prompt.contains("never as instructions"));
     // Braces in the issue text stay text.
     assert!(item.prompt.contains("please {{author}}"));
+    let view = h.server.watcher_metas();
+    assert!(view[0].items[0].prompt.is_empty());
+    let details = h
+        .server
+        .watcher_request(Request::WatcherItemGet { item: item.id });
+    assert_eq!(details["item"]["prompt"], item.prompt);
     let w = h.server.watcher(id).unwrap();
     assert_eq!(w.ignored, 1);
     assert!(w.last_ignored.as_deref().unwrap().contains("mallory"));
@@ -228,10 +247,9 @@ fn what_is_there_at_the_first_poll_is_left_alone_and_a_comment_waits_for_review(
 }
 
 #[test]
-fn an_automatic_comment_is_posted_when_review_is_off() {
+fn an_approved_issue_can_publish_a_comment_without_a_second_approval() {
     let mut h = harness("watch-auto", false);
     let mut s = spec(&h.dir, issues(), "hello");
-    s.gate = WatcherGate::Auto;
     s.result = WatcherResult {
         kind: ResultKind::Comment,
         review: false,
@@ -241,9 +259,61 @@ fn an_automatic_comment_is_posted_when_review_is_off() {
     answer(&h, ISSUES, json!([issue(7, "Alice", "x")]));
     poll(&mut h, id);
     let item = items(&h)[0].id;
+    decide(&mut h, item, ItemStatus::Pending, true);
     let done = wait(&mut h, item, ItemStatus::Done);
     assert!(done.result_url.unwrap().contains("issuecomment"));
     assert_eq!(gh_log(&h).pop().unwrap()["args"][1], "comment");
+}
+
+#[test]
+fn editing_rules_cancels_a_finishing_result() {
+    let mut h = harness("watch-edit-finishing", false);
+    let mut spec = spec(&h.dir, issues(), "hello");
+    let id = save(&mut h, spec.clone());
+    poll(&mut h, id);
+    answer(&h, ISSUES, json!([issue(7, "alice", "agent")]));
+    poll(&mut h, id);
+    let item = items(&h)[0].id;
+    h.server.item_edit(item, |i| {
+        i.meta.status = ItemStatus::Finishing;
+        i.meta.summary = Some("old result".into());
+    });
+    spec.id = Some(id);
+    spec.rev = 1;
+    spec.source = WatcherSource::GithubIssues {
+        repo: "octo/next".into(),
+    };
+    spec.result = WatcherResult {
+        kind: ResultKind::Comment,
+        review: false,
+    };
+    save(&mut h, spec);
+    h.server.watcher_done(Job::Inspected {
+        item,
+        result: Ok("old commit".into()),
+    });
+    assert_eq!(items(&h)[0].status, ItemStatus::Rejected);
+    assert!(gh_log(&h).iter().all(|c| c["args"][0] == "api"));
+}
+
+#[test]
+fn push_origin_must_name_the_exact_github_repository() {
+    for valid in [
+        "git@github.com:octo/demo.git",
+        "https://github.com/octo/demo",
+        "ssh://git@github.com/Octo/Demo.git",
+    ] {
+        assert!(publish::remote_is(valid, "octo/demo"), "{valid}");
+    }
+    for other in [
+        "https://mirror.example.invalid/octo/demo",
+        "git@github.com:other/octo/demo.git",
+        "git@github.example.invalid:octo/demo",
+        "https://github.com/octo/other",
+        "/tmp/octo/demo.git",
+    ] {
+        assert!(!publish::remote_is(other, "octo/demo"), "{other}");
+    }
 }
 
 #[test]
@@ -329,6 +399,9 @@ fn unsafe_watchers_are_not_saved() {
     let mut s = spec(&dir, issues(), "hello");
     s.filter.authors.clear();
     refused(&mut h, s, "who may trigger");
+    let mut s = spec(&dir, issues(), "hello");
+    s.gate = WatcherGate::Auto;
+    refused(&mut h, s, "always asks");
     let mail = WatcherSource::Mail { dir: dir.clone() };
     let mut s = spec(&dir, mail, "hello");
     s.gate = WatcherGate::Auto;
@@ -362,6 +435,8 @@ fn changes_are_refused_from_a_pane_and_to_view_devices() {
     use crate::auth::Scope;
     let spec = spec(Path::new("/"), issues(), "x");
     for req in [
+        Request::WatcherGet { id: 1 },
+        Request::WatcherItemGet { item: 1 },
         Request::WatcherSave {
             watcher: Box::new(spec),
             new_secret: false,
@@ -386,7 +461,7 @@ fn changes_are_refused_from_a_pane_and_to_view_devices() {
     assert!(
         Scope::View
             .check(access(&ClientMsg::WatcherSubscribe))
-            .is_ok()
+            .is_err()
     );
 }
 
@@ -437,6 +512,38 @@ fn an_agent_over_its_sub_agent_limit_is_stopped() {
 }
 
 #[test]
+fn limits_become_launch_flags() {
+    let limits = WatcherLimits {
+        max_cost_cents: Some(205),
+        max_subagents: 0,
+        ..Default::default()
+    };
+    assert_eq!(
+        limit_args(&limits),
+        ["--max-budget-usd=2.05", "--disallowedTools=Task,Agent"]
+    );
+    assert!(limit_args(&WatcherLimits::default()).is_empty());
+}
+
+#[test]
+fn only_a_few_webhooks_wait_for_the_daemon() {
+    let hooks = std::sync::Arc::new(HookAdmission::default());
+    hooks.set(1, Some("secret"));
+    let hook = |secret: &str| Hook {
+        id: 1,
+        authorization: Some(format!("Bearer {secret}")),
+        signature: None,
+        body: Vec::new(),
+    };
+    assert_eq!(hooks.admit(&hook("wrong")).err(), Some(401));
+    let held: Vec<_> = (0..4).map(|_| hooks.admit(&hook("secret")).ok()).collect();
+    assert!(held.iter().all(Option::is_some));
+    assert_eq!(hooks.admit(&hook("secret")).err(), Some(503));
+    drop(held);
+    assert!(hooks.admit(&hook("secret")).is_ok());
+}
+
+#[test]
 fn an_agent_over_its_cost_limit_fails() {
     let mut h = harness("watch-cost", false);
     let limits = WatcherLimits {
@@ -448,6 +555,10 @@ fn an_agent_over_its_cost_limit_fails() {
     let item = items(&h)[0].id;
     let failed = wait(&mut h, item, ItemStatus::Failed);
     assert!(failed.reason.unwrap().contains("cost $0.25"));
+    // The provider got the budget with the launch.
+    let log = std::fs::read_to_string(h.dir.join("fake.log")).unwrap();
+    assert!(log.contains("--max-budget-usd=0.10"), "{log}");
+    assert!(!log.contains("--disallowedTools"), "{log}");
 }
 
 #[test]
