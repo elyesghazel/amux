@@ -327,6 +327,28 @@ the web UI. It opens the URL of a daemon, local or remote, and uses the UI
 served there. It is its own Cargo workspace, so a `cargo build` at the
 repository root never builds it.
 
+**Sharp text on Linux.** The web client ships its fonts (Inter Tight and
+JetBrains Mono, OFL) and draws every icon as SVG, so nothing in the page is a
+bitmap. If text still looks soft, as if scaled up, the window is most likely
+being scaled by the compositor:
+
+- WebKitGTK uses GTK 3, which knows only whole scale factors. Under native
+  Wayland at a fractional scale (1.25, 1.5) GTK draws at 2x and the
+  compositor scales it down, which stays sharp. Check that the app really runs
+  on Wayland: `GDK_BACKEND=x11` (often set to work around NVIDIA issues) puts
+  it on XWayland, where the compositor scales a 1x picture up and everything
+  blurs. On Hyprland, `hyprctl clients` shows `xwayland: 1` for such a window.
+- If XWayland is needed, set `xwayland { force_zero_scaling = true }` in
+  Hyprland and start the app with `GDK_SCALE=2` (and `GDK_DPI_SCALE=0.5` if
+  the UI gets too big); then use the app's own zoom (`Ctrl+=`/`Ctrl+-`) to fine-tune.
+- `WEBKIT_DISABLE_DMABUF_RENDERER=1` and `WEBKIT_DISABLE_COMPOSITING_MODE=1`
+  avoid blank windows on some NVIDIA drivers; if one of them is set and text
+  is blurry, try without it first.
+- Font rendering itself follows fontconfig: grayscale or subpixel
+  antialiasing and hinting (`hintslight`) are set there, not in the page.
+
+On Windows, WebView2 follows the per-monitor scale and needs nothing.
+
 Dictation records through the webview. On Linux, WebKitGTK does that with
 GStreamer, so the base, good and bad plugin packages have to be installed.
 
@@ -426,6 +448,17 @@ you. Settings, Tray in the app chooses what its menu lists: the needs-you list
 actions. Linux needs `libayatana-appindicator3` for it; without, the app runs
 without a tray. Closing the window still quits the app; agents keep running in
 the daemon.
+
+The menu is the system's own (a StatusNotifierItem menu on Linux, a Win32
+menu on Windows), so it can't look exactly like screen 48. What carries over:
+the order and grouping, separators, the ring icons for usage, check marks for
+environments and plain text for each row. What the platform can't draw: section
+headings with a count badge (they are disabled rows), text in the state
+colours, a second right-aligned column (the reason or reset time follows the
+name instead), and the font and surfaces of the app. On Linux the panel
+(waybar, GNOME Shell, KDE) draws the menu; most panels show no tooltip on
+hover and open the menu on any click, so the left click can't open the window
+there.
 
 ## Config
 
