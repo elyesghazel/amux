@@ -6365,6 +6365,7 @@ input[type="radio"] {
 }
 .prov-add .remote-error {
   flex-basis: 100%;
+}
 
 /* Model and effort picker (#77). */
 .effort-row {
