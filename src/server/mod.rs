@@ -80,13 +80,16 @@ pub fn serve(env: String, local: bool) -> Result<()> {
         eprintln!("perch: {warning}");
     }
     let socket = ipc::socket_path(&env);
-    let devices = match (&cfg.server.listen, local) {
-        (Some(_), false) => Some(remote::devices_path()?),
-        (Some(_), true) => {
-            eprintln!("perch: auto-started daemon, not opening [server] listen");
+    // `perch serve` keeps paired devices even without a listener, so remote
+    // access can be turned on at runtime (#64).
+    let devices = match opens_devices(local) {
+        true => Some(remote::devices_path()?),
+        false => {
+            if cfg.server.listen.is_some() {
+                eprintln!("perch: auto-started daemon, not opening [server] listen");
+            }
             None
         }
-        (None, _) => None,
     };
     // Agent panes keep their events here and come back after a restart. A
     // store that can't be opened leaves agents working, in memory only.
@@ -110,6 +113,12 @@ pub fn serve(env: String, local: bool) -> Result<()> {
         store,
         crate::config::config_path(),
     )
+}
+
+/// Whether a daemon keeps paired devices and may open TCP: `perch serve`
+/// does, the auto-started local daemon never does.
+fn opens_devices(local: bool) -> bool {
+    !local
 }
 
 /// With `devices`, open `[server] listen` (if set) and keep paired devices
