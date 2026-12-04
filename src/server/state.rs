@@ -518,7 +518,11 @@ impl Server {
                 let area = Rect::from(area);
                 let r = inner(area);
                 // Never the daemon's own folder (often home): the given
-                // folder, the focused pane's, or no start.
+                // folder, the focused pane's, or no start. A relative
+                // folder would resolve against the daemon's own.
+                if cwd.as_ref().is_some_and(|c| c.is_relative()) {
+                    return Err("an agent needs a full folder path, starting with /".into());
+                }
                 let cwd = cwd.or_else(|| self.pane_cwd(cwd_from));
                 let (name, mut spec) = self.resolve_agent(provider, preset, cwd, model)?;
                 if let Some(mode) = permission_mode.filter(|m| *m != spec.permission_mode) {

@@ -480,7 +480,7 @@ only that agent.
     but no workspace refers to them.
 - Client to daemon:
   - `cmd{op:"new_agent", provider?, preset?, cwd?, cwd_from?, model?, prompt?, area}` (`provider`: `claude`, the default, or `codex`): an agent pane in a new
-    workspace.
+    workspace. A relative `cwd` is refused: it would resolve against the daemon's own folder.
   - `cmd{op:"trust_folder", pane}`: see trusted folders above.
   - `cmd{op:"agent_prompt", pane, text}` (at most 64 KiB), `cmd{op:"agent_interrupt", pane}`. A prompt to an
     agent whose process ended starts it again with `--resume=<session_id>`. `request{op:"send"}` with

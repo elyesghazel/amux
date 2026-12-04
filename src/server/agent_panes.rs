@@ -2829,6 +2829,12 @@ pub(super) mod tests {
                 .command(0, new(Some(h.dir.join("gone"))))
                 .unwrap_err();
             assert!(missing.contains("is not a folder"), "{missing}");
+            // Relative paths would resolve against the daemon's own folder,
+            // even one that exists there.
+            for relative in [".", "src", "", "~/x"] {
+                let err = h.server.command(0, new(Some(relative.into()))).unwrap_err();
+                assert!(err.contains("full folder path"), "{relative:?}: {err}");
+            }
         }
         assert!(h.server.panes.is_empty());
         assert!(codex_log(&h, "argv").is_empty(), "nothing was started");
