@@ -1375,12 +1375,18 @@ mod tcp {
             .unwrap();
         let sleep: u32 = line.trim().parse().unwrap();
         let pane = shell.id();
-        assert!(descends_from_pane(sleep, &[pane]));
-        assert!(descends_from_pane(pane, &[pane]));
-        assert!(!descends_from_pane(std::process::id(), &[pane]));
-        assert!(!descends_from_pane(sleep, &[]));
+        assert!(descends_from_pane(sleep, &[pane], None));
+        assert!(descends_from_pane(pane, &[pane], None));
+        assert!(!descends_from_pane(std::process::id(), &[pane], None));
+        assert!(!descends_from_pane(sleep, &[], None));
+        // Anything the daemon started counts, even with no pane left (#68);
+        // the daemon itself does not.
+        let daemon = Some(std::process::id());
+        assert!(descends_from_pane(sleep, &[], daemon));
+        assert!(descends_from_pane(pane, &[], daemon));
+        assert!(!descends_from_pane(std::process::id(), &[], daemon));
         // A process that is gone counts as inside: fail closed.
-        assert!(descends_from_pane(u32::MAX - 1, &[pane]));
+        assert!(descends_from_pane(u32::MAX - 1, &[pane], None));
         let _ = Command::new("kill").arg(sleep.to_string()).status();
         let _ = shell.wait();
     }
@@ -1761,6 +1767,110 @@ with open(sys.argv[2], "w") as out:
                 }
             }
         }
+    }
+
+    /// Leave the pane's process tree like a daemon does: fork, `setsid` in the
+    /// child, fork again, and let the middle exit. The grandchild writes its new
+    /// parent and session to argv[1], then runs argv[2:].
+    const DETACH_PY: &str = r#"import os, sys, time
+middle = os.fork()
+if middle == 0:
+    os.setsid()
+    me = os.getpid()
+    if os.fork() == 0:
+        while os.getppid() == me:
+            time.sleep(0.01)
+        with open(sys.argv[1], "w") as f:
+            f.write("%d %d\n" % (os.getppid(), os.getsid(0)))
+        os.execvp(sys.argv[2], sys.argv[2:])
+    os._exit(0)
+os.waitpid(middle, 0)
+"#;
+
+    /// #68: a process that detaches from its pane with `setsid` and a double
+    /// fork is still inside it, on the legacy socket and the WebSocket.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_that_detaches_from_a_pane_is_still_inside_it() {
+        let daemon = TestDaemon::start_tcp();
+        let dir = daemon.socket.parent().unwrap();
+        let quote = |v: &Value| format!("'{v}'").replace('\'', "'\\''");
+        let detach = dir.join("detach.py");
+        std::fs::write(&detach, DETACH_PY).unwrap();
+        let legacy = dir.join("legacy.py");
+        std::fs::write(
+            &legacy,
+            r#"import socket, sys
+with open(sys.argv[2], "w") as out:
+    for request in [b'{"op":"pair","label":"agent"}\n', b'{"op":"agents_purge","all":true}\n',
+                    b'{"op":"search","query":"anything"}\n']:
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(sys.argv[1])
+        s.sendall(request)
+        out.write(s.makefile().readline())
+        out.flush()
+    out.write("end\n")
+"#,
+        )
+        .unwrap();
+        let ws = dir.join("ws.py");
+        std::fs::write(&ws, WS_PY).unwrap();
+        let set_mode = json!({"t": "cmd", "id": 1, "op": "agent_set_mode", "pane": 999,
+            "mode": "bypassPermissions", "confirm_bypass": true});
+        let answer = json!({"t": "cmd", "id": 2, "op": "agent_answer", "pane": 999,
+            "request_id": "req-1", "decision": "allow"});
+        let new_agent = json!({"t": "cmd", "id": 3, "op": "new_agent",
+            "area": {"width": 80, "height": 24}});
+        let config = json!({"t": "config_set", "cfg": Config::default()});
+        let (legacy_out, legacy_parent) = (dir.join("legacy.out"), dir.join("legacy.parent"));
+        let (ws_out, ws_parent) = (dir.join("ws.out"), dir.join("ws.parent"));
+        let command = format!(
+            "sh -c 'python3 -I \"{detach}\" \"{}\" python3 -I \"{}\" \"{sock}\" \"{}\"; \
+             python3 -I \"{detach}\" \"{}\" python3 -I \"{}\" \"{sock}\" \"{}\" {} {} {} {} {}; \
+             exec sleep 30'",
+            legacy_parent.display(),
+            legacy.display(),
+            legacy_out.display(),
+            ws_parent.display(),
+            ws.display(),
+            ws_out.display(),
+            PROTOCOL_VERSION,
+            quote(&set_mode),
+            quote(&answer),
+            quote(&new_agent),
+            quote(&config),
+            detach = detach.display(),
+            sock = daemon.socket.display(),
+        );
+        daemon.legacy(&json!({"op": "spawn", "command": command}).to_string());
+
+        let legacy_replies = pane_replies(&legacy_out, 3);
+        let ws_replies = pane_replies(&ws_out, 4);
+        // Both left the pane's session and were reparented: to the daemon,
+        // its child subreaper.
+        for parent in [&legacy_parent, &ws_parent] {
+            let text = std::fs::read_to_string(parent).unwrap();
+            let (ppid, _session) = text.trim().split_once(' ').unwrap();
+            assert_eq!(ppid, std::process::id().to_string(), "{text}");
+        }
+        assert_eq!(legacy_replies.len(), 3, "{legacy_replies:?}");
+        for refused in &legacy_replies {
+            assert_eq!(refused["ok"], false, "{refused}");
+            let error = refused["error"].as_str().unwrap();
+            assert!(error.contains("inside a perch pane"), "{refused}");
+        }
+        assert_eq!(ws_replies.len(), 4, "{ws_replies:?}");
+        for refused in &ws_replies[..3] {
+            let error = refused["result"]["Err"].as_str().unwrap_or_default();
+            assert!(error.contains("inside a perch pane"), "{refused}");
+        }
+        assert_eq!(ws_replies[3]["t"], "error");
+        let error = ws_replies[3]["message"].as_str().unwrap();
+        assert!(error.contains("inside a perch pane"), "{error}");
+
+        // From outside every pane the same pairing still works.
+        let reply = daemon.legacy(r#"{"op":"pair","label":"outside"}"#);
+        assert_eq!(reply["ok"], true, "{reply}");
     }
 
     /// #62: an agent in Bypass takes prompts only from outside perch's panes.

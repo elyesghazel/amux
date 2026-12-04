@@ -680,7 +680,7 @@ fn peer_in_pane(stream: &UnixStream, shared: &Shared) -> bool {
         return true;
     }
     match reply.recv_timeout(Duration::from_secs(10)) {
-        Ok(panes) => descends_from_pane(pid, &panes),
+        Ok(panes) => descends_from_pane(pid, &panes, Some(std::process::id())),
         Err(_) => true,
     }
 }
@@ -692,19 +692,24 @@ fn peer_in_pane(_stream: &UnixStream, _shared: &Shared) -> bool {
 
 /// Whether `pid` runs inside one of `panes` (the processes the panes started,
 /// each a session leader): it or an ancestor is one of them, or belongs to the
-/// session one of them leads, which a reparented orphan keeps. A process that
-/// detaches into a new session of its own is not caught.
+/// session one of them leads, which a reparented orphan keeps, or `daemon`
+/// (the daemon's own pid) is a proper ancestor: perch started it. As a child
+/// subreaper the daemon adopts the orphans of pane processes, so a process that
+/// detaches into a new session and double forks still ends up below it (#68).
 #[cfg(target_os = "linux")]
-pub(super) fn descends_from_pane(pid: u32, panes: &[u32]) -> bool {
-    if panes.is_empty() {
+pub(super) fn descends_from_pane(pid: u32, panes: &[u32], daemon: Option<u32>) -> bool {
+    if panes.is_empty() && daemon.is_none() {
         return false;
     }
     let mut current = pid;
     for _ in 0..MAX_ANCESTORS {
-        let Some((parent, session)) = proc_stat(current) else {
+        let Some((_, parent, session)) = super::reaper::proc_stat(current) else {
             return true;
         };
         if panes.contains(&current) || panes.contains(&session) {
+            return true;
+        }
+        if daemon == Some(parent) {
             return true;
         }
         if parent <= 1 {
@@ -713,18 +718,6 @@ pub(super) fn descends_from_pane(pid: u32, panes: &[u32]) -> bool {
         current = parent;
     }
     true
-}
-
-/// The parent pid and session id from `/proc/<pid>/stat`.
-#[cfg(target_os = "linux")]
-fn proc_stat(pid: u32) -> Option<(u32, u32)> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // The command name may contain spaces and parentheses: skip past the last ')'.
-    let mut fields = stat.get(stat.rfind(')')? + 1..)?.split_whitespace();
-    // state, ppid, pgrp, session
-    let parent = fields.nth(1)?.parse().ok()?;
-    let session = fields.nth(1)?.parse().ok()?;
-    Some((parent, session))
 }
 
 fn legacy(mut stream: UnixStream, shared: &Shared) -> Result<()> {
