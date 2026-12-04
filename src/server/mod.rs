@@ -209,10 +209,9 @@ fn serve_at(
     // reader waits for the actor, whose socket handoffs are all nonblocking.
     let (events, rx) = mpsc::sync_channel(64);
     let scratch = socket.with_file_name(format!("dictation-{env}"));
-    let files = Arc::new(
-        files::Files::new(&cfg.server)
-            .with_dictation(dictation::Dictation::open(&cfg.dictation, scratch)),
-    );
+    let files = Arc::new(files::Files::new(&cfg.server).with_dictation(
+        dictation::Dictation::open(&cfg.dictation, scratch, &crate::config::config_path()),
+    ));
     let mut shared = listen::Shared {
         files: Arc::clone(&files),
         ports: Arc::default(),
@@ -428,6 +427,14 @@ fn run(
                     },
                     confirm,
                 ),
+                ClientMsg::Request {
+                    id: request,
+                    req:
+                        req @ (Request::DictationSetup
+                        | Request::DictationInstall { .. }
+                        | Request::DictationCancel
+                        | Request::DictationRemove { .. }),
+                } => server.dictation_request(id, request, req),
                 ClientMsg::Request {
                     id: request,
                     req: Request::Memory(req),

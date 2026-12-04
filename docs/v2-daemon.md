@@ -1009,7 +1009,7 @@ coarse timestamps) is not noticed; Reload covers it.
 
 | Request | Does |
 |---|---|
-| `GET /dictate` | `{"ok":true,"available":bool,"reason":..,"engine":..,"models":[{"id":..,"installed":bool}],"max_seconds":n}` |
+| `GET /dictate` | `{"ok":true,"available":bool,"reason":..,"engine":..,"models":[{"id":..,"installed":bool}],"max_seconds":n,"installable":bool}` |
 | `PUT /dictate?model=<size>&language=<auto\|de\|en>` | Transcribe the body (a 16 kHz mono 16-bit WAV with a 44-byte header, `Content-Length` required). Answers `{"ok":true,"text":..}` |
 
 - Paired full-scope devices over TCP only, with the `Host`, `Origin`, token and cookie rules of the file
@@ -1028,6 +1028,33 @@ coarse timestamps) is not noticed; Reload covers it.
   logged; the log gets the device and the length. Its control and invisible characters are dropped.
 - The engine is trusted like any program in `config.toml`; its stderr is discarded.
 - Audio is untrusted input to that engine's WAV reader; only the fixed header is accepted.
+
+### Installing the dictation engine and a model (#72)
+
+Four requests on the client connection, for attached full-scope clients only and refused in a pane:
+
+| Request | Does |
+|---|---|
+| `dictation_setup` | Engine source (`config`, `path`, `perch`, `none`), models with size and whether present and removable, the models folder, and the running or last install |
+| `dictation_install {model, confirm?}` | Without `confirm`: the plan (what, URL, bytes, SHA-256, destination, notes) and its hash. With it: start exactly that plan |
+| `dictation_cancel` | Stop the running install |
+| `dictation_remove {model}` | Remove a model perch downloaded |
+
+- Pinned in the daemon: whisper.cpp's own Linux build of one release (x86_64, aarch64) and one revision of
+  the `ggerganov/whisper.cpp` model repository, each file with its size and SHA-256. A client picks a model
+  size from the fixed list and nothing else. No engine is offered when `[dictation] command` names one or
+  `whisper-cli` is on `PATH`; then only a missing model is.
+- `curl` (https only, redirects too, bounded size, stall and total time) writes to a temporary name next to
+  the destination. Size and hash are checked first; only then is a model renamed into the models folder
+  (never over a file that is there) or the archive unpacked. Of the archive only `whisper-cli`, its
+  libraries and the licence are kept (a library link may only point at a file beside it), the program is
+  tried with `--help`, and the folder is renamed into `providers/whisper.cpp/<build>/engine` next to
+  `config.toml` in one step. A failure or cancel leaves nothing under a real name; temporary files a killed
+  daemon left are removed by a later install after a day. `curl` dies with the daemon (Linux).
+- One install at a time. Removing is limited to models with perch's note beside them whose size still fits.
+- Not covered: the engine is trusted like any program in `config.toml` once its archive's hash matched; the
+  libraries it takes from the system are the system's. Processes of the same user can change what is
+  installed, as they can change `config.toml`.
 
 ### Optional agent memory (#33)
 

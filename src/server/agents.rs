@@ -65,6 +65,10 @@ impl Server {
             | Request::ProviderAccountAdd { .. }
             | Request::ProviderSuggest
             | Request::ProviderInstall { .. }
+            | Request::DictationSetup
+            | Request::DictationInstall { .. }
+            | Request::DictationCancel
+            | Request::DictationRemove { .. }
             | Request::NotifyStatus
             | Request::PushSubscribe { .. }
             | Request::PushUnsubscribe { .. }
@@ -225,6 +229,12 @@ impl Server {
                 Err(e) => err(format!("{e:#}")),
             },
             Request::Providers => err("providers requires an attached client"),
+            Request::DictationSetup
+            | Request::DictationInstall { .. }
+            | Request::DictationCancel
+            | Request::DictationRemove { .. } => {
+                err("installing dictation requires an attached client")
+            }
             Request::ProviderSuggest | Request::ProviderInstall { .. } => {
                 err("installing providers requires an attached client")
             }

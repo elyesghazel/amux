@@ -81,13 +81,18 @@ fn opening_removes_what_a_killed_daemon_left() {
     let scratch = dir.path().join("dictation");
     fs::create_dir_all(scratch.join("rec-old")).unwrap();
     fs::write(scratch.join("rec-old/audio.wav"), "left").unwrap();
-    Dictation::open(&DictationConfig::default(), scratch.clone());
+    Dictation::open(
+        &DictationConfig::default(),
+        scratch.clone(),
+        &scratch.with_file_name("config.toml"),
+    );
     assert!(!scratch.exists());
 }
 
 #[test]
 fn a_relative_engine_is_refused() {
     let engine = |command: &str| Engine {
+        own: None,
         cfg: DictationConfig {
             command: vec![command.into()],
             ..DictationConfig::default()

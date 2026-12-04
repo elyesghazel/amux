@@ -1337,6 +1337,25 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         confirm: Option<String>,
     },
+    /// The speech engine and Whisper models on this server, and the running
+    /// install if there is one (#72). Attached clients only; refused in a
+    /// pane, like the three requests below.
+    DictationSetup,
+    /// Install the pinned whisper.cpp build (if the server has no engine)
+    /// and `model`. Without `confirm` the reply is the plan (URLs, pinned
+    /// hashes, sizes, folders) and its hash; sending that hash back as
+    /// `confirm` starts exactly that plan. Progress is in `DictationSetup`.
+    DictationInstall {
+        model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirm: Option<String>,
+    },
+    /// Stop the running install and remove what it downloaded so far.
+    DictationCancel,
+    /// Remove a model perch downloaded.
+    DictationRemove {
+        model: String,
+    },
     /// The Web Push key, how many phones are subscribed and the ntfy topic
     /// (#35). The ntfy token itself is never sent back.
     NotifyStatus,
@@ -1440,6 +1459,10 @@ impl Request {
                 | Request::ProviderAccountAdd { .. }
                 | Request::ProviderSuggest
                 | Request::ProviderInstall { .. }
+                | Request::DictationSetup
+                | Request::DictationInstall { .. }
+                | Request::DictationCancel
+                | Request::DictationRemove { .. }
                 | Request::NotifyStatus
                 | Request::PushSubscribe { .. }
                 | Request::PushUnsubscribe { .. }

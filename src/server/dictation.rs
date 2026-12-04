@@ -32,6 +32,8 @@ use crate::transport::Stream;
 use super::agent::invisible;
 use super::files::{self, Files, Link, Peer, Refusal};
 
+pub(super) mod setup;
+
 const PATH: &str = "/dictate";
 /// The model sizes a client may name.
 pub const MODELS: [&str; 5] = ["tiny", "base", "small", "medium", "large-v3"];
@@ -66,6 +68,8 @@ struct Engine {
     cfg: DictationConfig,
     /// Where recordings lie while the engine reads them.
     scratch: PathBuf,
+    /// The whisper.cpp build perch installs itself (#72), if it has one.
+    own: Option<PathBuf>,
 }
 
 /// One running transcription, released on drop.
@@ -86,7 +90,7 @@ impl Drop for Slot<'_> {
 impl Dictation {
     /// Take recordings, keeping them under `scratch`, which is emptied first:
     /// a daemon that was killed may have left one behind.
-    pub fn open(cfg: &DictationConfig, scratch: PathBuf) -> Self {
+    pub fn open(cfg: &DictationConfig, scratch: PathBuf, config_file: &Path) -> Self {
         if fs::symlink_metadata(&scratch).is_ok_and(|meta| meta.is_dir()) {
             let _ = fs::remove_dir_all(&scratch);
         }
@@ -94,6 +98,7 @@ impl Dictation {
             engine: Some(Engine {
                 cfg: cfg.clone(),
                 scratch,
+                own: setup::own_engine(config_file),
             }),
             ..Self::default()
         }
@@ -162,17 +167,21 @@ impl Engine {
         if name.is_empty() || name.contains('/') {
             return Err("the [dictation] command needs an absolute path or a program name".into());
         }
-        std::env::var_os("PATH")
-            .iter()
-            .flat_map(std::env::split_paths)
-            .map(|dir| dir.join(name))
-            .find(|path| path.is_absolute() && executable(path))
+        on_path(std::env::var_os("PATH"), name)
+            .or_else(|| self.own_program())
             .ok_or_else(|| {
                 format!(
                     "{name} is not on the server's PATH: install whisper.cpp there, or set \
                      [dictation] command in config.toml"
                 )
             })
+    }
+
+    /// perch's own install, used when nothing else names an engine.
+    fn own_program(&self) -> Option<PathBuf> {
+        self.own
+            .clone()
+            .filter(|path| self.cfg.command.is_empty() && setup::installed(path))
     }
 
     fn models_dir(&self) -> Option<PathBuf> {
@@ -225,6 +234,7 @@ impl Engine {
             "engine": self.name(),
             "models": models,
             "max_seconds": self.max_seconds(),
+            "installable": self.installable(),
         })
     }
 
@@ -278,6 +288,14 @@ fn substitute(arg: &str, audio: &Path, model: &Path, size: &str, language: &str)
     }
     out.push(rest);
     out
+}
+
+/// `name` in an absolute entry of `path`.
+fn on_path(path: Option<OsString>, name: &str) -> Option<PathBuf> {
+    path.iter()
+        .flat_map(std::env::split_paths)
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_absolute() && executable(path))
 }
 
 fn executable(path: &Path) -> bool {

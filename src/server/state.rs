@@ -114,6 +114,8 @@ pub(super) struct Server {
     pub(super) setup_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The vetted packages and runtime addresses (#79).
     pub(crate) installer: super::install::Installer,
+    /// Installing the speech engine and its models (#72).
+    pub(super) whisper: super::dictation::setup::Setup,
     pub(super) profile_dir: PathBuf,
     /// Agent turns each room has left before it waits for the user (#36), by
     /// the thread's agent id. Memory only: after a restart a room waits.
@@ -137,7 +139,9 @@ impl Server {
             true => socket.with_file_name("config.toml"),
             false => crate::config::config_path(),
         };
+        let whisper = super::dictation::setup::Setup::new(&cfg.dictation, &config_file);
         Self {
+            whisper,
             cfg,
             panes: HashMap::new(),
             workspaces: Vec::new(),
