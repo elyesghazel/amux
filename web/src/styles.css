@@ -5433,3 +5433,94 @@ button.mode-chip[aria-expanded="true"] {
   font-size: 11px;
   color: var(--ok);
 }
+
+/* Inline agent widgets (#37). */
+.widget {
+  display: grid;
+  gap: 10px;
+  margin: 10px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+}
+.widget-prompt {
+  margin: 0;
+  font-weight: 600;
+}
+.widget-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.widget-form {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.widget-field {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  max-width: 360px;
+}
+.widget-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.widget-range {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.widget-range input {
+  flex: 1;
+}
+.widget-bars {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.widget-bars li {
+  display: grid;
+  grid-template-columns: minmax(60px, 30%) 1fr auto;
+  align-items: center;
+  gap: 8px;
+}
+.widget-bar-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.widget-bar-track {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--line);
+  overflow: hidden;
+}
+.widget-bar-fill {
+  display: block;
+  height: 100%;
+  background: var(--ok);
+}
+.widget-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.widget-progress progress {
+  flex: 1;
+  accent-color: var(--ok);
+}
+.widget-note {
+  margin: 0;
+  font-size: 12px;
+}
+.md-note {
+  display: block;
+  padding: 4px 10px 6px;
+  font-size: 12px;
+}

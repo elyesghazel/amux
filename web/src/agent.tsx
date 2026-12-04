@@ -21,6 +21,7 @@ import { FilePreview, type PreviewSelection } from "./file-preview";
 import { carriesFiles, inFolder } from "./files";
 import { Icon } from "./icons";
 import { Markdown } from "./md";
+import { type WidgetAnswer, WidgetContext } from "./widget-view";
 import { MemoryCard } from "./memory";
 import { mentionedHandles, type Profile, profileOf } from "./mentions";
 import { MentionMenu, RoomAsk, type RoomHost, RoomReply, RoomStatus, useMentionMenu } from "./rooms";
@@ -686,6 +687,20 @@ export function ChatView({
     : undefined;
 
   const open = new Set(agent.pending.map((p) => p.request_id));
+  // Widgets (#37) answer only from the latest reply, while the agent waits.
+  const latestReply = useMemo(() => {
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (items[i]!.type === "user") return null;
+      if (items[i]!.type === "text") return items[i]!.id;
+    }
+    return null;
+  }, [items]);
+  const widgetAnswer = useMemo<WidgetAnswer | null>(() => (host.live && !agent.busy ? {
+    async send(text) {
+      hostRef.current.logs.release(pane);
+      return failure(await hostRef.current.prompt(pane, text));
+    },
+  } : null), [host.live, agent.busy, pane]);
   // A finished tool or turn may have changed the file in the preview (#37).
   const lastStep = useMemo(() => {
     const events = log?.events ?? [];
@@ -796,6 +811,7 @@ export function ChatView({
                 : undefined
             }
             host={host}
+            reply={item.id === latestReply ? widgetAnswer : null}
             settle={
               item.id === items.at(-1)?.id && host.thread && !agent.settled && canPutAside(agent)
                 ? () => host.thread?.(meta, "settle")
@@ -1071,6 +1087,7 @@ function ChatItem({
   parked,
   files,
   settle,
+  reply,
 }: {
   item: Item;
   host: AgentHost;
@@ -1081,6 +1098,8 @@ function ChatItem({
   files?: { pane: PaneId; paths: string[]; onPreview(file: PreviewSelection, trigger: HTMLButtonElement): void };
   /** Settle the thread (#32), offered on the done card that ends it. */
   settle?: () => void;
+  /** Where this reply's widgets send answers (#37); null keeps them inert. */
+  reply?: WidgetAnswer | null;
 }) {
   switch (item.type) {
     case "user":
@@ -1088,7 +1107,9 @@ function ChatItem({
     case "text":
       return (
         <div className="msg assistant md" data-event={item.id}>
-          <Markdown text={visible(item.text)} />
+          <WidgetContext.Provider value={reply ?? null}>
+            <Markdown text={visible(item.text)} />
+          </WidgetContext.Provider>
         </div>
       );
     case "ask":

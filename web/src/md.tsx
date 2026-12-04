@@ -5,6 +5,8 @@
 
 import { type ReactNode, memo } from "react";
 import { type Block, type Inline, parse } from "./markdown";
+import { WidgetView } from "./widget-view";
+import { WIDGET_LANG, parseWidget } from "./widgets";
 
 function spans(nodes: Inline[]): ReactNode[] {
   return nodes.map((n, i) => {
@@ -38,15 +40,20 @@ function blocks(nodes: Block[]): ReactNode[] {
         const H = `h${Math.min(b.level + 2, 6)}` as "h3";
         return <H key={i}>{spans(b.c)}</H>;
       }
-      case "code":
+      case "code": {
+        // An agent's inline widget (#37): data only, checked by widgets.ts.
+        const parsed = b.lang === WIDGET_LANG ? parseWidget(b.v) : null;
+        if (parsed && "widget" in parsed) return <WidgetView key={i} widget={parsed.widget} />;
         return (
           <div key={i} className="md-code">
             {b.lang && <span className="md-lang">{b.lang}</span>}
             <pre>
               <code>{b.v}</code>
             </pre>
+            {parsed && "error" in parsed && <span className="md-note faint">Widget not shown: {parsed.error}</span>}
           </div>
         );
+      }
       case "quote":
         return <blockquote key={i}>{blocks(b.c)}</blockquote>;
       case "list": {
