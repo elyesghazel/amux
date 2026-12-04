@@ -3,15 +3,16 @@
 //! The window navigates to the daemon's URL, so the page runs on the daemon's
 //! origin under the daemon's own CSP, pairs into the daemon's HttpOnly cookie
 //! like a browser tab, and passes the daemon's Origin/Host checks unchanged.
-//! The page is remote content: it gets no Tauri IPC (no capabilities are
-//! granted), no downloads and no device permissions beyond the microphone for
-//! dictation, and it can't leave the daemon's origin. Only a new-window link
-//! opens in the system browser.
+//! The page is remote content: of Tauri it gets one command, drawing the tray
+//! (see `tray`), no downloads and no device permissions beyond the microphone
+//! for dictation, and it can't leave the daemon's origin. Only a new-window
+//! link opens in the system browser.
 
 // No console window next to the app on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod target;
+mod tray;
 
 use std::time::{Duration, Instant};
 
@@ -35,26 +36,41 @@ fn main() {
     };
 
     tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![tray::tray_update])
         .setup(move |app| {
             let daemon = target.url.clone();
             let popup_daemon = target.url.clone();
             let limit = BrowserLimit::new(Duration::from_secs(1));
-            let window =
-                WebviewWindowBuilder::new(app, "main", WebviewUrl::External(target.url.clone()))
-                    .title(format!("perch - {}", target.name))
-                    .inner_size(1280.0, 800.0)
-                    .min_inner_size(360.0, 480.0)
-                    .on_navigation(move |url| target::may_navigate(&daemon, url))
-                    // `target=_blank` and `window.open` never get a Tauri window.
-                    .on_new_window(move |url, _| {
-                        if limit.opens(&popup_daemon, &url, Instant::now()) {
-                            open_external(&url);
-                        }
-                        NewWindowResponse::Deny
-                    })
-                    .on_download(|_, _| false)
-                    .on_permission_request(|_, kind| permission(kind))
-                    .build()?;
+            // Without a tray the page is told nothing and granted nothing.
+            let has_tray = match tray::create(app.handle())
+                .and_then(|()| tray::grant(app.handle(), &target.url))
+            {
+                Ok(()) => true,
+                Err(e) => {
+                    eprintln!("perch-desktop: {e:#}");
+                    false
+                }
+            };
+            let mut builder =
+                WebviewWindowBuilder::new(app, "main", WebviewUrl::External(target.url.clone()));
+            if has_tray {
+                builder = builder.initialization_script(tray::MARKER);
+            }
+            let window = builder
+                .title(format!("perch - {}", target.name))
+                .inner_size(1280.0, 800.0)
+                .min_inner_size(360.0, 480.0)
+                .on_navigation(move |url| target::may_navigate(&daemon, url))
+                // `target=_blank` and `window.open` never get a Tauri window.
+                .on_new_window(move |url, _| {
+                    if limit.opens(&popup_daemon, &url, Instant::now()) {
+                        open_external(&url);
+                    }
+                    NewWindowResponse::Deny
+                })
+                .on_download(|_, _| false)
+                .on_permission_request(|_, kind| permission(kind))
+                .build()?;
             enable_microphone(&window)?;
             Ok(())
         })

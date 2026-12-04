@@ -27,7 +27,7 @@ anyhow = "1"
 dirs = "6"
 open = "5"
 serde = { version = "1", features = ["derive"] }
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 toml = "0.8"
 
 # Same crate wry builds on: switches on microphone capture for dictation.

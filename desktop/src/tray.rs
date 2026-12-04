@@ -1,0 +1,423 @@
+//! The tray (screens 42 and 48): an open ring, an amber dot and a count when
+//! an agent needs you, and a menu the page describes from its settings.
+//!
+//! This is the one thing the page may ask of the shell: `tray_update`, granted
+//! to the daemon's origin in the main window and nothing else. The model is
+//! plain text, bounded and cleaned here. A click sends the entry's id back to
+//! the page as an event; the shell itself acts only on "Show" and "Quit".
+
+use std::f64::consts::PI;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use anyhow::{Result, anyhow, ensure};
+use serde::Deserialize;
+use tauri::image::Image;
+use tauri::ipc::CapabilityBuilder;
+use tauri::menu::{IconMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Manager, Url, Wry};
+
+const TRAY: &str = "perch";
+const MAX_ITEMS: usize = 48;
+const MAX_TEXT: usize = 96;
+const MAX_ID: usize = 32;
+/// Ids from the page carry this prefix in the menu, so none of them can pass
+/// for one of the shell's own.
+const PAGE: &str = "page:";
+const SHOW: &str = "shell:show";
+const QUIT: &str = "shell:quit";
+
+const RING: [u8; 3] = [0xb3, 0xa7, 0x96];
+const AMBER: [u8; 3] = [0xe0, 0xb0, 0x56];
+const ICON: u32 = 32;
+
+/// Put on `window` before the page's own scripts, when there is a tray.
+pub const MARKER: &str =
+    "Object.defineProperty(window, '__PERCH_DESKTOP__', { value: Object.freeze({ tray: true }) });";
+
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default)]
+pub struct Item {
+    id: Option<String>,
+    label: String,
+    ring: Option<f64>,
+    separator: bool,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default)]
+pub struct Model {
+    attention: bool,
+    count: Option<u32>,
+    tooltip: String,
+    items: Vec<Item>,
+}
+
+/// One line without control or direction characters, at most `MAX_TEXT`.
+fn line(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            c if c.is_control() => ' ',
+            '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' => ' ',
+            '\u{2060}'..='\u{2069}' | '\u{feff}' => ' ',
+            c => c,
+        })
+        .take(MAX_TEXT)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn is_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_ID
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b':' | b'-'))
+}
+
+/// The model as it may be shown.
+fn checked(mut model: Model) -> Result<Model> {
+    ensure!(model.items.len() <= MAX_ITEMS, "too many tray entries");
+    model.tooltip = line(&model.tooltip);
+    model.count = model.count.filter(|n| *n > 0).map(|n| n.min(999));
+    for item in &mut model.items {
+        ensure!(item.id.as_deref().is_none_or(is_id), "not a tray entry id");
+        item.label = line(&item.label);
+        item.ring = item
+            .ring
+            .filter(|r| r.is_finite())
+            .map(|r| r.clamp(0.0, 100.0));
+    }
+    Ok(model)
+}
+
+/// Menu text: a single `&` would be taken as a shortcut mark.
+fn menu_text(label: &str) -> String {
+    label.replace('&', "&&")
+}
+
+/// The script that hands a clicked entry back to the page.
+fn click_script(id: &str) -> Option<String> {
+    // `is_id` leaves nothing that could end the string.
+    is_id(id).then(|| {
+        format!("window.dispatchEvent(new CustomEvent('perch-tray', {{ detail: '{id}' }}));")
+    })
+}
+
+/// A square RGBA picture, painted by a function of the pixel centre in
+/// units of the picture (0 to 1), with 3x3 supersampling.
+fn paint(size: u32, at: impl Fn(f64, f64) -> Option<([u8; 3], f64)>) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let (mut sum, mut alpha) = ([0.0f64; 3], 0.0f64);
+            for sy in 0..3 {
+                for sx in 0..3 {
+                    let px = (f64::from(x) + (f64::from(sx) + 0.5) / 3.0) / f64::from(size);
+                    let py = (f64::from(y) + (f64::from(sy) + 0.5) / 3.0) / f64::from(size);
+                    if let Some((color, a)) = at(px, py) {
+                        for (s, c) in sum.iter_mut().zip(color) {
+                            *s += f64::from(c) * a;
+                        }
+                        alpha += a;
+                    }
+                }
+            }
+            for s in sum {
+                rgba.push(if alpha > 0.0 {
+                    (s / alpha).round() as u8
+                } else {
+                    0
+                });
+            }
+            rgba.push((alpha / 9.0 * 255.0).round() as u8);
+        }
+    }
+    rgba
+}
+
+/// The open ring of the logo (`assets/`, a 64 unit box), with the amber dot
+/// in its gap when something needs you.
+fn logo(attention: bool) -> Vec<u8> {
+    const R: f64 = 20.0;
+    const HALF: f64 = 3.5;
+    // The arc runs clockwise on screen from -10 to 280 degrees.
+    let (start, end) = (-10.0 * PI / 180.0, 280.0 * PI / 180.0);
+    let cap = move |angle: f64| (32.0 + R * angle.cos(), 32.0 + R * angle.sin());
+    paint(ICON, move |px, py| {
+        // Zoomed a little into the box: tray icons are tiny.
+        let (x, y) = (8.0 + px * 48.0, 8.0 + py * 48.0);
+        if attention && (x - 46.14).hypot(y - 17.86) <= 6.5 {
+            return Some((AMBER, 1.0));
+        }
+        let angle = (y - 32.0).atan2(x - 32.0);
+        let turned = (angle - start).rem_euclid(2.0 * PI);
+        let on_arc = turned <= end - start && ((x - 32.0).hypot(y - 32.0) - R).abs() <= HALF;
+        let on_cap = [start, end].iter().any(|&a| {
+            let (cx, cy) = cap(a);
+            (x - cx).hypot(y - cy) <= HALF
+        });
+        (on_arc || on_cap).then_some((RING, 1.0))
+    })
+}
+
+/// A usage ring for a menu entry: `percent` of it filled, from the top.
+fn gauge(percent: f64) -> Vec<u8> {
+    let full = percent >= 100.0;
+    paint(ICON, move |px, py| {
+        let (x, y) = (px - 0.5, py - 0.5);
+        if (x.hypot(y) - 0.34).abs() > 0.09 {
+            return None;
+        }
+        let turn = (x.atan2(-y) / (2.0 * PI)).rem_euclid(1.0);
+        let filled = turn * 100.0 <= percent;
+        let color = if full { AMBER } else { RING };
+        Some((color, if filled { 1.0 } else { 0.28 }))
+    })
+}
+
+fn image(rgba: Vec<u8>) -> Image<'static> {
+    Image::new_owned(rgba, ICON, ICON)
+}
+
+fn menu(app: &AppHandle, model: &Model) -> tauri::Result<Menu<Wry>> {
+    let menu = Menu::new(app)?;
+    for (n, entry) in model.items.iter().enumerate() {
+        let item: Box<dyn IsMenuItem<Wry>> = if entry.separator {
+            Box::new(PredefinedMenuItem::separator(app)?)
+        } else {
+            let id = match &entry.id {
+                Some(id) => format!("{PAGE}{id}"),
+                None => format!("info:{n}"),
+            };
+            let text = menu_text(&entry.label);
+            let enabled = entry.id.is_some();
+            match entry.ring {
+                Some(percent) => Box::new(IconMenuItem::with_id(
+                    app,
+                    id,
+                    text,
+                    enabled,
+                    Some(image(gauge(percent))),
+                    None::<&str>,
+                )?),
+                None => Box::new(MenuItem::with_id(app, id, text, enabled, None::<&str>)?),
+            }
+        };
+        menu.append(item.as_ref())?;
+    }
+    if !model.items.is_empty() {
+        menu.append(&PredefinedMenuItem::separator(app)?)?;
+    }
+    let own = [
+        (SHOW, "Show perch"),
+        ("page:tray-settings", "Tray settings…"),
+        (QUIT, "Quit (agents keep running)"),
+    ];
+    for (id, text) in own {
+        menu.append(&MenuItem::with_id(app, id, text, true, None::<&str>)?)?;
+    }
+    Ok(menu)
+}
+
+fn show_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+fn clicked(app: &AppHandle, id: &str) {
+    if id == QUIT {
+        app.exit(0);
+        return;
+    }
+    if id == SHOW {
+        show_window(app);
+        return;
+    }
+    let Some(id) = id.strip_prefix(PAGE) else {
+        return;
+    };
+    // Pausing needs no window; everything else is something to look at.
+    if id != "pause-all" {
+        show_window(app);
+    }
+    if let (Some(script), Some(window)) = (click_script(id), app.get_webview_window("main"))
+        && let Err(e) = window.eval(&script)
+    {
+        eprintln!("perch-desktop: can't pass a tray click to the page: {e}");
+    }
+}
+
+fn build(app: &AppHandle) -> tauri::Result<()> {
+    TrayIconBuilder::with_id(TRAY)
+        .icon(image(logo(false)))
+        .tooltip("perch")
+        .menu(&menu(app, &Model::default())?)
+        .on_menu_event(|app, event| clicked(app, event.id().as_ref()))
+        .build(app)?;
+    Ok(())
+}
+
+/// Create the tray. On Linux the indicator library is loaded when first used
+/// and panics if it isn't installed; the app then runs without a tray.
+pub fn create(app: &AppHandle) -> Result<()> {
+    catch_unwind(AssertUnwindSafe(|| build(app)))
+        .map_err(|_| anyhow!("no tray on this system (is libayatana-appindicator installed?)"))??;
+    Ok(())
+}
+
+/// A URL pattern for exactly the daemon's origin.
+pub fn origin_pattern(daemon: &Url) -> Option<String> {
+    let host = daemon.host_str()?;
+    // `:` and the brackets of an IPv6 address mean something in a pattern.
+    let host = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        Some(v6) => format!("[{}]", v6.replace(':', "\\:")),
+        None => host.to_string(),
+    };
+    let port = daemon.port().map(|p| format!(":{p}")).unwrap_or_default();
+    Some(format!("{}://{host}{port}", daemon.scheme()))
+}
+
+/// Let the daemon's page in the main window call `tray_update`.
+pub fn grant(app: &AppHandle, daemon: &Url) -> Result<()> {
+    let pattern = origin_pattern(daemon).ok_or_else(|| anyhow!("the daemon URL has no host"))?;
+    app.add_capability(
+        CapabilityBuilder::new("tray")
+            .local(false)
+            .remote(pattern)
+            .window("main")
+            .permission("allow-tray-update"),
+    )?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn tray_update(app: AppHandle, model: Model) -> Result<(), String> {
+    let model = checked(model).map_err(|e| e.to_string())?;
+    let Some(tray) = app.tray_by_id(TRAY) else {
+        return Err("there is no tray".to_string());
+    };
+    let count = model.count.map(|n| n.to_string()).unwrap_or_default();
+    (|| -> tauri::Result<()> {
+        tray.set_menu(Some(menu(&app, &model)?))?;
+        tray.set_icon(Some(image(logo(model.attention))))?;
+        // Beside the icon on Linux and macOS; Windows has only the tooltip.
+        tray.set_title(Some(count))?;
+        tray.set_tooltip(Some(&model.tooltip))?;
+        Ok(())
+    })()
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use tauri::utils::url::UrlPattern;
+
+    use super::*;
+
+    fn item(id: Option<&str>, label: &str) -> Item {
+        Item {
+            id: id.map(str::to_string),
+            label: label.to_string(),
+            ..Item::default()
+        }
+    }
+
+    #[test]
+    fn the_page_is_matched_on_the_daemons_origin_only() {
+        for (daemon, others) in [
+            (
+                "https://box.example.net/#pair=ABC",
+                [
+                    "http://box.example.net/",
+                    "https://box.example.net:444/",
+                    "https://a.box.example.net/",
+                ],
+            ),
+            (
+                "http://127.0.0.1:4100/",
+                [
+                    "http://127.0.0.1:4101/",
+                    "http://127.0.0.1/",
+                    "https://127.0.0.1:4100/",
+                ],
+            ),
+            (
+                "http://[::1]:4100/",
+                [
+                    "http://[::1]:4101/",
+                    "http://[::2]:4100/",
+                    "http://127.0.0.1:4100/",
+                ],
+            ),
+        ] {
+            let daemon: Url = daemon.parse().unwrap();
+            let pattern: UrlPattern = origin_pattern(&daemon).unwrap().parse().unwrap();
+            assert!(pattern.test(&daemon), "{daemon}");
+            let deeper = daemon.join("/some/path?q=1#frag").unwrap();
+            assert!(pattern.test(&deeper), "{deeper}");
+            for other in others {
+                assert!(!pattern.test(&other.parse().unwrap()), "{daemon} {other}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_model_is_bounded_and_cleaned() {
+        let model = checked(Model {
+            attention: true,
+            count: Some(5000),
+            tooltip: "a\nb\u{202e}c".into(),
+            items: vec![Item {
+                ring: Some(250.0),
+                ..item(Some("open:12"), &"x".repeat(500))
+            }],
+        })
+        .unwrap();
+        assert_eq!(model.count, Some(999));
+        assert_eq!(model.tooltip, "a b c");
+        assert_eq!(model.items[0].label.len(), MAX_TEXT);
+        assert_eq!(model.items[0].ring, Some(100.0));
+
+        let many = Model {
+            items: vec![Item::default(); MAX_ITEMS + 1],
+            ..Model::default()
+        };
+        assert!(checked(many).is_err());
+        for bad in ["", "a'b", "a b", "Quit", &"a".repeat(33)] {
+            let model = Model {
+                items: vec![item(Some(bad), "x")],
+                ..Model::default()
+            };
+            assert!(checked(model).is_err(), "{bad:?}");
+            assert!(click_script(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_click_reaches_the_page_as_an_event() {
+        assert_eq!(
+            click_script("reset:codex").unwrap(),
+            "window.dispatchEvent(new CustomEvent('perch-tray', { detail: 'reset:codex' }));"
+        );
+        assert_eq!(menu_text("R&D"), "R&&D");
+    }
+
+    #[test]
+    fn the_dot_is_drawn_only_when_something_needs_you() {
+        let amber = |rgba: Vec<u8>| {
+            rgba.chunks(4)
+                .filter(|p| p[..3] == AMBER && p[3] == 255)
+                .count()
+        };
+        assert_eq!(amber(logo(false)), 0);
+        assert!(amber(logo(true)) > 20);
+        assert_eq!(logo(true).len(), (ICON * ICON * 4) as usize);
+        assert_eq!(amber(gauge(40.0)), 0);
+        assert!(amber(gauge(100.0)) > 100);
+    }
+}
