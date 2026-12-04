@@ -772,7 +772,10 @@ the daemon itself dies mid-upload; uploads are not deleted when the agent is clo
 - The engine and its arguments come from `config.toml` alone, run without a shell; a client picks a model
   size and a language from fixed lists. It runs in its own process group, which is killed on timeout (four
   times the length, 60 to 900 s), when the client goes away, when the device is revoked and when the
-  daemon stops. A process it starts that leaves that group is not followed.
+  daemon stops. When it ends, the rest of its group is killed before it is reaped; on Linux it also gets
+  `SIGKILL` if the daemon itself is killed. A process it starts that leaves that group is not followed,
+  and one that keeps the engine's output open keeps a reader thread with it.
+- A recording takes its slot before it leaves the pre-auth connection budget.
 - The recording lies in a 0700 folder next to the socket (file 0600) while the engine reads it, is removed
   before the answer, and what a crash left is removed at the next start. The transcript is not stored or
   logged; the log gets the device and the length. Its control and invisible characters are dropped.

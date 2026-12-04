@@ -12,6 +12,7 @@ log=$1
 audio=$2
 printf '%s\n' "$audio" "$(wc -c < "$audio")" "$3" "$4" "${PERCH_SOCKET:-none}" >> "$log"
 case $(tail -c 2 "$audio") in
+  bg) sleep 30 >/dev/null 2>&1 & echo $! >> "$log" ;;
   ff) echo "boom" >&2; exit 3 ;;
   zz) sleep 30 & echo $! >> "$log"; wait ;;
 esac
@@ -306,6 +307,15 @@ fn a_failing_engine_is_an_error_and_leaves_nothing() {
     assert_eq!(status, 502, "{body}");
     assert!(!body.to_string().contains("boom"), "{body}");
     s.wait_nothing_kept();
+}
+
+#[test]
+fn what_a_finished_engine_leaves_in_its_group_is_killed() {
+    let s = setup();
+    let (status, body) = s.dictate("abbg");
+    assert_eq!(status, 200, "{body}");
+    let log = s.wait_log(6);
+    wait_gone(&log[5]);
 }
 
 #[test]

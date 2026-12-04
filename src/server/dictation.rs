@@ -438,12 +438,48 @@ fn clean(raw: &str) -> String {
     lines.join(" ")
 }
 
+/// A transcription that has its slot and an engine to run.
+pub struct Admitted<'a> {
+    program: PathBuf,
+    _slot: Slot<'a>,
+}
+
+/// Take a slot for a recording (a status question needs none). Asked while the
+/// connection still counts against the pre-auth budget, so refused senders and
+/// the draining of their bodies stay bounded.
+pub fn admit<'a>(files: &'a Files, request: &Request) -> Result<Option<Admitted<'a>>, Refusal> {
+    let Op::Transcribe { length, .. } = request.op else {
+        return Ok(None);
+    };
+    let refused = |status: u16, message: String| {
+        let mut refusal = Refusal::new(status, message);
+        refusal.drain = length;
+        refusal
+    };
+    let dictation = &files.dictation;
+    let Some(engine) = &dictation.engine else {
+        return Err(refused(404, "not found".into()));
+    };
+    let Some(slot) = dictation.reserve(&request.device) else {
+        return Err(refused(
+            503,
+            "another recording is being transcribed, try again".into(),
+        ));
+    };
+    let program = engine.program().map_err(|reason| refused(409, reason))?;
+    Ok(Some(Admitted {
+        program,
+        _slot: slot,
+    }))
+}
+
 /// Carry out an authorized request. `rest` is what of the body arrived with
 /// the head; `alive` says whether the device is still paired.
 pub fn run(
     files: &Arc<Files>,
     conn: Stream,
     request: Request,
+    admitted: Option<Admitted>,
     rest: &[u8],
     alive: &dyn Fn() -> bool,
 ) -> io::Result<()> {
@@ -464,19 +500,13 @@ pub fn run(
     else {
         return answer(conn, 200, &engine.status());
     };
+    // Holds the slot until the answer is out.
+    let Some(admitted) = admitted else {
+        return files::refuse(conn, rest.len(), Refusal::new(500, "not admitted"));
+    };
     let refuse = |conn: Stream, mut refusal: Refusal| {
         refusal.drain = length;
         files::refuse(conn, rest.len(), refusal)
-    };
-    let Some(_slot) = dictation.reserve(&device) else {
-        return refuse(
-            conn,
-            Refusal::new(503, "another recording is being transcribed, try again"),
-        );
-    };
-    let program = match engine.program() {
-        Ok(program) => program,
-        Err(reason) => return refuse(conn, Refusal::new(409, reason)),
     };
     // Dropped on every way out of here, and the recording with it.
     let scratch = match scratch(&engine.scratch) {
@@ -500,7 +530,9 @@ pub fn run(
         Err(error) => Err(Refusal::new(400, format!("upload failed: {error}"))),
         Ok(()) => {
             let limit = (Duration::from_secs(seconds * 4)).clamp(MIN_RUN, MAX_RUN);
-            transcribe(&mut link, &program, &argv, scratch.path(), limit)
+            // The engine's limit ends it, not the one for the upload.
+            link.allow(limit + TAIL * 2);
+            transcribe(&mut link, &admitted.program, &argv, scratch.path(), limit)
         }
     };
     // Gone before the client hears back.
@@ -594,9 +626,16 @@ fn transcribe(
         }
     }
     // A session of its own, so that whatever it starts dies with it.
-    // SAFETY: setsid is async-signal-safe.
+    // SAFETY: setsid and prctl are async-signal-safe.
     unsafe {
         command.pre_exec(|| {
+            // Also ends with a daemon that is killed or crashes. The signal
+            // follows the spawning thread, which stays here until the engine
+            // is gone.
+            #[cfg(target_os = "linux")]
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                return Err(io::Error::last_os_error());
+            }
             if libc::setsid() == -1 {
                 return Err(io::Error::last_os_error());
             }
@@ -621,10 +660,10 @@ fn transcribe(
         let _ = done.send(read);
     });
     let deadline = Instant::now() + limit;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {}
+    loop {
+        match exited(child.id()) {
+            Ok(true) => break,
+            Ok(false) => {}
             Err(_) => {
                 stop(&mut child);
                 return Err(failed("the speech engine was lost"));
@@ -639,19 +678,24 @@ fn transcribe(
             return Err(Refusal::new(400, format!("transcription stopped: {error}")));
         }
         thread::sleep(POLL);
-    };
-    let text = match output.recv_timeout(TAIL) {
+    }
+    // Whatever is left of its group dies while the engine, unreaped, still
+    // holds the group's number: no stranger can have taken it.
+    let leftover = output.recv_timeout(TAIL);
+    kill_group(child.id());
+    let status = child
+        .wait()
+        .map_err(|_| failed("the speech engine was lost"))?;
+    let text = match leftover {
         Ok(Ok(text)) => text,
         Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => {
             return Err(failed("the speech engine's output was lost"));
         }
+        // Something the engine started still held the pipe.
         Err(RecvTimeoutError::Timeout) => {
-            // Something the engine started still holds the pipe.
-            kill_group(child.id());
             return Err(failed("the speech engine left a process behind"));
         }
     };
-    kill_group(child.id());
     if !status.success() {
         eprintln!("perch: dictation: the speech engine failed ({status})");
         return Err(failed("the speech engine failed"));
@@ -660,6 +704,29 @@ fn transcribe(
         return Err(failed("the speech engine printed too much"));
     }
     Ok(clean(&String::from_utf8_lossy(&text)))
+}
+
+/// Whether the engine has exited, without reaping it.
+fn exited(pid: u32) -> io::Result<bool> {
+    // SAFETY: waitid fills `info`; WNOWAIT leaves the child waitable.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if rc == -1 {
+        let error = io::Error::last_os_error();
+        return match error.kind() {
+            io::ErrorKind::Interrupted => Ok(false),
+            _ => Err(error),
+        };
+    }
+    // SAFETY: si_pid is set (or left zero) for WEXITED.
+    Ok(unsafe { info.si_pid() } != 0)
 }
 
 fn kill_group(pid: u32) {

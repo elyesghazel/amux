@@ -1085,6 +1085,11 @@ impl<'a> Link<'a> {
         Err(io::Error::new(io::ErrorKind::TimedOut, why))
     }
 
+    /// Give what comes next `time` from now instead of what is left.
+    pub(super) fn allow(&mut self, time: Duration) {
+        self.deadline = Instant::now() + time;
+    }
+
     pub(super) fn into_conn(self) -> Stream {
         self.conn
     }

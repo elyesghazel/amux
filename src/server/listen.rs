@@ -514,12 +514,23 @@ fn serve_dictation(
         Ok(request) => request,
         Err(refusal) => return Ok(files::refuse(conn, rest.len(), refusal)?),
     };
+    let admitted = match dictation::admit(&shared.files, &request) {
+        Ok(admitted) => admitted,
+        Err(refusal) => return Ok(files::refuse(conn, rest.len(), refusal)?),
+    };
     if !ticket.release() {
         return Ok(());
     }
     let device = request.device.clone();
     let alive = || remote.active(&device);
-    Ok(dictation::run(&shared.files, conn, request, rest, &alive)?)
+    Ok(dictation::run(
+        &shared.files,
+        conn,
+        request,
+        admitted,
+        rest,
+        &alive,
+    )?)
 }
 
 fn serve_tcp(
