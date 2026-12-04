@@ -184,8 +184,8 @@ fn number(count: u32, x: f64, y: f64) -> bool {
     col % 4 < 3 && GLYPHS[glyph][row] & (4 >> (col % 4)) != 0
 }
 
-/// The open ring of the logo (`assets/`, a 64 unit box), with the amber dot
-/// in its gap when something needs you, and how many in a badge.
+/// The open ring of the logo (`assets/`, a 64 unit box). When something needs
+/// you: the amber dot in its gap, or, with a count to show, a badge instead.
 fn logo(attention: bool, count: Option<u32>) -> Vec<u8> {
     const R: f64 = 20.0;
     const HALF: f64 = 3.5;
@@ -202,7 +202,7 @@ fn logo(attention: bool, count: Option<u32>) -> Vec<u8> {
         }
         // Zoomed a little into the box: tray icons are tiny.
         let (x, y) = (8.0 + px * 48.0, 8.0 + py * 48.0);
-        if attention && (x - 46.14).hypot(y - 17.86) <= 6.5 {
+        if attention && count.is_none() && (x - 46.14).hypot(y - 17.86) <= 6.5 {
             return Some((AMBER, 1.0));
         }
         let angle = (y - 32.0).atan2(x - 32.0);
@@ -468,6 +468,14 @@ mod tests {
                 .count()
         };
         assert_eq!(ink(&logo(true, None)), 0);
+        // The badge replaces the dot: nothing amber above it.
+        let top = (ICON * 9 * 4) as usize;
+        assert!(logo(true, None)[..top].chunks(4).any(|p| p[..3] == AMBER));
+        assert!(
+            !logo(true, Some(1))[..top]
+                .chunks(4)
+                .any(|p| p[..3] == AMBER)
+        );
         let icons: Vec<_> = (1..=10).map(|n| logo(true, Some(n))).collect();
         for (a, icon) in icons.iter().enumerate() {
             assert!(ink(icon) > 20, "{}", a + 1);
