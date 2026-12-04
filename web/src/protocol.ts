@@ -376,6 +376,11 @@ export type Request =
   | { op: "workspace_diff"; ws: number }
   | { op: "diff_hunk"; ws: number; path: string; action: "stage" | "unstage" | "revert" | "stage_file"; hunk: string }
   | { op: "diff_comment"; ws: number; path: string; text: string; line?: number; quote?: string; pane?: PaneId }
+  | { op: "workspace_git"; ws: number }
+  | { op: "workspace_commit"; ws: number; message: string; all?: boolean }
+  | { op: "workspace_push"; ws: number; lease?: string }
+  | { op: "workspace_pr"; ws: number }
+  | { op: "workspace_pr_create"; ws: number; title: string; body?: string; base?: string; draft?: boolean }
   | { op: "pane_ports"; pane: PaneId }
   | { op: "remote_status" }
   | { op: "remote_set"; enabled: boolean; method?: RemoteMethod; public_url?: string }

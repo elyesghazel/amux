@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "./icons";
 import { type DiffFile, type WorkspaceDiff, parseHunk, tally } from "./diff-parse";
 import type { ReplyResult, Request } from "./protocol";
+import { type PrInfo, ShipBar } from "./ship";
 
 export type HunkAction = "stage" | "unstage" | "revert" | "stage_file";
 
@@ -181,12 +182,15 @@ export function DiffPanel({
   live,
   request,
   onClose,
+  onPr,
 }: {
   ws: number;
   live: boolean;
   request(req: Request): Promise<ReplyResult>;
   onClose(): void;
+  onPr?(ws: number, pr: PrInfo | null): void;
 }) {
+  const [version, setVersion] = useState(0);
   const [diff, setDiff] = useState<WorkspaceDiff | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -209,6 +213,7 @@ export function DiffPanel({
     }
     setError(null);
     setDiff(result as WorkspaceDiff);
+    setVersion((v) => v + 1);
   }, [request, ws]);
 
   useEffect(() => {
@@ -284,6 +289,9 @@ export function DiffPanel({
           <p className="dp-note" onClick={() => setNote(null)}>
             {note}
           </p>
+        )}
+        {diff && (
+          <ShipBar ws={ws} live={live} version={version} request={request} onChanged={() => void load()} onPr={onPr} />
         )}
         {diff && files.length === 0 && <p className="faint">No uncommitted changes.</p>}
         {files.length > 0 && (

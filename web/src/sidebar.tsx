@@ -16,6 +16,7 @@ import {
 import type { PaneId, PaneMeta } from "./protocol";
 import { ContextHint } from "./meters";
 import { BypassBadge } from "./modes";
+import { PrBadge, type PrInfo } from "./ship";
 
 /** The last two folders of a path: "~/src/perch" stays, "/a/b/c/d" is "…/c/d". */
 export function shortPath(path: string): string {
@@ -59,6 +60,8 @@ interface SidebarProps {
   footer: ReactNode;
   /** The desktop app's environments side by side, instead of the one name. */
   machines?: ReactNode;
+  /** Pull requests seen per workspace (#83). */
+  prs?: Record<number, PrInfo>;
 }
 
 export function Sidebar(props: SidebarProps) {
@@ -176,6 +179,7 @@ interface TreeProps {
   /** Archived threads (#32): in no workspace until restored. */
   archived: PaneMeta[];
   onRestore(pane: PaneMeta): void;
+  prs?: Record<number, PrInfo>;
 }
 
 /** A workspace's agents split into the ones to list and the settled ones
@@ -240,7 +244,7 @@ function Archived({ threads, onRestore }: { threads: PaneMeta[]; onRestore(pane:
   );
 }
 
-export function AgentTree({ projects, selectedWs, focused, onWorkspace, onPane, archived, onRestore }: TreeProps) {
+export function AgentTree({ projects, selectedWs, focused, onWorkspace, onPane, archived, onRestore, prs }: TreeProps) {
   const [openSettled, setOpenSettled] = useState<Set<string>>(() => new Set());
   if (projects.length === 0) {
     return (
@@ -291,6 +295,7 @@ export function AgentTree({ projects, selectedWs, focused, onWorkspace, onPane, 
                         <span>{w.ws.worktree.branch}</span>
                       </span>
                     )}
+                    {prs?.[w.ws.id] && <PrBadge pr={prs[w.ws.id]} />}
                     <span className="wt-meta">
                       {shown.length === 1
                         ? activityLabel[w.activity]

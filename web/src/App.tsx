@@ -54,6 +54,8 @@ import { environmentLabel } from "./environments";
 import { type TermEvents, Terminals } from "./terminal";
 import { CloseWorkspace, NewWorktree } from "./worktree";
 import { DiffPanel } from "./diff";
+import type { PrInfo } from "./ship";
+import { safeUrl } from "./ship-parse";
 import { statusCounters } from "./status-counts";
 
 export function App() {
@@ -237,6 +239,18 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
 
   const workspace = workspaces.find((w) => w.id === wsId);
   const [diffOpen, setDiffOpen] = useState(false);
+  /** Pull requests seen per workspace, for the sidebar badge (#83). */
+  const [prs, setPrs] = useState<Record<number, PrInfo>>({});
+  const notePr = useCallback((ws: number, pr: PrInfo | null) => {
+    setPrs((all) => {
+      if (!pr) {
+        if (!(ws in all)) return all;
+        const { [ws]: _, ...rest } = all;
+        return rest;
+      }
+      return { ...all, [ws]: pr };
+    });
+  }, []);
   const focused =
     workspace && panes.size
       ? (() => {
@@ -994,6 +1008,25 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
     },
   });
 
+  // The selected git workspace's PR and checks, every two minutes (#83).
+  const prWs = features.includes("diff") && status.kind === "live" && workspace ? workspace.id : null;
+  useEffect(() => {
+    if (prWs === null) return;
+    let gone = false;
+    const poll = async () => {
+      const r = await request({ op: "workspace_pr", ws: prWs });
+      if (gone || "Err" in r) return;
+      const a = r.Ok as { ok?: boolean; pr?: PrInfo | null };
+      if (a.ok) notePr(prWs, a.pr && safeUrl(a.pr.url) ? a.pr : null);
+    };
+    void poll();
+    const t = window.setInterval(() => void poll(), 120_000);
+    return () => {
+      gone = true;
+      window.clearInterval(t);
+    };
+  }, [prWs, request, notePr]);
+
   if (status.kind === "unpaired") return <PairForm onPaired={onPaired} />;
   if (status.kind === "failed") return <Refused reason={status.reason} onRetry={onRetry} />;
 
@@ -1323,7 +1356,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
     </Schedules>
   );
   const diffPanel = (ws: number) => (
-    <DiffPanel ws={ws} live={live} request={request} onClose={() => setDiffOpen(false)} />
+    <DiffPanel ws={ws} live={live} request={request} onClose={() => setDiffOpen(false)} onPr={notePr} />
   );
   const search = <SearchView projects={projects} live={live} request={request} onJump={jump} />;
 
@@ -1507,6 +1540,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
             schedules={schedules ? schedules.length : null}
             onSearch={() => setDialog("palette")}
             footer={deskFooter}
+            prs={prs}
           />
 
           <section className="main">
