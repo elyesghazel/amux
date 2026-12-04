@@ -759,8 +759,12 @@ The daemon is a remote shell. One auth or Origin bug means remote code execution
     `waitid(WNOWAIT)` reports an exited child). It reaps a zombie child only when it is outside the daemon's
     own session (git and other plain commands stay in it) and was not started through `reaper::own`, which
     records every child the daemon starts with `setsid` (panes, agents, notify commands) under the lock the
-    reaper scans with. So a pane's or an agent's exit status always goes to its owner; a missed orphan only
-    stays a zombie until the daemon exits.
+    reaper checks with. So a pane's or an agent's exit status always goes to its owner; a missed orphan only
+    stays a zombie until the daemon exits. A closed pane's process is waited for on a thread.
+  - Inside means started from a pane, for the daemon's whole life: a tmux server, an editor daemon or a
+    single-instance app first launched from a pane stays inside, and so does every shell it opens later,
+    even from the desktop. The refusal says so. A peer the daemon can't trace (pid 0 from another pid
+    namespace, an unreadable `/proc` entry) is refused too, now also when no pane is open.
   - Why not cgroups: a per-pane cgroup v2 needs a delegated subtree. An auto-started daemon runs in the
     login session's scope, which the user can't write without root, so it would only work under a systemd
     user unit, and the same user can move a process to another cgroup it owns (`systemd-run --user`) just
@@ -772,12 +776,17 @@ The daemon is a remote shell. One auth or Origin bug means remote code execution
     detached pane process and a shell outside perch look the same (both end at init or the user manager),
     so failing closed would refuse `perch pair`, `perch config` and schedules from every normal shell. Other
     platforms skip the check.
-  - Limits: a guardrail against an agent driving perch, not a sandbox. Still outside the check: a process
-    that gets something outside perch to run a command for it (`systemd-run --user`, `at`, cron, an
-    existing tmux server, `ssh localhost`, a shell rc file), one that ptraces a process outside perch,
-    and a detached process that outlives the daemon (a restart hands it to init; the panes die with the old
-    daemon, it doesn't). A process that can write the config or the state dir as the same user is out of
-    scope anyway.
+  - Limits: a guardrail against an agent driving perch, not a sandbox, and it holds only while this daemon
+    runs. Still outside the check: a process that gets something outside perch to run a command for it
+    (`systemd-run --user`, `at`, cron, a tmux server started outside perch, `ssh localhost`, a shell rc
+    file); one that ptraces an outside process or takes its socket (`pidfd_getfd`, where Yama allows
+    ptrace); and a detached process that outlives the daemon. That last one needs no help: `perch
+    kill-server`, a signal (same user) or the last pane closing (`exit_when_empty`) ends the daemon, init
+    adopts the detached process, and a `perch` it then runs auto-starts a new daemon as its own child, to
+    which it is outside. Under the systemd unit, stopping the service kills its whole cgroup, survivors
+    included. Killing adopted orphans when the daemon exits would close the gentle paths but not a signal,
+    and would break `nohup` jobs started from a pane, so the daemon doesn't. All of these are the same
+    class as a process that writes the config or the state dir as the same user: out of scope.
 - **TCP is off by default.** It is enabled with `[server] listen = "127.0.0.1:7878"`. The recommended remote path is `tailscale serve`: real TLS (iOS needs a secure context for notifications and the clipboard), and it stays inside the tailnet. No TLS in the daemon for v2.0.
 - **TLS client.** The CLI/TUI client speaks TLS itself (rustls with the webpki roots, blocking IO, verification always on, no insecure flag): `https://` for the pairing POST, `wss://` for attach; an environment `url = "https://host"` attaches to `wss://host/`, like `http` maps to `ws`. Plain `http://` / `ws://` is refused before any network IO unless the host is 127.0.0.1, ::1 or localhost (and a plain connection only goes to loopback addresses), so the device token never crosses a network in the clear. Idle detection, connect timeout, reconnect with backoff and token re-auth run unchanged over TLS.
 - **Plain loopback links don't auto-reconnect.** A `ws://127.0.0.1:PORT` environment (e.g. an SSH port tunnel) cannot authenticate the server: if the tunnel drops, any local user or process can bind the freed port and would receive the Bearer token on the next retry. So a plain link gets one immediate reconnect attempt, then the TUI exits and says why; run `perch` again once the tunnel is back. Only `https://` / `wss://` links retry in the background with backoff (250 ms up to 5 s) until the daemon answers. Prefer TLS via `tailscale serve` over SSH port tunnels.
