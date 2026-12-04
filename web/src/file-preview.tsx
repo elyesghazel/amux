@@ -44,6 +44,8 @@ export interface PreviewActivity {
 
 /** How often a working agent's open file is checked for changes. */
 const livePoll = 2_500;
+/** A changed file is fetched once its tag stays the same this long. */
+const settleTime = 700;
 
 function updatedAt(time: number): string {
   return new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -64,6 +66,8 @@ export function FilePreview({
   // Live updates: the version shown, a fetch again on each new `revision`.
   const [revision, setRevision] = useState(0);
   const shownTag = useRef<string | null | undefined>(undefined);
+  // A fetch is running: checks wait, so no automatic reload aborts it.
+  const loading = useRef(false);
   const [refreshed, setRefreshed] = useState<number | null>(null);
   const [stale, setStale] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
@@ -89,6 +93,7 @@ export function FilePreview({
     let shown = false;
     const reload = revision > 0;
     async function open() {
+      loading.current = true;
       try {
         const { blob: file, tag } = await fetchPreview(pane, path, format, request.signal);
         if (request.signal.aborted) return;
@@ -120,35 +125,53 @@ export function FilePreview({
         if (!request.signal.aborted) {
           const message = reason instanceof TypeError ? "Preview could not connect." : reason instanceof Error ? reason.message : "Preview could not be opened.";
           // A failed update keeps the last good version on screen.
-          if (reload) setStale(message);
+          if (reload) setStale(`Not updated: ${message}`);
           else setError(message);
         }
+      } finally {
+        if (!request.signal.aborted) loading.current = false;
       }
     }
     void open();
     return () => {
       request.abort();
+      loading.current = false;
       if (url && !shown) URL.revokeObjectURL(url);
     };
   }, [pane, file, revision]);
 
   // Follow the file while the agent works: after each finished tool, and
   // every few seconds while it is busy, ask for the version tag and fetch
-  // the file again only when it changed.
+  // the file again only when it changed and then held still for a moment
+  // (a file being written is not fetched over and over). Video, the largest
+  // kind, is only flagged: Reload fetches it.
   const step = activity?.step;
   const busy = activity?.busy === true;
   useEffect(() => {
     if (!file || step === undefined) return;
     const request = new AbortController();
     let checking = false;
+    let candidate: string | null = null;
+    let settle: ReturnType<typeof setTimeout> | undefined;
     async function check() {
-      if (checking || shownTag.current === undefined) return;
+      if (checking || loading.current || document.hidden || shownTag.current === undefined) return;
       checking = true;
       try {
         const tag = await previewTag(pane, file!.path, request.signal);
-        if (tag && tag !== shownTag.current) setRevision((r) => r + 1);
+        if (request.signal.aborted || !tag || tag === shownTag.current) {
+          candidate = null;
+        } else if (tag !== candidate) {
+          candidate = tag;
+          clearTimeout(settle);
+          settle = setTimeout(() => void check(), settleTime);
+        } else if (file!.format.kind === "video") {
+          setStale("The file changed. Reload to see it.");
+        } else {
+          candidate = null;
+          setRevision((r) => r + 1);
+        }
       } catch (reason) {
-        if (!request.signal.aborted && reason instanceof Error && !(reason instanceof TypeError)) setStale(reason.message);
+        if (!request.signal.aborted && reason instanceof Error && !(reason instanceof TypeError)) setStale(`Not updated: ${reason.message}`);
       } finally {
         checking = false;
       }
@@ -158,6 +181,7 @@ export function FilePreview({
     return () => {
       request.abort();
       clearTimeout(soon);
+      clearTimeout(settle);
       clearInterval(poll);
     };
   }, [pane, file, step, busy]);
@@ -207,7 +231,7 @@ export function FilePreview({
         </button>
       </header>
       {downloadError && <p className="preview-status error" role="status">{downloadError}</p>}
-      {stale && content && <p className="preview-status error" role="status">Not updated: {visible(stale)}</p>}
+      {stale && content && <p className="preview-status error" role="status">{visible(stale)}</p>}
       <div className="preview-body" tabIndex={0} aria-label="File contents">
         {!file ? (
           <form className="preview-path" onSubmit={(event) => {
