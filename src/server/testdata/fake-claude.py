@@ -10,7 +10,7 @@
 # (FAKE_BRIEF=tool asks for a tool first, =html writes markup and a bidi
 # override, =empty writes nothing, =limit hits a usage limit; FAKE_BRIEF_DELAY waits that many seconds
 # before answering); anything else is echoed.
-import json, os, sys, time, uuid
+import json, os, subprocess, sys, time, uuid
 
 args = sys.argv[1:]
 def arg(flag):
@@ -122,6 +122,23 @@ for line in sys.stdin:
     elif kind == "user":
         text = message["message"]["content"]
         record({"prompt": text})
+        if text.startswith("This task was started by a perch watcher"):
+            # A test names what to do on a "FAKE-DO" line of the template.
+            text = next((l[8:] for l in text.split("\n") if l.startswith("FAKE-DO ")), text)
+        if text.startswith("commit "):
+            name = text.split()[1]
+            with open(name, "w") as f:
+                f.write("change\n")
+            git = ["git", "-c", "user.name=fake", "-c", "user.email=fake@example.com"]
+            subprocess.run(git + ["add", name], check=True)
+            subprocess.run(git + ["commit", "-q", "-m", name], check=True)
+            finish(f"Added {name}, thanks @alice")
+            continue
+        if text.startswith("agents "):
+            blocks = [{"type": "tool_use", "id": f"toolu_a{i}", "name": "Task", "input": {}}
+                      for i in range(int(text.split()[1]))]
+            out({"type": "assistant", "session_id": session, "message": {"content": blocks}})
+            continue
         if text.split()[0] in ("touch", "multi", "big", "huge") or text == "hang":
             count += 1
             kind = text.split()[0]

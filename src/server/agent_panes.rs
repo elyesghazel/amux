@@ -1658,6 +1658,7 @@ pub(super) mod tests {
                         self.server.agent_exited(pane, generation)
                     }
                     Ok(ServerEvent::Output(pane, bytes)) => self.server.output(pane, bytes),
+                    Ok(ServerEvent::Watcher(job)) => self.server.watcher_done(*job),
                     _ => {}
                 }
             }

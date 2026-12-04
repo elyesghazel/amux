@@ -12,7 +12,21 @@ use super::source::{Event, valid_repo};
 /// Control characters (except line breaks and tabs) and the invisible ones
 /// that hide text are spelled out.
 fn clean(text: &str) -> String {
-    super::super::agent::visible(text).replace('\r', "")
+    let mut out = String::new();
+    for line in text.split_inclusive(['\n', '\t']) {
+        if let Some((last, rest)) = line
+            .chars()
+            .next_back()
+            .filter(|c| matches!(c, '\n' | '\t'))
+            .map(|c| (c, &line[..line.len() - 1]))
+        {
+            out.push_str(&super::super::agent::visible(rest));
+            out.push(last);
+        } else {
+            out.push_str(&super::super::agent::visible(line));
+        }
+    }
+    out
 }
 
 fn one_line(text: &str) -> String {
