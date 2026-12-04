@@ -146,7 +146,12 @@ fn serve_at(
         );
     }
     let tcp = match tcp {
-        Some(addr) => Some(TcpListener::bind(addr).with_context(|| format!("binding {addr}"))?),
+        Some(addr) => Some(TcpListener::bind(addr).with_context(|| {
+            format!(
+                "binding [server] listen = \"{addr}\" (config.toml is shared by every perch \
+                 environment that reads it; another one may hold this port)"
+            )
+        })?),
         None => None,
     };
     let remote = match &devices {

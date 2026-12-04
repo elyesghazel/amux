@@ -508,7 +508,12 @@ fn bind(listen: Option<&str>) -> Result<TcpListener> {
         Err(error) if listen.is_none() && error.kind() == io::ErrorKind::AddrInUse => {
             TcpListener::bind("127.0.0.1:0").context("binding a loopback port")
         }
-        Err(error) => Err(error).with_context(|| format!("binding {addr}")),
+        Err(error) => Err(error).with_context(|| {
+            format!(
+                "binding [server] listen = \"{addr}\" (config.toml is shared by every perch \
+                 environment that reads it; another one may hold this port)"
+            )
+        }),
     }
 }
 
