@@ -410,3 +410,37 @@ fn review_fixes_hold() {
         && e["request_id"] == request.as_str()));
     done(&mut h, pane, "cancelled");
 }
+
+#[test]
+fn read_returns_the_last_acp_reply() {
+    let mut h = Harness::new("acp-read-reply");
+    let pane = h.new_acp(Some("first"));
+    done(&mut h, pane, "reply");
+    let read = |h: &mut Harness| {
+        let req = serde_json::from_value(json!({"op": "read", "pane": pane})).unwrap();
+        h.server.request(req)
+    };
+    // What `perch read --reply` and the MCP `read_agent` tool print.
+    assert_eq!(read(&mut h)["reply"], "echo: first");
+    h.server.agent_prompt(pane, "second").unwrap();
+    done(&mut h, pane, "second reply");
+    assert_eq!(read(&mut h)["reply"], "echo: second");
+    // A turn with tool calls ends on its last message.
+    h.server.agent_prompt(pane, "terminal").unwrap();
+    done(&mut h, pane, "terminal");
+    assert_eq!(read(&mut h)["reply"], "terminal refused");
+}
+
+#[test]
+fn read_returns_the_last_codex_and_claude_reply() {
+    let mut h = Harness::new("read-reply-others");
+    let codex = h.new_codex(Some("from codex"));
+    done(&mut h, codex, "codex reply");
+    let claude = h.new_agent();
+    h.server.agent_prompt(claude, "from claude").unwrap();
+    done(&mut h, claude, "claude reply");
+    for (pane, want) in [(codex, "echo: from codex"), (claude, "echo: from claude")] {
+        let req = serde_json::from_value(json!({"op": "read", "pane": pane})).unwrap();
+        assert_eq!(h.server.request(req)["reply"], want);
+    }
+}

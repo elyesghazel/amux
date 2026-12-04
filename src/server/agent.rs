@@ -461,6 +461,9 @@ pub struct AgentPane {
     pub reset_answer: Option<Result<String, String>>,
     /// When the plan was last asked about, in ms.
     usage_asked: Option<u64>,
+    /// The newest `text` event of the running turn: the pane's reply when
+    /// the turn ends without a result text of its own (ACP, Codex).
+    pub turn_text: Option<String>,
     /// Context, tokens, cost, compactions and run time (see `meters.rs`).
     pub meters: AgentMeters,
     /// The meters as last written to the store.
@@ -530,6 +533,7 @@ impl AgentPane {
             usage_report: None,
             reset_answer: None,
             usage_asked: None,
+            turn_text: None,
             meters: AgentMeters::default(),
             saved_meters: AgentMeters::default(),
             plan: None,

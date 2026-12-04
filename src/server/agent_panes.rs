@@ -1107,9 +1107,26 @@ impl Server {
             {
                 *event = id;
             }
+            match event["kind"].as_str() {
+                Some("user" | "room_user") => agent.turn_text = None,
+                Some("text") => {
+                    if let Some(text) = event["text"].as_str().filter(|t| !t.trim().is_empty()) {
+                        agent.turn_text = Some(text.to_string());
+                    }
+                }
+                _ => {}
+            }
             if event["kind"] == "turn_end" {
                 agent.meters.end_turn(ts);
                 activity = true;
+                // What `perch read --reply` and the MCP `read_agent` print.
+                let own = event["text"].as_str().filter(|t| !t.trim().is_empty());
+                let text = agent.turn_text.take();
+                if event["is_error"] != true
+                    && let Some(reply) = own.map(String::from).or(text)
+                {
+                    p.reply = Some(reply);
+                }
             }
             activity |= event["kind"] == "user" || event["kind"] == "room_user";
             let request = event["request_id"].as_str().unwrap_or("").to_string();
