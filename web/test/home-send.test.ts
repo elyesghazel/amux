@@ -1,0 +1,27 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { homeSendAction, homeStartError } from "../src/home-send.ts";
+
+test("the home composer asks for a folder before sending a draft", () => {
+  const draft = " Check the readme. ";
+  assert.deepEqual(homeSendAction(draft, undefined, false), { kind: "pick-folder" });
+  assert.deepEqual(homeSendAction(draft, "/srv/project", false), {
+    kind: "send",
+    cwd: "/srv/project",
+    prompt: "Check the readme.",
+  });
+  assert.deepEqual(homeSendAction("  ", "/srv/project", false), { kind: "disabled" });
+  assert.deepEqual(homeSendAction(draft, undefined, true), { kind: "disabled" });
+});
+
+test("folder refusals tell the user how to retry and preserve other errors", () => {
+  assert.equal(
+    homeStartError("an agent pane needs a folder to run in: give it one, or start it from a pane that has one"),
+    "Choose a folder for the agent, then send again.",
+  );
+  assert.equal(
+    homeStartError("/srv/missing is not a folder; the agent was not started"),
+    "The selected folder is unavailable. Choose an existing folder on the daemon and send again.",
+  );
+  assert.equal(homeStartError("This device is read-only."), "This device is read-only.");
+});

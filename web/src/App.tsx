@@ -854,14 +854,14 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
   }
 
   /** Home's Send: an agent pane in the chosen folder with the first prompt,
-   * or the thread continued from a brief (#57). Only ever from a click. */
+   * or the thread continued from a brief (#57). */
   async function startFromHome(start: HomeStart): Promise<string | null> {
     expectSpawn.current = true;
     const result = await command({
       op: "new_agent",
       provider: start.provider,
-      cwd: start.cwd ?? undefined,
-      cwd_from: start.cwd ? null : focused,
+      cwd: start.cwd,
+      cwd_from: null,
       prompt: start.prompt,
       area: newArea(),
       permission_mode: start.mode ?? undefined,

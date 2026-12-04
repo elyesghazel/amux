@@ -5,6 +5,7 @@
 // sent only when the person presses Send.
 
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { homeSendAction, homeStartError } from "./home-send";
 import { Icon, Logo, ProviderMark } from "./icons";
 import { appended, dictationPrefs } from "./dictation";
 import { DictationPanel, MicButton, useDictation, useDictationKeys } from "./dictate";
@@ -19,7 +20,7 @@ export interface HomeStart {
   provider: "claude" | "codex";
   /** A mode picked on the home prompt; null keeps the preset's. */
   mode?: string | null;
-  cwd: string | null;
+  cwd: string;
   prompt: string;
   /** A model for the new agent, carried over from the continued thread. */
   model?: string | null;
@@ -95,6 +96,7 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
     autoSend.current = dictationPrefs.get().send && !draft && mode !== "auto" && mode !== BYPASS;
   });
   const dictationKey = useDictationKeys(dictation);
+  const sendAction = homeSendAction(text, chosen?.path, busy || dictation.active);
   // The folder shown when dictation began is the one it is for, also if the
   // list of recent folders moves meanwhile.
   useEffect(() => {
@@ -112,20 +114,24 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
   }, [dictation.active]);
 
   async function send() {
-    const prompt = text.trim();
-    if (!prompt || busy || dictation.active) return;
+    if (sendAction.kind === "disabled") return;
+    if (sendAction.kind === "pick-folder") {
+      setError(null);
+      setOpen("folder");
+      return;
+    }
     setBusy(true);
     setError(null);
     const err = await onStart({
       provider,
       mode,
-      cwd: chosen?.path ?? null,
-      prompt,
+      cwd: sendAction.cwd,
+      prompt: sendAction.prompt,
       model,
       continueFrom: draft?.from,
     });
     setBusy(false);
-    if (err) setError(err);
+    if (err) setError(homeStartError(err));
     else {
       setText("");
       setDictated(false);
@@ -136,6 +142,7 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
 
   // Bypass was confirmed for one folder: another folder starts over.
   function pickFolder(next: Folder) {
+    setError(null);
     if (next.path !== chosen?.path) setMode(null);
     setFolder(next);
   }
@@ -206,7 +213,7 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
               className="chip"
               aria-expanded={open === "folder"}
               onClick={() => setOpen(open === "folder" ? null : "folder")}
-              title={chosen?.path ?? "The daemon's default folder"}
+              title={chosen?.path ?? "Pick a folder for the agent"}
             >
               <Icon name="folder" />
               <b>{chosen ? basename(chosen.path) : "Pick a folder"}</b>
@@ -246,8 +253,8 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
               type="button"
               className="send"
               aria-label="Send"
-              title={draft ? "Send (Ctrl+Enter)" : "Send (Enter)"}
-              disabled={!text.trim() || busy || dictation.active}
+              title={!chosen ? "Pick a folder before sending" : draft ? "Send (Ctrl+Enter)" : "Send (Enter)"}
+              disabled={sendAction.kind === "disabled"}
               onClick={() => void send()}
             >
               <Icon name="arrowUp" />
@@ -267,7 +274,6 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
                     setError(`Use a full path on ${env}, starting with /`);
                     return;
                   }
-                  setError(null);
                   pickFolder({ path, branch: null });
                   setTyped("");
                   setOpen(null);
