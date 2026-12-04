@@ -37,7 +37,7 @@ export interface SizeInfo {
 const dark: ITheme = {
   background: "#0b0b0c",
   foreground: "#ededed",
-  cursor: "#e0b056",
+  cursor: "#ededed",
   cursorAccent: "#0b0b0c",
   selectionBackground: "#ffffff26",
   black: "#232325",
@@ -61,7 +61,7 @@ const dark: ITheme = {
 const light: ITheme = {
   background: "#f7f7f8",
   foreground: "#171717",
-  cursor: "#a46a00",
+  cursor: "#171717",
   cursorAccent: "#f7f7f8",
   selectionBackground: "#0000001f",
   black: "#171717",
