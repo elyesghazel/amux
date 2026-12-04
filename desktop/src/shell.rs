@@ -245,12 +245,21 @@ pub fn window(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window(&label)
 }
 
-/// Whether `label` is the window on screen and shows a daemon: only that one
-/// is listened to.
+/// Whether `label` is the window on screen, shows a daemon and is still on that
+/// daemon's origin: only that one is listened to.
 pub fn is_daemon_window(app: &AppHandle, label: &str) -> bool {
-    app.try_state::<Shell>().is_some_and(
-        |shell| matches!(&shell.state().window, Some((l, Content::Daemon(_))) if l == label),
-    )
+    let Some(shell) = app.try_state::<Shell>() else {
+        return false;
+    };
+    let daemon = match &shell.state().window {
+        Some((l, Content::Daemon(at))) if l == label => shell.targets[*at].url.clone().ok(),
+        _ => None,
+    };
+    daemon.is_some_and(|daemon| {
+        app.get_webview_window(label)
+            .and_then(|window| window.url().ok())
+            .is_some_and(|url| target::same_origin(&daemon, &url))
+    })
 }
 
 /// Open the app: the start environment, or the page asking for a choice.
