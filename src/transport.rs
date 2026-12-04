@@ -90,7 +90,7 @@ pub fn encode_server(message: &ServerMsg) -> Result<Message> {
 
 pub fn decode_server(message: Message) -> Result<ServerMsg> {
     match message {
-        Message::Text(json) => Ok(serde_json::from_str(json.as_str())?),
+        Message::Text(json) => decode_server_text(json.as_str()),
         Message::Binary(frame) => match binary_parts(&frame)? {
             (OUTPUT, pane, offset, bytes) => Ok(ServerMsg::Output {
                 pane,
@@ -105,6 +105,32 @@ pub fn decode_server(message: Message) -> Result<ServerMsg> {
             (kind, ..) => bail!("unexpected server binary kind {kind}"),
         },
         _ => bail!("unexpected server message"),
+    }
+}
+
+/// `agent_events` carries raw JSON events, which serde cannot read back
+/// through the internally tagged `ServerMsg`: decode that one by hand.
+fn decode_server_text(json: &str) -> Result<ServerMsg> {
+    #[derive(serde::Deserialize)]
+    struct Events {
+        t: String,
+        pane: crate::layout::PaneId,
+        agent: String,
+        #[serde(default)]
+        reset: bool,
+        events: Vec<Box<serde_json::value::RawValue>>,
+    }
+    match serde_json::from_str::<ServerMsg>(json) {
+        Ok(msg) => Ok(msg),
+        Err(error) => match serde_json::from_str::<Events>(json) {
+            Ok(e) if e.t == "agent_events" => Ok(ServerMsg::AgentEvents {
+                pane: e.pane,
+                agent: e.agent,
+                reset: e.reset,
+                events: e.events,
+            }),
+            _ => Err(error.into()),
+        },
     }
 }
 
@@ -732,6 +758,35 @@ fn pump(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_events_decode_over_the_socket() {
+        let msg = ServerMsg::AgentEvents {
+            pane: 7,
+            agent: "a1".into(),
+            reset: true,
+            events: vec![
+                serde_json::value::RawValue::from_string(
+                    r#"{"id":1,"kind":"text","text":"hi"}"#.into(),
+                )
+                .unwrap(),
+            ],
+        };
+        let text = serde_json::to_string(&msg).unwrap();
+        match decode_server(Message::Text(text.into())).unwrap() {
+            ServerMsg::AgentEvents {
+                pane,
+                agent,
+                reset,
+                events,
+            } => {
+                assert_eq!((pane, agent.as_str(), reset), (7, "a1", true));
+                assert_eq!(events[0].get(), r#"{"id":1,"kind":"text","text":"hi"}"#);
+            }
+            other => panic!("decoded as {other:?}"),
+        }
+        assert!(decode_server(Message::Text(r#"{"t":"nope"}"#.into())).is_err());
+    }
 
     #[test]
     fn silent_link_is_dropped_after_the_idle_limit() {
