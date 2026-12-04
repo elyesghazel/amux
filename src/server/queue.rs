@@ -20,13 +20,13 @@ impl Server {
         &mut self,
         pane: PaneId,
         action: QueueAction,
-        id: Option<u64>,
+        item: Option<u64>,
         text: Option<String>,
         to: Option<usize>,
     ) -> Result<(), String> {
         let agent = self.active_agent_mut(pane)?;
         let index = |agent: &AgentPane| -> Result<usize, String> {
-            let id = id.ok_or("which queued prompt?")?;
+            let id = item.ok_or("which queued prompt?")?;
             agent
                 .queue
                 .iter()

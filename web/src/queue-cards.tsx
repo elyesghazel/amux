@@ -85,7 +85,7 @@ function QueueCard({
   if (editing !== null) {
     const save = async () => {
       if (editing.trim() === "") return;
-      if (await run({ action: "edit", id: item.id, text: editing })) setEditing(null);
+      if (await run({ action: "edit", item: item.id, text: editing })) setEditing(null);
     };
     return (
       <li className="queue-card editing" data-queued={item.id}>
@@ -125,11 +125,11 @@ function QueueCard({
       </p>
       <div className="queue-actions">
         <button type="button" className="icon-btn" aria-label="Move up" title="Move up" disabled={off || up === null}
-          onClick={() => up !== null && void run({ action: "move", id: item.id, to: up })}>
+          onClick={() => up !== null && void run({ action: "move", item: item.id, to: up })}>
           <Icon name="chevDown" className="flip" />
         </button>
         <button type="button" className="icon-btn" aria-label="Move down" title="Move down" disabled={off || down === null}
-          onClick={() => down !== null && void run({ action: "move", id: item.id, to: down })}>
+          onClick={() => down !== null && void run({ action: "move", item: item.id, to: down })}>
           <Icon name="chevDown" />
         </button>
         <button type="button" className="icon-btn" aria-label="Edit" title="Edit" disabled={off}
@@ -137,11 +137,11 @@ function QueueCard({
           <Icon name="pencil" />
         </button>
         <button type="button" className="icon-btn" aria-label="Remove" title="Remove" disabled={off}
-          onClick={() => void run({ action: "remove", id: item.id })}>
+          onClick={() => void run({ action: "remove", item: item.id })}>
           <Icon name="x" />
         </button>
         <button type="button" className="button quiet queue-send" title={send.title} disabled={off}
-          onClick={() => void run({ action: "send", id: item.id })}>
+          onClick={() => void run({ action: "send", item: item.id })}>
           {send.label}
         </button>
       </div>

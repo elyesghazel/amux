@@ -13,7 +13,7 @@ fn queue(pane: PaneId, action: QueueAction, id: Option<u64>, text: Option<&str>)
     Command::AgentQueue {
         pane,
         action,
-        id,
+        item: id,
         text: text.map(String::from),
         to: None,
     }
@@ -90,7 +90,7 @@ fn three_queued_prompts_run_in_order_after_the_turn() {
             Command::AgentQueue {
                 pane,
                 action: QueueAction::Move,
-                id: Some(three),
+                item: Some(three),
                 text: None,
                 to: Some(0),
             },
@@ -314,4 +314,18 @@ fn stopping_a_turn_holds_the_queue_until_the_user_acts() {
     });
     assert_eq!(log(&h, "prompt"), ["hold", "typed", "later"]);
     assert!(!h.server.panes[&pane].meta().agent.unwrap().queue_held);
+}
+
+#[test]
+fn the_item_does_not_clash_with_the_request_id() {
+    let json = r#"{"t":"cmd","id":3,"op":"agent_queue","pane":1,"action":"move","item":7,"to":1}"#;
+    let message: ClientMsg = serde_json::from_str(json).unwrap();
+    let ClientMsg::Cmd {
+        id,
+        command: Command::AgentQueue { item, to, .. },
+    } = message
+    else {
+        panic!("not a queue command");
+    };
+    assert_eq!((id, item, to), (3, Some(7), Some(1)));
 }

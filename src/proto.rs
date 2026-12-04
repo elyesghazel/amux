@@ -202,8 +202,10 @@ pub enum Command {
     AgentQueue {
         pane: PaneId,
         action: QueueAction,
+        /// The queued prompt (`QueuedPrompt::id`); not `id`, which the
+        /// request itself uses.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        id: Option<u64>,
+        item: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
         /// New position for `move`, 0 = next.
@@ -739,12 +741,12 @@ pub struct AgentPlan {
 pub enum QueueAction {
     /// Add `text` at the end; it goes out at once when the agent is idle.
     Add,
-    /// Replace the text of `id`.
+    /// Replace the text of `item`.
     Edit,
     Remove,
-    /// Move `id` to position `to`.
+    /// Move `item` to position `to`.
     Move,
-    /// Send `id` now: a new turn when idle, else steered into the running one.
+    /// Send `item` now: a new turn when idle, else steered into the running one.
     Send,
 }
 

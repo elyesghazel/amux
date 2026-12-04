@@ -644,10 +644,10 @@ impl Server {
             Command::AgentQueue {
                 pane,
                 action,
-                id,
+                item,
                 text,
                 to,
-            } => self.agent_queue(pane, action, id, text, to)?,
+            } => self.agent_queue(pane, action, item, text, to)?,
             Command::AgentThread {
                 pane,
                 agent,

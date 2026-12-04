@@ -119,12 +119,13 @@ export interface QueuedPrompt {
   text: string;
 }
 
+/** `item` is a queued prompt's id; `id` belongs to the request. */
 export type QueueAction =
   | { action: "add"; text: string }
-  | { action: "edit"; id: number; text: string }
-  | { action: "remove"; id: number }
-  | { action: "move"; id: number; to: number }
-  | { action: "send"; id: number };
+  | { action: "edit"; item: number; text: string }
+  | { action: "remove"; item: number }
+  | { action: "move"; item: number; to: number }
+  | { action: "send"; item: number };
 
 export type MemoryMode = "off" | "ask" | "automatic";
 
