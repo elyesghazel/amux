@@ -58,6 +58,9 @@
   --gap: 0.5rem;
   --av: 1.125rem;
   --card-min: 15.75rem;
+  /* One percent of the visible height: the visual viewport when the app
+     tracks it (keyboard open on a phone), never the layout's 100vh. */
+  --vh1: calc(var(--vvh, 100dvh) / 100);
   color-scheme: dark;
 }
 
@@ -117,6 +120,40 @@ body,
 #root {
   height: 100%;
   margin: 0;
+}
+
+/* Phones (102): the app is pinned to the visual viewport, so with the
+   on-screen keyboard open the bottom of the app (composer, key bar) sits
+   right above the keyboard, the page cannot be panned sideways, and closing
+   the keyboard leaves no gap. The transform also makes #root the box that
+   fixed overlays (dialogs, popovers) are placed in. */
+@media (max-width: 720px), (pointer: coarse) {
+  html,
+  body {
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+  #root {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: var(--vvh, 100%);
+    overflow: hidden;
+    transform: translateY(var(--vvt, 0px));
+  }
+}
+
+/* iOS zooms in on any field under 16px when it gets focus and does not zoom
+   back out (102). On touch screens and in the phone layout every field is at
+   least 16px; zoom itself stays allowed. */
+@media (max-width: 720px), (pointer: coarse) {
+  input,
+  textarea,
+  select,
+  [contenteditable]:not([contenteditable="false"]) {
+    font-size: max(16px, 1em) !important;
+  }
 }
 
 /* UI zoom: everything is sized in rem, so the root size scales the app. */
@@ -491,7 +528,7 @@ kbd {
 
 .card {
   width: min(25rem, calc(100% - 2rem));
-  margin: max(12vh, env(safe-area-inset-top)) auto 2rem;
+  margin: max(calc(12 * var(--vh1)), env(safe-area-inset-top)) auto 2rem;
   padding: 1.5rem;
   border-radius: 10px;
   background: var(--chrome);
@@ -1584,13 +1621,13 @@ kbd {
   display: flex;
   justify-content: center;
   align-items: flex-start;
-  padding: 12vh 1rem 1rem;
+  padding: calc(12 * var(--vh1)) 1rem 1rem;
   background: var(--scrim);
   animation: fade 160ms var(--ease);
 }
 .dialog {
   width: min(40rem, 100%);
-  max-height: 70vh;
+  max-height: calc(70 * var(--vh1));
   display: flex;
   flex-direction: column;
   border-radius: 8px;
@@ -1775,7 +1812,7 @@ kbd {
 
 .dialog.dlg {
   width: min(34rem, 100%);
-  max-height: min(48rem, 84vh);
+  max-height: min(48rem, calc(84 * var(--vh1)));
 }
 .dlg > form,
 .dlg > .dlg-box {
@@ -3020,7 +3057,7 @@ kbd {
 .phone {
   display: flex;
   flex-direction: column;
-  height: var(--vvh, 100%);
+  height: 100%;
   min-width: 0;
   background: var(--canvas);
 }
@@ -4287,7 +4324,7 @@ button.mode-chip:disabled {
   right: 0;
   width: 23.25rem;
   max-width: calc(100vw - 1rem);
-  max-height: calc(100vh - 5rem);
+  max-height: calc(100 * var(--vh1) - 5rem);
   overflow-y: auto;
   padding: 0.375rem;
   border-radius: 0.75rem;
@@ -4559,7 +4596,7 @@ button.mode-chip:disabled {
 }
 .dialog.app-settings {
   width: min(60rem, 100%);
-  max-height: 84vh;
+  max-height: calc(84 * var(--vh1));
 }
 .app-settings > div {
   display: flex;
@@ -5937,7 +5974,7 @@ button.mode-chip[aria-expanded="true"] {
    the composer sends with the round arrow of the home prompt (05). */
 .dialog.palette {
   width: min(36.25rem, 100%);
-  max-height: min(31.25rem, 70vh);
+  max-height: min(31.25rem, calc(70 * var(--vh1)));
 }
 .phone .composer > .send {
   width: 2.5rem;

@@ -58,6 +58,7 @@ import { DiffPanel } from "./diff";
 import type { PrInfo } from "./ship";
 import { safeUrl } from "./ship-parse";
 import { statusCounters } from "./status-counts";
+import { FIELD_SELECTOR, viewportVars } from "./viewport";
 
 export function App() {
   const [pairLink, setPairLink] = useState(() => {
@@ -109,16 +110,36 @@ export function App() {
 const coarse = window.matchMedia("(pointer: coarse)").matches;
 const phoneQuery = window.matchMedia("(max-width: 720px)");
 
-/** iOS keeps the layout viewport when the keyboard opens: size the app to
- * the visual viewport so the key bar stays above the keyboard. */
+/** iOS keeps the layout viewport when the keyboard opens: pin the app to
+ * the visual viewport so the composer and key bar sit right above the
+ * keyboard (viewport.ts, 102). */
 function useVisualViewport() {
   useEffect(() => {
     const vv = window.visualViewport;
     if (!vv) return;
-    const update = () => document.documentElement.style.setProperty("--vvh", `${vv.height}px`);
+    const root = document.documentElement.style;
+    const update = () => {
+      for (const [key, value] of Object.entries(viewportVars(vv))) root.setProperty(key, value);
+    };
     update();
     vv.addEventListener("resize", update);
-    return () => vv.removeEventListener("resize", update);
+    vv.addEventListener("scroll", update);
+    window.addEventListener("orientationchange", update);
+    // Closing the keyboard: iOS can leave the page scrolled, which would
+    // show a gap under the pinned app. Reset it once no field has focus.
+    const blur = () =>
+      requestAnimationFrame(() => {
+        if (document.activeElement?.matches(FIELD_SELECTOR)) return;
+        if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+        update();
+      });
+    document.addEventListener("focusout", blur);
+    return () => {
+      vv.removeEventListener("resize", update);
+      vv.removeEventListener("scroll", update);
+      window.removeEventListener("orientationchange", update);
+      document.removeEventListener("focusout", blur);
+    };
   }, []);
 }
 

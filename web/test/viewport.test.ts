@@ -1,0 +1,63 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { MIN_FIELD_PX, viewportVars } from "../src/viewport.ts";
+
+const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+
+test("the app follows the visual viewport above the keyboard", () => {
+  // Keyboard closed.
+  assert.deepEqual(viewportVars({ height: 844, offsetTop: 0, scale: 1 }), { "--vvh": "844px", "--vvt": "0px" });
+  // Keyboard open, iOS panned the visual viewport down the page.
+  assert.deepEqual(viewportVars({ height: 508.4, offsetTop: 120.2, scale: 1 }), { "--vvh": "508px", "--vvt": "120px" });
+});
+
+test("a pinch zoom neither shrinks nor moves the app", () => {
+  assert.deepEqual(viewportVars({ height: 422, offsetTop: 300, scale: 2 }), { "--vvh": "844px", "--vvt": "0px" });
+});
+
+test("odd values from the browser stay sane", () => {
+  assert.deepEqual(viewportVars({ height: -5, offsetTop: -40, scale: 1 }), { "--vvh": "0px", "--vvt": "0px" });
+});
+
+/** The body of every `@media` block whose query matches touch screens. */
+function touchBlocks(): string[] {
+  const out: string[] = [];
+  const re = /@media[^{]*\(pointer: coarse\)[^{]*\{/g;
+  for (let m = re.exec(css); m; m = re.exec(css)) {
+    let depth = 1;
+    let i = re.lastIndex;
+    for (; i < css.length && depth; i++) depth += css[i] === "{" ? 1 : css[i] === "}" ? -1 : 0;
+    out.push(css.slice(re.lastIndex, i - 1));
+  }
+  return out;
+}
+
+test("every field is at least 16px on touch screens and in the phone layout", () => {
+  const rule = touchBlocks()
+    .flatMap((b) => [...b.matchAll(/([^{}]+)\{([^}]*)\}/g)])
+    .find((m) => /font-size/.test(m[2]));
+  assert.ok(rule, "a touch-screen font-size rule exists");
+  const selectors = rule[1].split(",").map((s) => s.trim());
+  for (const field of ["input", "textarea", "select", '[contenteditable]:not([contenteditable="false"])']) {
+    assert.ok(selectors.includes(field), `${field} is covered`);
+  }
+  const size = /font-size:\s*max\((\d+)px,[^)]*\)\s*!important/.exec(rule[2]);
+  assert.ok(size, "the size wins over every field's own rule");
+  assert.ok(Number(size[1]) >= MIN_FIELD_PX);
+  const query = css.slice(0, css.indexOf(rule[0])).split("@media").at(-1) ?? "";
+  assert.match(query, /max-width: 720px/, "the phone layout is covered too");
+});
+
+test("zoom stays allowed", () => {
+  const meta = /<meta name="viewport" content="([^"]*)"/.exec(html);
+  assert.ok(meta);
+  assert.doesNotMatch(meta[1], /maximum-scale|user-scalable/);
+});
+
+test("no height is measured against the layout viewport", () => {
+  const code = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.doesNotMatch(code, /\d(vh|svh|lvh)\b/);
+  assert.match(code, /--vh1: calc\(var\(--vvh, 100dvh\) \/ 100\)/);
+});
