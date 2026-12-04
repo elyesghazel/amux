@@ -28,6 +28,8 @@ import { Icon } from "./icons";
 
 /** The environment's name, for naming where the engine runs. */
 export const DictationEnv = createContext("the server");
+/** False where composers stay mounted but are not on screen. */
+export const DictationShown = createContext(true);
 
 const BARS = 48;
 /** A press this long is "hold to talk": letting go stops the recording. */
@@ -86,6 +88,7 @@ export interface Dictation {
 export function useDictation(live: boolean, onText: (text: string) => void): Dictation {
   const status = useDictationStatus(live);
   const env = useContext(DictationEnv);
+  const shown = useContext(DictationShown);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [error, setError] = useState<string | null>(null);
   const recording = useRef<Recording | null>(null);
@@ -98,12 +101,16 @@ export function useDictation(live: boolean, onText: (text: string) => void): Dic
     setPhase({ kind: "idle" });
   }
 
-  // Leaving the composer throws the audio away.
+  // Leaving the composer throws the audio away, also when it only gets hidden:
+  // the microphone is never open, and nothing is sent, out of sight.
   useEffect(() => () => recording.current?.cancel(), []);
+  useEffect(() => {
+    if (!shown && recording.current) cancel();
+  }, [shown]);
 
   function start() {
     const { status } = latest.current;
-    if (!status || recording.current) return;
+    if (!shown || !status || recording.current) return;
     if (!status.available) {
       setError(status.reason ?? "dictation isn't available on this server");
       return;
@@ -287,6 +294,8 @@ export function useDictationKeys(d: Dictation) {
       return;
     }
     const down = (e: KeyboardEvent) => {
+      // Keys typed into something else (a terminal, a dialog) stay theirs.
+      if (!forDictation(e.target)) return;
       if (e.key === "Escape") {
         // Not also "stop the agent" or "close the dialog".
         e.preventDefault();
@@ -321,6 +330,13 @@ export function useDictationKeys(d: Dictation) {
     }
     return true;
   };
+}
+
+/** A key from a composer, or from nowhere in particular (the text box is gone
+ * while recording, and the focus with it). */
+function forDictation(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return true;
+  return target === document.body || target === document.documentElement || !!target.closest(".composer, .cmp");
 }
 
 function isHotkey(e: KeyboardEvent): boolean {

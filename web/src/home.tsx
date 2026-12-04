@@ -9,7 +9,7 @@ import { Icon, Logo, ProviderMark } from "./icons";
 import { appended, dictationPrefs } from "./dictation";
 import { DictationPanel, MicButton, useDictation, useDictationKeys } from "./dictate";
 import { type ProjectView, activity, basename } from "./model";
-import { ModePicker, modeLabel } from "./modes";
+import { BYPASS, ModePicker, modeLabel } from "./modes";
 import type { ContinueDraft } from "./continuation";
 import type { PaneId, PaneMeta } from "./protocol";
 import { Avatar, shortPath } from "./sidebar";
@@ -91,9 +91,15 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
   const dictation = useDictation(true, (spoken) => {
     setText((now) => appended(now, spoken));
     setDictated(true);
-    autoSend.current = dictationPrefs.get().send && !draft;
+    // Nor does a spoken sentence start an agent that acts without asking.
+    autoSend.current = dictationPrefs.get().send && !draft && mode !== "auto" && mode !== BYPASS;
   });
   const dictationKey = useDictationKeys(dictation);
+  // The folder shown when dictation began is the one it is for, also if the
+  // list of recent folders moves meanwhile.
+  useEffect(() => {
+    if (dictation.active && !folder && chosen) setFolder(chosen);
+  }, [dictation.active]);
   useEffect(() => {
     if (!dictated || !autoSend.current) return;
     autoSend.current = false;

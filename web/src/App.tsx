@@ -1,4 +1,4 @@
-import { DictationEnv } from "./dictate";
+import { DictationEnv, DictationShown } from "./dictate";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type AgentHost, AgentLogs, PermissionAnswer } from "./agent";
 import { Connection, type Status } from "./connection";
@@ -1196,17 +1196,19 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
             {deskView === "schedules" && schedulesView}
             {deskView === "search" && search}
             <div className="layout" ref={layoutBox} hidden={deskView !== "panes" || !workspace}>
-              {workspace && (
-                <Layout
-                  node={workspace.root}
-                  path=""
-                  panes={panes}
-                  focused={focused}
-                  host={host}
-                  onFocus={focusPane}
-                  onRatio={setRatio}
-                />
-              )}
+              <DictationShown.Provider value={deskView === "panes"}>
+                {workspace && (
+                  <Layout
+                    node={workspace.root}
+                    path=""
+                    panes={panes}
+                    focused={focused}
+                    host={host}
+                    onFocus={focusPane}
+                    onRatio={setRatio}
+                  />
+                )}
+              </DictationShown.Provider>
             </div>
             {(deskView === "home" || (deskView === "panes" && !workspace && live)) && (
               <Home
