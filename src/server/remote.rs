@@ -14,6 +14,8 @@ use crate::auth::{self, Access, Device, PairingStore, Reject, Scope};
 use crate::config::ServerConfig;
 use crate::proto::ClientMsg;
 
+use super::watchers::{Hook, MAX_HOOK_BODY};
+
 /// Cookie a served web app authenticates with over plain http (HttpOnly,
 /// SameSite=Strict). Cookies are scoped per host, not per port.
 pub const COOKIE: &str = "perch_token";
@@ -376,6 +378,71 @@ impl Remote {
         }
     }
 
+    /// `POST /hook/<id>` for a webhook watcher (#30): the request, its
+    /// credentials still unchecked (the secret stays with the daemon), or
+    /// None when it was already refused. `Host` is checked like everywhere;
+    /// a request with an `Origin` comes from a web page and is refused.
+    pub fn read_hook(&self, request: impl Read, stream: &TcpStream) -> Result<Option<Hook>> {
+        let mut reader = BufReader::new(request.take(MAX_HEAD + MAX_HOOK_BODY as u64));
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        let mut parts = line.split_whitespace();
+        let (method, target) = (parts.next(), parts.next());
+        let mut headers = Vec::new();
+        loop {
+            let mut header = String::new();
+            if reader.read_line(&mut header)? == 0 {
+                bail!("truncated request");
+            }
+            let header = header.trim_end_matches(['\r', '\n']);
+            if header.is_empty() {
+                break;
+            }
+            let Some((name, value)) = header.split_once(':') else {
+                respond(stream, 400, &json!({"error": "bad header"}))?;
+                return Ok(None);
+            };
+            headers.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
+        }
+        let id = target
+            .and_then(|t| t.strip_prefix("/hook/"))
+            .and_then(|id| id.parse::<u64>().ok());
+        let (Some("POST"), Some(id)) = (method, id) else {
+            respond(stream, 404, &json!({"error": "not found"}))?;
+            return Ok(None);
+        };
+        let head = match Head::from_pairs(headers.iter().map(|(n, v)| (n.as_str(), v.as_str()))) {
+            Ok(head) => head,
+            Err(reject) => return reject_http(stream, reject).map(|()| None),
+        };
+        if head.origin.is_some() {
+            return reject_http(stream, Reject::BadOrigin).map(|()| None);
+        }
+        if let Err(reject) = self.check_host_origin(&head) {
+            return reject_http(stream, reject).map(|()| None);
+        }
+        let one = |wanted: &str| {
+            let mut found = headers.iter().filter(|(n, _)| n == wanted);
+            let first = found.next().map(|(_, v)| v.as_str());
+            first.filter(|_| found.next().is_none())
+        };
+        let length = one("content-length")
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|length| *length <= MAX_HOOK_BODY);
+        let Some(length) = length.filter(|_| one("transfer-encoding").is_none()) else {
+            respond(stream, 400, &json!({"error": "bad content length"}))?;
+            return Ok(None);
+        };
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body)?;
+        Ok(Some(Hook {
+            id,
+            authorization: head.authorization.map(str::to_owned),
+            signature: one("x-hub-signature-256").map(str::to_owned),
+            body,
+        }))
+    }
+
     /// `POST /pair` with `{"code": "...", "label": "..."}`. Unauthenticated, but
     /// Host and Origin are checked, codes are single use, and the store burns a
     /// code after repeated wrong guesses and rate-limits misses overall.
@@ -510,6 +577,7 @@ fn check_label(label: &str) -> Result<()> {
 pub fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        202 => "Accepted",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -541,7 +609,7 @@ fn reject_http(stream: &TcpStream, reject: Reject) -> Result<()> {
     )
 }
 
-fn respond(stream: &TcpStream, status: u16, body: &Value) -> Result<()> {
+pub(super) fn respond(stream: &TcpStream, status: u16, body: &Value) -> Result<()> {
     respond_with(stream, status, &[], body)
 }
 
@@ -572,7 +640,8 @@ pub fn access(message: &ClientMsg) -> Access {
         | ClientMsg::Unsubscribe { .. }
         | ClientMsg::AgentSubscribe { .. }
         | ClientMsg::AgentUnsubscribe { .. }
-        | ClientMsg::ScheduleSubscribe => Access::Read,
+        | ClientMsg::ScheduleSubscribe
+        | ClientMsg::WatcherSubscribe => Access::Read,
         ClientMsg::Input { .. } => Access::Input,
         // Focus moves the server's focus and claims pane sizes; acks clear rings
         // for everyone. Like resize, config, commands and requests they mutate state.

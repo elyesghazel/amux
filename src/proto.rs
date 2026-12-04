@@ -308,6 +308,8 @@ pub enum ClientMsg {
     /// Watch the schedules and their run history (#26): a `schedules` message
     /// now and after every change. Read access, so view devices may list.
     ScheduleSubscribe,
+    /// Watch the watchers and their items (#30). Read access.
+    WatcherSubscribe,
 }
 
 /// Where a client's copy of an agent's events ends.
@@ -393,6 +395,11 @@ pub enum ServerMsg {
     Exited {
         pane: PaneId,
         code: u32,
+    },
+    /// Every watcher with its recent items (#30), only to clients that sent
+    /// `watcher_subscribe`.
+    Watchers {
+        watchers: Vec<WatcherMeta>,
     },
     /// Every schedule with its recent runs (#26), only to clients that sent
     /// `schedule_subscribe`.
@@ -1024,6 +1031,43 @@ pub enum Request {
         enabled: bool,
         rev: u64,
     },
+    /// The watchers and their items (#30).
+    WatcherList,
+    /// Create a watcher, or edit the one with `watcher.id`. Refused from
+    /// inside a pane, like every change to watchers and their items. A new
+    /// webhook watcher's secret is in this reply only; `new_secret` replaces it.
+    WatcherSave {
+        watcher: Box<WatcherSpec>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        new_secret: bool,
+    },
+    WatcherEnable {
+        id: u64,
+        enabled: bool,
+        rev: u64,
+    },
+    WatcherDelete {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<u64>,
+    },
+    /// Poll a watcher now.
+    WatcherPoll {
+        id: u64,
+    },
+    /// Approve or reject an item waiting in the inbox (to start, or to
+    /// publish its result), as `status` says it was shown.
+    WatcherDecide {
+        item: u64,
+        status: ItemStatus,
+        approve: bool,
+    },
+    /// A watcher drafted from a plain-text description. Saves nothing.
+    WatcherDraft {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<PathBuf>,
+    },
     /// A new workspace in a new git worktree and branch of the repository at
     /// `cwd` (`perch new --worktree`). Refused from inside a pane.
     NewWorktree {
@@ -1077,6 +1121,11 @@ impl Request {
                 | Request::ScheduleDelete { .. }
                 | Request::ScheduleRun { .. }
                 | Request::ScheduleEnable { .. }
+                | Request::WatcherSave { .. }
+                | Request::WatcherEnable { .. }
+                | Request::WatcherDelete { .. }
+                | Request::WatcherPoll { .. }
+                | Request::WatcherDecide { .. }
                 | Request::NewWorktree { .. }
                 | Request::WorktreeConflicts
                 | Request::CloseWorkspace {
@@ -1181,6 +1230,241 @@ pub struct RunMeta {
     /// The agent's last message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+}
+
+/// A watcher (#30): a source of events, which of them count, and what an
+/// agent does with each.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatcherSpec {
+    /// None creates a watcher.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
+    pub name: String,
+    pub source: WatcherSource,
+    #[serde(default)]
+    pub filter: WatcherFilter,
+    pub action: WatcherAction,
+    #[serde(default)]
+    pub gate: WatcherGate,
+    #[serde(default)]
+    pub limits: WatcherLimits,
+    #[serde(default)]
+    pub result: WatcherResult,
+    /// Seconds between polls (the daemon raises it to the source's minimum).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval_secs: Option<u64>,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// Bumped by the daemon on every change; see `ScheduleSpec::rev`.
+    #[serde(default)]
+    pub rev: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum WatcherSource {
+    /// Open issues of `owner/name`, read with `gh`.
+    GithubIssues { repo: String },
+    /// Pull request review comments.
+    GithubReviewComments { repo: String },
+    /// Failed GitHub Actions runs.
+    GithubCi { repo: String },
+    /// New messages in a Maildir folder.
+    Mail { dir: PathBuf },
+    /// `POST /hook/<id>` on the daemon's listener.
+    Webhook,
+    /// A five-field cron expression in the daemon's local time.
+    Schedule { cron: String },
+    /// New and changed files under a folder.
+    Files {
+        dir: PathBuf,
+        /// `*` matches any run of characters of the path below `dir`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pattern: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WatcherFilter {
+    /// Who may trigger: GitHub logins or mail addresses. Everyone behind an
+    /// event has to be listed.
+    pub authors: Vec<String>,
+    /// Every one of these labels has to be set.
+    pub labels: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contains: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatcherAction {
+    /// An agent preset.
+    pub preset: String,
+    /// `{{title}}`, `{{body}}`, `{{author}}`, `{{url}}`, `{{number}}`.
+    pub prompt: String,
+    /// The folder the agent runs in, or the repository of its worktree.
+    pub cwd: PathBuf,
+    /// A new git worktree and branch per item.
+    #[serde(default)]
+    pub worktree: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatcherGate {
+    /// Each item waits in the inbox for approval.
+    #[default]
+    Ask,
+    Auto,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WatcherLimits {
+    /// Items of this watcher running at once.
+    pub max_concurrent: u32,
+    /// Stop an item whose agent reports a higher cost (US cents).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_cost_cents: Option<u64>,
+    /// Stop an item that runs longer.
+    pub max_minutes: u32,
+    /// Stop an item whose agent starts more sub-agents than this.
+    pub max_subagents: u32,
+}
+
+impl Default for WatcherLimits {
+    fn default() -> Self {
+        Self {
+            max_concurrent: 1,
+            max_cost_cents: None,
+            max_minutes: 60,
+            max_subagents: 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WatcherResult {
+    pub kind: ResultKind,
+    /// A comment or pull request waits in the inbox before it is published.
+    pub review: bool,
+}
+
+impl Default for WatcherResult {
+    fn default() -> Self {
+        Self {
+            kind: ResultKind::None,
+            review: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultKind {
+    #[default]
+    None,
+    Notify,
+    Comment,
+    Pr,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatcherMeta {
+    #[serde(flatten)]
+    pub spec: WatcherSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_poll: Option<u64>,
+    /// Why the last poll failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Events dropped by the author allowlist, and the newest reason.
+    #[serde(default)]
+    pub ignored: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_ignored: Option<String>,
+    /// `spec.action.prompt` is cut short (`watchers` to subscribers).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompt_clipped: bool,
+    /// The newest items first.
+    pub items: Vec<ItemMeta>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemStatus {
+    /// Waiting in the inbox for approval to start.
+    Pending,
+    /// Approved, waiting for a free slot.
+    Queued,
+    /// Its worktree is being made.
+    Starting,
+    Running,
+    NeedsYou,
+    /// Its result is being checked before review or publishing.
+    Finishing,
+    /// Waiting in the inbox for approval to publish the result.
+    Review,
+    Publishing,
+    Done,
+    Failed,
+    Rejected,
+}
+
+impl ItemStatus {
+    /// Counts against the concurrency limits.
+    pub fn holds_slot(self) -> bool {
+        use ItemStatus::*;
+        matches!(self, Starting | Running | NeedsYou | Finishing | Publishing)
+    }
+
+    pub fn ended(self) -> bool {
+        use ItemStatus::*;
+        matches!(self, Done | Failed | Rejected)
+    }
+}
+
+/// One event a watcher took, and what became of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemMeta {
+    pub id: u64,
+    pub watcher: u64,
+    /// The watcher revision it was made from.
+    pub rev: u64,
+    pub status: ItemStatus,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u64>,
+    /// The whole first prompt: what approving it sends to the agent.
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompt_clipped: bool,
+    pub created_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<PaneId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The agent's last message: the text of a comment or pull request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// The commit a pull request publishes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

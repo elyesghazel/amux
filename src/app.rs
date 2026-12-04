@@ -937,7 +937,7 @@ impl App {
                 }
                 self.flash(message, true);
             }
-            ServerMsg::Schedules { .. } => {}
+            ServerMsg::Schedules { .. } | ServerMsg::Watchers { .. } => {}
             ServerMsg::Error { message } => self.flash(message, true),
             ServerMsg::Ring {
                 pane,

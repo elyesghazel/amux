@@ -99,6 +99,8 @@ pub(super) struct Server {
     pub(super) trust: super::trust::TrustedFolders,
     /// Scheduled agents and their runs (#26).
     pub(super) schedules: super::schedules::Schedules,
+    /// Watchers and their items (#30).
+    pub(super) watchers: super::watchers::Watchers,
     /// A fixed wall clock in ms (tests); None reads the system clock.
     pub(super) clock: Option<u64>,
     /// Local time for schedules and reset times (tests use UTC).
@@ -150,6 +152,7 @@ impl Server {
             store: None,
             trust: Default::default(),
             schedules: Default::default(),
+            watchers: Default::default(),
             clock: None,
             zone: super::cron::local,
             searcher: None,
@@ -690,6 +693,7 @@ impl Server {
                 features: vec![
                     "agents".into(),
                     "schedules".into(),
+                    "watchers".into(),
                     "files".into(),
                     "worktrees".into(),
                     "usage".into(),
@@ -722,6 +726,7 @@ impl Server {
     pub fn detach(&mut self, id: ClientId) {
         self.clients.remove(&id);
         self.schedules.watchers.remove(&id);
+        self.watchers.subscribers.remove(&id);
         self.forget_client(id);
     }
 
@@ -785,6 +790,7 @@ impl Server {
             && self.next_pane > 1
             && self.panes.is_empty()
             && !self.schedules.list.iter().any(|s| s.spec.enabled)
+            && !self.watchers.keeps_daemon()
     }
 
     pub fn send_to(&mut self, id: ClientId, message: ServerMsg) {
@@ -1373,6 +1379,7 @@ impl Server {
         self.resume_due();
         self.usage_due();
         self.schedules_due();
+        self.watchers_due();
         let mut changed = false;
         if self.last_info.elapsed() >= Duration::from_secs(1) {
             self.last_info = Instant::now();
@@ -1436,7 +1443,10 @@ impl Drop for Server {
     }
 }
 
-fn run_notification(mut command: ProcessCommand, timeout: Duration) -> io::Result<ExitStatus> {
+pub(super) fn run_notification(
+    mut command: ProcessCommand,
+    timeout: Duration,
+) -> io::Result<ExitStatus> {
     // setsid is async-signal-safe and makes the shell the leader of a new
     // process group, so the timeout can also stop commands it launches.
     unsafe {

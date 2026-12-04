@@ -34,12 +34,32 @@ pub struct Config {
     pub notify: NotifyConfig,
     pub agents: AgentsConfig,
     pub schedules: ScheduleConfig,
+    pub watchers: WatcherConfig,
     pub server: ServerConfig,
     pub dictation: DictationConfig,
     pub worktrees: WorktreesConfig,
     pub theme: Theme,
     pub presets: Vec<Preset>,
     pub keys: Keys,
+}
+
+/// `[watchers]` (#30).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WatcherConfig {
+    /// Watcher items running at once, over all watchers.
+    pub max_concurrent: usize,
+    /// The GitHub CLI.
+    pub gh: String,
+}
+
+impl Default for WatcherConfig {
+    fn default() -> Self {
+        Self {
+            max_concurrent: 2,
+            gh: "gh".into(),
+        }
+    }
 }
 
 /// Scheduled agents (#26).
@@ -421,6 +441,7 @@ impl Default for Config {
             notify: NotifyConfig::default(),
             agents: AgentsConfig::default(),
             schedules: ScheduleConfig::default(),
+            watchers: WatcherConfig::default(),
             server: ServerConfig::default(),
             dictation: DictationConfig::default(),
             worktrees: WorktreesConfig::default(),

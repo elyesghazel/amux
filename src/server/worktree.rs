@@ -165,7 +165,7 @@ where
 }
 
 /// Run git in `dir` and return its trimmed stdout, or its stderr as the error.
-fn git<I, S>(dir: &Path, trusted: bool, args: I) -> Result<String, String>
+pub(super) fn git<I, S>(dir: &Path, trusted: bool, args: I) -> Result<String, String>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -173,7 +173,12 @@ where
     git_for(dir, trusted, args, GIT_TIMEOUT)
 }
 
-fn git_for<I, S>(dir: &Path, trusted: bool, args: I, timeout: Duration) -> Result<String, String>
+pub(super) fn git_for<I, S>(
+    dir: &Path,
+    trusted: bool,
+    args: I,
+    timeout: Duration,
+) -> Result<String, String>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,

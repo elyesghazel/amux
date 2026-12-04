@@ -30,6 +30,13 @@ impl Server {
             | Request::RemoteSet { .. }
             | Request::AgentsPurge { .. }
             | Request::ScheduleList
+            | Request::WatcherList
+            | Request::WatcherSave { .. }
+            | Request::WatcherEnable { .. }
+            | Request::WatcherDelete { .. }
+            | Request::WatcherPoll { .. }
+            | Request::WatcherDecide { .. }
+            | Request::WatcherDraft { .. }
             | Request::ScheduleSave { .. }
             | Request::ScheduleDelete { .. }
             | Request::ScheduleRun { .. }
@@ -68,6 +75,13 @@ impl Server {
                 self.notify(m);
                 json!({ "ok": true })
             }
+            req @ (Request::WatcherList
+            | Request::WatcherSave { .. }
+            | Request::WatcherEnable { .. }
+            | Request::WatcherDelete { .. }
+            | Request::WatcherPoll { .. }
+            | Request::WatcherDecide { .. }
+            | Request::WatcherDraft { .. }) => self.watcher_request(req),
             Request::ScheduleList => json!({ "ok": true, "schedules": self.schedule_metas() }),
             Request::ScheduleGet { id } => {
                 match self

@@ -67,6 +67,15 @@ CREATE TABLE IF NOT EXISTS runs (
     body TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS runs_by_schedule ON runs (schedule, id);
+CREATE TABLE IF NOT EXISTS watchers (
+    id INTEGER PRIMARY KEY,
+    body TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS watch_items (
+    id INTEGER PRIMARY KEY,
+    watcher INTEGER NOT NULL,
+    body TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value INTEGER NOT NULL
@@ -689,6 +698,84 @@ impl Store {
             Ok(out)
         })();
         self.check("loading agents", result).unwrap_or_default()
+    }
+
+    /// Watchers (#30), as JSON bodies.
+    pub fn watchers(&mut self) -> Vec<String> {
+        self.bodies("SELECT body FROM watchers ORDER BY id", "loading watchers")
+    }
+
+    /// Watcher items, oldest first.
+    pub fn watch_items(&mut self) -> Vec<String> {
+        self.bodies(
+            "SELECT body FROM watch_items ORDER BY id",
+            "loading watcher items",
+        )
+    }
+
+    fn bodies(&mut self, sql: &str, what: &str) -> Vec<String> {
+        let result = (|| {
+            let mut query = self.db.prepare(sql)?;
+            query
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()
+        })();
+        self.check(what, result).unwrap_or_default()
+    }
+
+    pub fn save_watcher(&mut self, id: u64, body: &str) {
+        let result = self.db.execute(
+            "INSERT OR REPLACE INTO watchers (id, body) VALUES (?1, ?2)",
+            params![id as i64, body],
+        );
+        self.check("saving a watcher", result);
+    }
+
+    pub fn save_watch_item(&mut self, id: u64, watcher: u64, body: &str) {
+        let result = self.db.execute(
+            "INSERT OR REPLACE INTO watch_items (id, watcher, body) VALUES (?1, ?2, ?3)",
+            params![id as i64, watcher as i64, body],
+        );
+        self.check("saving a watcher item", result);
+    }
+
+    pub fn delete_watch_item(&mut self, id: u64) {
+        let result = self
+            .db
+            .execute("DELETE FROM watch_items WHERE id = ?1", params![id as i64]);
+        self.check("deleting a watcher item", result);
+    }
+
+    /// Delete a watcher and its items.
+    pub fn delete_watcher(&mut self, id: u64) {
+        let result = (|| {
+            let tx = self.db.transaction()?;
+            tx.execute("DELETE FROM watchers WHERE id = ?1", params![id as i64])?;
+            tx.execute(
+                "DELETE FROM watch_items WHERE watcher = ?1",
+                params![id as i64],
+            )?;
+            tx.commit()
+        })();
+        self.check("deleting a watcher", result);
+    }
+
+    /// The next unused watcher (`next_watcher_id`) or item id.
+    pub fn counter(&mut self, key: &str) -> u64 {
+        let result = self.db.query_row(
+            "SELECT COALESCE((SELECT value FROM meta WHERE key = ?1), 1)",
+            params![key],
+            |row| row.get::<_, i64>(0),
+        );
+        self.check("loading a counter", result).unwrap_or(1).max(1) as u64
+    }
+
+    pub fn set_counter(&mut self, key: &str, next: u64) {
+        let result = self.db.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+            params![key, next as i64],
+        );
+        self.check("saving a counter", result);
     }
 
     /// Schedules (#26), as JSON bodies.

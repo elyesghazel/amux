@@ -148,7 +148,7 @@ impl Server {
     }
 
     /// The pane running agent `id`, if it is open.
-    fn pane_of(&self, agent: &str) -> Option<PaneId> {
+    pub(super) fn pane_of(&self, agent: &str) -> Option<PaneId> {
         self.panes
             .iter()
             .find(|(_, p)| p.agent.as_deref().is_some_and(|a| a.id == agent))
@@ -232,7 +232,7 @@ impl Server {
     }
 
     /// The agent preset `name`, or why it can't run.
-    fn schedule_preset(&self, name: &str) -> Result<String, String> {
+    pub(super) fn schedule_preset(&self, name: &str) -> Result<String, String> {
         let preset = self
             .cfg
             .preset(name)
@@ -250,7 +250,7 @@ impl Server {
             .ok_or_else(|| format!("preset '{name}' is not an agent preset"))
     }
 
-    fn check_folder(cwd: &Path) -> Result<(), String> {
+    pub(super) fn check_folder(cwd: &Path) -> Result<(), String> {
         if !cwd.is_absolute() {
             return Err(format!("{} is not an absolute path", cwd.display()));
         }

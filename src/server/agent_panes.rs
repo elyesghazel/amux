@@ -387,6 +387,7 @@ impl Server {
             }
         }
         self.load_schedules();
+        self.load_watchers();
     }
 
     fn restore_agent(&mut self, stored: store::StoredAgent) -> Result<(), String> {
@@ -1133,6 +1134,7 @@ impl Server {
             }
         }
         self.run_observe(pane, &events);
+        self.watch_observe(pane, &events);
         self.relaunch_when_idle(pane);
         self.brief_when_idle(pane);
         // Last: a used reset resumes parked agents, this one among them.
@@ -1295,6 +1297,9 @@ impl Server {
             }
             None => self.runs_forget(None),
         }
+        let purged: Option<Vec<String>> =
+            pane.map(|pane| vec![self.panes[&pane].agent.as_ref().unwrap().id.clone()]);
+        self.watch_forget(purged.as_deref());
         for &pane in &panes {
             self.agent_mut(pane)?.forget();
             // Clear the screen and its scrollback before the notice.

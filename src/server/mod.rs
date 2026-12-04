@@ -28,6 +28,7 @@ mod tailscale;
 mod threads;
 mod trust;
 mod usage;
+mod watchers;
 mod web;
 mod worktree;
 mod worktree_env;
@@ -77,6 +78,10 @@ enum ServerEvent {
     AgentExited(PaneId, u64),
     /// A worker thread finished a git worktree step (#40).
     Worktree(Box<worktree::Job>),
+    /// A worker thread finished a watcher step (#30).
+    Watcher(Box<watchers::Job>),
+    /// `POST /hook/<id>` from the TCP listener.
+    Webhook(watchers::Hook, Sender<u16>),
     /// A search finished for a client's `request{id}`.
     SearchDone(ClientId, u64, Value),
 }
@@ -367,6 +372,7 @@ fn run(
                 ClientMsg::AgentSubscribe { panes } => server.agent_subscribe(id, panes),
                 ClientMsg::AgentUnsubscribe { panes } => server.agent_unsubscribe(id, panes),
                 ClientMsg::ScheduleSubscribe => server.schedule_subscribe(id),
+                ClientMsg::WatcherSubscribe => server.watcher_subscribe(id),
                 ClientMsg::Hello { .. } => server.send_to(
                     id,
                     ServerMsg::Error {
@@ -388,6 +394,10 @@ fn run(
                 server.answer(req, worktree::Reply::Socket(reply))
             }
             Ok(ServerEvent::Worktree(job)) => server.worktree_done(*job),
+            Ok(ServerEvent::Watcher(job)) => server.watcher_done(*job),
+            Ok(ServerEvent::Webhook(hook, reply)) => {
+                let _ = reply.send(server.webhook(hook));
+            }
             Ok(ServerEvent::Request(Request::Search(search), reply)) => {
                 if let Some(response) =
                     server.search_async(search, search::Reply::Line(reply.clone()))

@@ -557,6 +557,18 @@ fn serve_tcp(
             if dictation::handles(&head) {
                 return serve_dictation(stream, ticket, &head, &rest, shared, remote);
             }
+            if head.starts_with(b"POST /hook/") {
+                stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+                let request = Prefixed::new([head, rest].concat(), &stream);
+                let Some(hook) = remote.read_hook(request, &stream)? else {
+                    return Ok(());
+                };
+                let (reply, answer) = mpsc::channel();
+                shared.events.send(ServerEvent::Webhook(hook, reply))?;
+                let status = answer.recv_timeout(HANDSHAKE_TIMEOUT).unwrap_or(503);
+                let body = json!({"ok": status < 300});
+                return remote::respond(&stream, status, &body);
+            }
             if head.starts_with(b"P") {
                 stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
                 let request = Prefixed::new([head, rest].concat(), &stream);
