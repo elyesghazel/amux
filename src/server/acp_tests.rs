@@ -443,4 +443,16 @@ fn read_returns_the_last_codex_and_claude_reply() {
         let req = serde_json::from_value(json!({"op": "read", "pane": pane})).unwrap();
         assert_eq!(h.server.request(req)["reply"], want);
     }
+    // A failed turn leaves no reply, not the one before it.
+    h.server.agent_prompt(codex, "limit").unwrap();
+    h.pump("failed turn", |s| {
+        !s.panes[&codex].agent.as_ref().unwrap().busy
+    });
+    assert!(
+        h.events(codex)
+            .iter()
+            .any(|e| e["kind"] == "turn_end" && e["is_error"] == true)
+    );
+    let req = serde_json::from_value(json!({"op": "read", "pane": codex})).unwrap();
+    assert_eq!(h.server.request(req)["reply"], Value::Null);
 }

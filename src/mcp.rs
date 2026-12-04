@@ -260,9 +260,11 @@ pub fn serve() -> Result<()> {
             }
         }));
     }
-    // Answer what was asked before stdin closed.
-    for call in calls {
-        let _ = call.join();
+    // Answer what was asked before stdin closed, but don't outlive the
+    // client for long (a wait can run for 30 minutes).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while calls.iter().any(|c| !c.is_finished()) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
     Ok(())
 }

@@ -405,7 +405,7 @@ fn panes_get_a_token_and_legacy_from_without_one_is_rejected() {
 fn notify_naming_a_pane_needs_that_panes_token() {
     let daemon = TestDaemon::start(Config::default());
     let (a, token_a) = spawn_with_token(&daemon, "a");
-    let (_, token_b) = spawn_with_token(&daemon, "b");
+    let (b, token_b) = spawn_with_token(&daemon, "b");
     let reply_of = |pane: u64| {
         daemon.legacy(&json!({"op": "read", "pane": pane}).to_string())["reply"].clone()
     };
@@ -431,6 +431,11 @@ fn notify_naming_a_pane_needs_that_panes_token() {
     // A notify that names no pane rings the focused pane, as before.
     let unnamed = json!({"kind": "attention", "message": "from outside"});
     assert_eq!(daemon.legacy(&unnamed.to_string())["ok"], true);
+    // But it sets no reply: that needs the pane's own token.
+    let unnamed = json!({"kind": "done", "reply": "forged"});
+    assert_eq!(daemon.legacy(&unnamed.to_string())["ok"], true);
+    assert_eq!(reply_of(a), "real");
+    assert!(reply_of(b).is_null());
 }
 
 #[test]

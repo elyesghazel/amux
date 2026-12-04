@@ -1107,26 +1107,36 @@ impl Server {
             {
                 *event = id;
             }
+            // The reply `perch read --reply` and the MCP `read_agent` print:
+            // the last turn's final text, none while a turn runs or after one
+            // that failed or stopped. A steer stays in the running turn, and
+            // a handoff brief is not an answer.
+            let brief = agent.brief_writing();
             match event["kind"].as_str() {
-                Some("user" | "room_user") => agent.turn_text = None,
+                Some("user" | "room_user") if event["steer"] != true && !brief => {
+                    agent.turn_text = None;
+                    p.reply = None;
+                }
                 Some("text") => {
                     if let Some(text) = event["text"].as_str().filter(|t| !t.trim().is_empty()) {
                         agent.turn_text = Some(text.to_string());
                     }
                 }
-                _ => {}
-            }
-            if event["kind"] == "turn_end" {
-                agent.meters.end_turn(ts);
-                activity = true;
-                // What `perch read --reply` and the MCP `read_agent` print.
-                let own = event["text"].as_str().filter(|t| !t.trim().is_empty());
-                let text = agent.turn_text.take();
-                if event["is_error"] != true
-                    && let Some(reply) = own.map(String::from).or(text)
-                {
-                    p.reply = Some(reply);
+                Some("turn_end") => {
+                    agent.meters.end_turn(ts);
+                    activity = true;
+                    let text = agent.turn_text.take();
+                    if !brief {
+                        let finished = event["is_error"] != true
+                            && matches!(
+                                event["subtype"].as_str(),
+                                Some("success" | "completed" | "end_turn")
+                            );
+                        let own = event["text"].as_str().filter(|t| !t.trim().is_empty());
+                        p.reply = own.map(String::from).or(text).filter(|_| finished);
+                    }
                 }
+                _ => {}
             }
             activity |= event["kind"] == "user" || event["kind"] == "room_user";
             let request = event["request_id"].as_str().unwrap_or("").to_string();

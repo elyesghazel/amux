@@ -1380,7 +1380,8 @@ impl Server {
         if msg.hook {
             p.hooked = true;
         }
-        if msg.reply.is_some() {
+        // Only a notify that names its pane (token-checked) sets a reply.
+        if msg.reply.is_some() && msg.pane == Some(id) {
             p.reply = msg.reply;
         }
         let text = msg.message.unwrap_or_default();
