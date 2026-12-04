@@ -88,3 +88,7 @@ test("a brief with markup stays text, and hidden characters show", () => {
   assert.equal(draft?.text, html);
   assert.equal(visible(draft!.text), "Continue: <img src=x onerror=alert(1)>\n<script>alert(2)</script> a<U+202E>b");
 });
+
+test("tag and soft hyphen characters are shown", () => {
+  assert.equal(visible("a\u{e0041}\u00ADb"), "a<U+E0041><U+00AD>b");
+});

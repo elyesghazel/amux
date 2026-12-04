@@ -15,6 +15,7 @@ interface MemoryView {
   ok: true;
   mode: MemoryMode;
   available: boolean;
+  skipped: number;
   entries: Entry[];
 }
 
@@ -140,6 +141,7 @@ export function MemorySettings({ request, live, sourceTitle, openSource }: {
       {!live && <p className="muted small">Connect to manage memory.</p>}
       {view?.available === false && <p className="error">Memory storage is unavailable on this daemon.</p>}
       {error && <p className="error" role="alert">{error}</p>}
+      {!!view?.skipped && <p className="error">{view.skipped} memory file(s) could not be read. The daemon log names them.</p>}
       {(view?.available || error) && (
         <div className="memory-search">
           <input type="search" aria-label="Search memory" placeholder="Search memory" value={query} onChange={(e) => setQuery(e.target.value)} />
