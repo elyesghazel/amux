@@ -30,5 +30,9 @@ serde = { version = "1", features = ["derive"] }
 tauri = { version = "2", features = [] }
 toml = "0.8"
 
+# Same crate wry builds on: switches on microphone capture for dictation.
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = { version = "3", features = ["v2_38"] }
+
 [dev-dependencies]
 tempfile = "3"
