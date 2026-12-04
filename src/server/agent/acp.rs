@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 
 use super::{
     AgentPane, AgentSpec, MAX_INPUT_JSON, MAX_TEXT, clip, clip_json, meters, str_at,
-    valid_session_id, validate_model,
+    valid_session_id,
 };
 
 /// Permission modes of an ACP pane, applied by perch itself: `default` asks
@@ -107,7 +107,13 @@ pub(super) fn validate(spec: &AgentSpec) -> Result<(), String> {
             ACP_MODES.join(", ")
         ));
     }
-    validate_model(spec.model.as_deref())
+    if spec.model.is_some() || spec.effort.is_some() {
+        return Err(
+            "ACP agents pick their model and effort in their own config; perch passes none on"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 fn notice(level: &str, text: &str) -> Value {
