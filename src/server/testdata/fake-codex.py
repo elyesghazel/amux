@@ -160,6 +160,8 @@ for line in sys.stdin:
         if text.startswith("[perch] handoff brief"):
             record({"brief": True})
             finish(turn, "Continue: fake codex task\n## Goal\nKeep going.\n## Done\nnothing yet")
+        elif text == "hold":
+            pass  # the turn runs until turn/steer (#80)
         elif word == "meter":
             token_usage(turn, int(text.split()[1]))
             finish(turn, "metered")
@@ -236,6 +238,14 @@ for line in sys.stdin:
             resets_left -= 1
             did_reset = True
         out({"id": message["id"], "result": {"outcome": outcome}})
+    elif method == "turn/steer":
+        need(params, "threadId", "expectedTurnId", "input")
+        record({"steer": params["input"][0]["text"], "turn": params["expectedTurnId"]})
+        if params["expectedTurnId"] != f"turn_{count}":
+            out({"id": message["id"], "error": {"code": -32600, "message": "no such turn"}})
+            continue
+        out({"id": message["id"], "result": {"turnId": params["expectedTurnId"]}})
+        finish(params["expectedTurnId"], "steered: " + params["input"][0]["text"])
     elif method == "turn/interrupt":
         need(params, "threadId", "turnId")
         out({"id": message["id"], "result": {}})

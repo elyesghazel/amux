@@ -86,6 +86,7 @@ pending = {}
 count = 0
 stuck = None
 brief_tool = False
+held = False
 for line in sys.stdin:
     message = json.loads(line)
     kind = message.get("type")
@@ -122,6 +123,14 @@ for line in sys.stdin:
     elif kind == "user":
         text = message["message"]["content"]
         record({"prompt": text})
+        if held:
+            # A message during a held turn joins it, as Claude takes one (#80).
+            held = False
+            finish("steered: " + text)
+            continue
+        if text == "hold":
+            held = True  # the turn runs until the next message
+            continue
         if text.startswith("This task was started by a perch watcher"):
             # A test names what to do on a "FAKE-DO" line of the template.
             text = next((l[8:] for l in text.split("\n") if l.startswith("FAKE-DO ")), text)

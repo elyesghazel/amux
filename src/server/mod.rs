@@ -19,6 +19,7 @@ mod ports;
 mod profiles;
 mod providers;
 mod push;
+mod queue;
 mod reaper;
 mod remote;
 mod remote_access;
@@ -527,5 +528,7 @@ mod acp_tests;
 mod model_tests;
 #[cfg(test)]
 mod modes_tests;
+#[cfg(test)]
+mod queue_tests;
 #[cfg(test)]
 mod tests;

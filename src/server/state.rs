@@ -464,6 +464,7 @@ impl Server {
                 | Command::UsageReset { .. }
                 | Command::SetupSignIn { .. }
                 | Command::AgentThread { .. }
+                | Command::AgentQueue { .. }
         ) && self.client_in_pane(client)
         {
             return Err(IN_PANE.into());
@@ -640,6 +641,13 @@ impl Server {
                 let outside = !self.client_in_pane(client);
                 self.client_prompt(pane, &text, outside)?;
             }
+            Command::AgentQueue {
+                pane,
+                action,
+                id,
+                text,
+                to,
+            } => self.agent_queue(pane, action, id, text, to)?,
             Command::AgentThread {
                 pane,
                 agent,

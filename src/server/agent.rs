@@ -466,6 +466,11 @@ pub struct AgentPane {
     pub plan: Option<AgentPlan>,
     /// The plan as last written to the store.
     pub saved_plan: Option<AgentPlan>,
+    /// Prompts waiting for the running turn to end (#80), next first.
+    pub queue: Vec<crate::proto::QueuedPrompt>,
+    pub next_queued: u64,
+    /// The user stopped a turn: queued prompts wait for an add or a send.
+    pub queue_held: bool,
     /// Claude: the model of the newest main-loop message, the one whose
     /// context the meter shows (sub-agents have their own).
     main_model: Option<String>,
@@ -524,6 +529,9 @@ impl AgentPane {
             saved_meters: AgentMeters::default(),
             plan: None,
             saved_plan: None,
+            queue: Vec::new(),
+            next_queued: 1,
+            queue_held: false,
             main_model: None,
             window_model: None,
             relaunch: false,
@@ -821,6 +829,31 @@ impl AgentPane {
         self.busy = true;
         self.meters.begin_turn(super::agent_panes::now_ms());
         Ok(json!({"kind": "user", "text": text}))
+    }
+
+    /// Add a user message to the running turn (#80). Claude reads stdin
+    /// while it works and takes the message into the turn; Codex has
+    /// `turn/steer`. Other providers can't, and the message stays queued.
+    pub fn steer(&mut self, text: &str) -> Result<Value, String> {
+        let text = text.trim_end();
+        if text.trim().is_empty() {
+            return Err("empty prompt".into());
+        }
+        if text.len() > MAX_PROMPT {
+            return Err(format!("prompt longer than {MAX_PROMPT} bytes"));
+        }
+        if !self.busy {
+            return Err("no turn is running".into());
+        }
+        match self.spec.provider.as_str() {
+            "codex" => self.codex_steer(text)?,
+            "claude" => self.send(&json!({
+                "type": "user",
+                "message": {"role": "user", "content": text},
+            }))?,
+            other => return Err(format!("{other} can't take a message during a turn")),
+        }
+        Ok(json!({"kind": "user", "text": text, "steer": true}))
     }
 
     /// Claude: ask for the context report, which says where it compacts on
@@ -1438,6 +1471,8 @@ impl AgentPane {
                 .collect(),
             meters: self.meters.clone(),
             plan: self.plan.clone(),
+            queue: self.queue.clone(),
+            queue_held: self.queue_held && !self.queue.is_empty(),
             continue_at: self.continue_at,
             brief: self.brief_meta(),
             continued_to: self.links.continued_to.clone(),

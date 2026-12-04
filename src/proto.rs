@@ -196,6 +196,20 @@ pub enum Command {
         pane: PaneId,
         text: String,
     },
+    /// Change the prompts waiting for agent pane `pane` (#80): they go out
+    /// one per turn, in order. `send` sends one now, into the running turn
+    /// where the provider allows it. Full scope, and never from inside a pane.
+    AgentQueue {
+        pane: PaneId,
+        action: QueueAction,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        /// New position for `move`, 0 = next.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<usize>,
+    },
     /// Change the lifecycle of the named agent thread (#32).
     AgentThread {
         pane: PaneId,
@@ -548,6 +562,12 @@ pub struct AgentMeta {
     /// The agent's newest todo list (#46), from its own tool calls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<AgentPlan>,
+    /// Prompts waiting for the running turn to end, next first (#80).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queue: Vec<QueuedPrompt>,
+    /// The user stopped a turn: the queue waits until a prompt is added or sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queue_held: bool,
     /// Context use in percent from which the pane offers "Continue in new
     /// thread" (#57, `[agents] handoff_at`); absent when the offer is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -711,6 +731,28 @@ pub struct AgentPlan {
     pub provider: String,
     /// When perch saw it (Unix ms).
     pub updated_ms: u64,
+}
+
+/// What `agent_queue` does (#80).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueAction {
+    /// Add `text` at the end; it goes out at once when the agent is idle.
+    Add,
+    /// Replace the text of `id`.
+    Edit,
+    Remove,
+    /// Move `id` to position `to`.
+    Move,
+    /// Send `id` now: a new turn when idle, else steered into the running one.
+    Send,
+}
+
+/// A prompt in an agent's queue (#80).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuedPrompt {
+    pub id: u64,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

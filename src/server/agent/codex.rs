@@ -53,6 +53,7 @@ enum Call {
     Initialize,
     Thread { resume: bool },
     Turn,
+    Steer,
     Interrupt,
     Config,
     Limits,
@@ -262,6 +263,12 @@ impl AgentPane {
         self.codex.as_ref().is_some_and(|c| c.ready)
     }
 
+    /// The running Codex turn's id, once known.
+    #[cfg(test)]
+    pub fn codex_running_turn(&self) -> Option<&str> {
+        self.codex.as_ref().and_then(|c| c.turn_id.as_deref())
+    }
+
     fn codex(&mut self) -> &mut Codex {
         self.codex.get_or_insert_with(Codex::default)
     }
@@ -387,6 +394,27 @@ impl AgentPane {
         }
         codex.queued.push_back(text.to_owned());
         Ok(())
+    }
+
+    /// Add input to the running turn with `turn/steer` (#80). Needs the
+    /// turn's id, which comes shortly after it starts.
+    pub(super) fn codex_steer(&mut self, text: &str) -> Result<(), String> {
+        let Some(turn) = self.codex().turn_id.clone() else {
+            return Err("the Codex turn has not started yet; try again in a moment".into());
+        };
+        let thread = self
+            .session_id
+            .clone()
+            .ok_or("the Codex thread is not open")?;
+        self.codex_call(
+            Call::Steer,
+            "turn/steer",
+            json!({
+                "threadId": thread,
+                "expectedTurnId": turn,
+                "input": [{"type": "text", "text": text, "text_elements": []}],
+            }),
+        )
     }
 
     /// A Codex turn was started (not just a prompt queued while it starts).
@@ -646,6 +674,13 @@ impl AgentPane {
             }
             (Call::ResetCredit, Some(e)) => {
                 self.reset_answer = Some(Err(clip(&e, 300)));
+            }
+            (Call::Steer, None) => {}
+            (Call::Steer, Some(e)) => {
+                out.push(notice(
+                    "warn",
+                    &format!("Codex did not take the message into the turn: {e}"),
+                ));
             }
             (Call::Interrupt, None) => {}
             (Call::Interrupt, Some(e)) => {

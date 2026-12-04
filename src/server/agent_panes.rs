@@ -612,6 +612,7 @@ impl Server {
             .and_then(|json| serde_json::from_str::<AgentPlan>(json).ok())
             .and_then(agent::plan::keep);
         agent.saved_plan = agent.plan.clone();
+        super::queue::restore(&mut agent, stored.queue.as_deref());
         // A turn the old daemon never saw end counts up to its last event.
         let last_seen = tail
             .last()
@@ -836,6 +837,12 @@ impl Server {
             .collect();
         if !lost.is_empty() {
             self.agent_emit(pane, lost);
+        }
+        // A stop also holds the queue: the next prompt waits for the user (#80).
+        let agent = self.agent_mut(pane)?;
+        if !agent.queue.is_empty() && !agent.queue_held {
+            agent.queue_held = true;
+            self.publish_state();
         }
         self.brief_stopped(pane);
         Ok(())
@@ -1265,6 +1272,9 @@ impl Server {
         self.watch_observe(pane, &events);
         self.relaunch_when_idle(pane);
         self.brief_when_idle(pane);
+        if events.iter().any(|e| e["kind"] == "turn_end") {
+            self.queue_next(pane);
+        }
         // Last: a used reset resumes parked agents, this one among them.
         self.usage_take(pane);
     }
