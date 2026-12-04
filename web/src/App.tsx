@@ -1200,6 +1200,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
             return null;
           }}
           onDefaults={() => setPresetsRev((n) => n + 1)}
+          onStep={setSetupAt}
           onClose={() => setDialog(null)}
         />
       )}

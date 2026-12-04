@@ -186,10 +186,12 @@ function Pair({ request, live, onBack, onNext }: { request: Ask; live: boolean; 
             )}
             <div className="pair-c">
               {code && (
-                <div className="pair-code">
-                  <b className="mono">{code.code}</b>
-                  <span className="faint mono small">{code.pair_url}</span>
-                </div>
+                <>
+                  <div className="pair-code">
+                    <b className="mono">{code.code}</b>
+                  </div>
+                  <span className="faint mono small wzd-url">{code.pair_url}</span>
+                </>
               )}
               <div className="pair-act">
                 <button
@@ -602,6 +604,7 @@ export function SetupWizard({
   start = "Agent accounts",
   onSignIn,
   onDefaults,
+  onStep,
   onClose,
 }: {
   request: Ask;
@@ -613,11 +616,14 @@ export function SetupWizard({
   onSignIn(target: Target): Promise<string | null>;
   /** The default preset changed: reload presets. */
   onDefaults(): void;
+  /** The shown step, kept by the caller so a remount (phone layout) resumes it. */
+  onStep?(step: SetupStep): void;
   onClose(): void;
 }) {
   const [step, setStep] = useState(Math.max(0, SETUP_STEPS.indexOf(start)));
   const [signInError, setSignInError] = useState<string | null>(null);
   const setup = useSetupStatus(request, live);
+  useEffect(() => onStep?.(SETUP_STEPS[step]), [step, onStep]);
   const next = () => setStep((s) => Math.min(s + 1, SETUP_STEPS.length - 1));
   const back = () => setStep((s) => Math.max(s - 1, 0));
   const finish = () => {

@@ -5654,7 +5654,7 @@ input[type="radio"] {
 .wzd-row:last-child {
   border-bottom: 0;
 }
-.wzd-row > span {
+.wzd-row > span:first-child {
   display: grid;
   flex: 1;
   min-width: 0;
@@ -5685,4 +5685,11 @@ input[type="radio"] {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
   gap: 0.75rem;
+}
+.wzd > div,
+.wzd-m {
+  min-width: 0;
+}
+.wzd-url {
+  overflow-wrap: anywhere;
 }
