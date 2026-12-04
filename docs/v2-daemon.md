@@ -930,6 +930,28 @@ or replies. Turning memory off or deleting an entry stops future injection. Prov
 that already received it retain their own history. Memory management requests require full scope
 outside panes, and the same-user filesystem limits in the threat model apply.
 
+### Watchers (#30)
+
+A watcher is `{source, filter, action, gate, limits, result}`. Sources: GitHub issues, pull request review
+comments and failed runs (through the daemon user's `gh`, `github.com` only), a Maildir, `POST /hook/<id>`,
+a cron expression and changed files. What a watcher reads is written by other people and treated as hostile.
+
+- Sources with authors need an allowlist; other authors are ignored. Mail, issues and review comments always
+  ask first: who wrote the current text can't be verified. The agent runs under the usual preset, folder,
+  trust and approval rules, never Auto or Bypass.
+- Access: subscribing and every watcher request need full scope and are refused from inside a pane. The
+  subscription carries no prompts or summaries; `watcher_item_get` returns the one being decided. An edit
+  drops what waits or is finishing under the old rules.
+- Webhooks: signature (HMAC-SHA-256) or bearer secret, checked on the listener before anything is queued for
+  the daemon; at most 4 authenticated requests wait at once, more get 503.
+- Limits: Claude gets the cost limit (`--max-budget-usd`) and a sub-agent limit of 0
+  (`--disallowedTools=Task,Agent`) at launch. Higher sub-agent limits and the cost are also counted from the
+  agent's events and stop the run afterwards, so both can be overshot within a turn.
+- Publishing: only from a trusted repository, only the reviewed commit, read from the object database (no
+  worktree filters run), without hooks, to an `origin` that names the watched `github.com` repository and that
+  Git does not rewrite.
+- Maildir folders are opened without following links and read through held directory descriptors.
+
 ## 4. CLI, hooks, MCP
 
 - `cli.rs` and `mcp.rs` only call `ipc::request`, so they stay unchanged: `PERCH_SOCKET` now points at the daemon.
