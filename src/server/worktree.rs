@@ -717,7 +717,7 @@ enum Step {
         was_trusted: bool,
         result: Result<Option<String>, Refused>,
     },
-    Conflicts(Vec<conflicts::WorkspaceReport>),
+    Conflicts(Result<Vec<conflicts::WorkspaceReport>, String>),
     RolledBack {
         error: String,
     },
@@ -1041,9 +1041,12 @@ impl Server {
                     self.deliver(reply, Err(Refused { error, ..r }));
                 }
             },
-            Step::Conflicts(workspaces) => {
+            Step::Conflicts(scan) => {
                 self.worktree_conflicts_running = false;
-                self.deliver(reply, Ok(json!({ "ok": true, "workspaces": workspaces })));
+                let outcome = scan
+                    .map(|workspaces| json!({ "ok": true, "workspaces": workspaces }))
+                    .map_err(|error: String| Refused::other(&error));
+                self.deliver(reply, outcome);
             }
             Step::RolledBack { error } => self.deliver(reply, Err(Refused::other(error))),
         }

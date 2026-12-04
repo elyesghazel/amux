@@ -543,7 +543,11 @@ only that agent.
     workspace of the same repository that shares one: `{workspaces:[{workspace, branch, shared_paths,
     examples, error?}]}`. It is on demand, full scope only and refused from inside a pane (it names
     sibling worktrees' files). Changes count from the commit the worktree was created at, or from the
-    newer merge base with the main checkout's `HEAD` after a rebase or merge. A shared path is only a
+    newer merge base with the main checkout's `HEAD` after a rebase or merge (so a branch already merged
+    there stops counting). Files hidden with `skip-worktree` or `assume-unchanged` are not seen. Every
+    git run is pinned (`GIT_DIR`) to the entry the main repository keeps for the worktree, never found
+    through the worktree's own `.git` file. The command fails unless every worktree was compared and
+    none shares a path. A shared path is only a
     potential conflict; renames count as both paths. git only reads (no index refresh), on a worker, one
     scan at a time, without the global or system config (`core.excludesFile` is carried over) and without
     lazy fetches; a worktree whose repository config declares a filter or include is reported as not

@@ -49,7 +49,11 @@ impl Server {
             );
         }
         self.worktree_conflicts_running = true;
-        self.worktree_job(reply, move || Step::Conflicts(scan(workspaces)));
+        // A panic must still answer, or no later scan could start.
+        self.worktree_job(reply, move || {
+            let scan = std::panic::catch_unwind(|| scan(workspaces));
+            Step::Conflicts(scan.map_err(|_| "the worktree scan failed".into()))
+        });
     }
 }
 
@@ -125,6 +129,37 @@ fn global_excludes() -> Option<String> {
     (out.code == Some(0) && !path.is_empty()).then(|| format!("core.excludesFile={path}"))
 }
 
+/// The folder under `<common>/worktrees` that the main repository keeps for
+/// the linked worktree at `path`.
+fn admin_dir(common: &Path, path: &Path) -> Result<PathBuf, String> {
+    let gone = || "the folder no longer belongs to the tracked worktree".to_string();
+    for entry in std::fs::read_dir(common.join("worktrees")).map_err(|_| gone())? {
+        let admin = entry.map_err(|_| gone())?.path();
+        let file = admin.join("gitdir");
+        if !file
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() < 8192)
+        {
+            continue;
+        }
+        let Ok(mut bytes) = std::fs::read(file) else {
+            continue;
+        };
+        if bytes.last() == Some(&b'\n') {
+            bytes.pop();
+        }
+        // Absolute, or relative to the entry (`worktree.useRelativePaths`).
+        let named = admin.join(OsStr::from_bytes(&bytes));
+        let named = named
+            .parent()
+            .and_then(|dir| std::fs::canonicalize(dir).ok());
+        if named.as_deref() == Some(path) && bytes.ends_with(b"/.git") {
+            return Ok(admin);
+        }
+    }
+    Err(gone())
+}
+
 fn changed_paths(
     meta: &WorktreeMeta,
     excludes: Option<&str>,
@@ -139,14 +174,26 @@ fn changed_paths(
     {
         return Err("the linked worktree is missing or moved".into());
     }
+    // The `.git` file lies in the worktree, where its agent can swap it for
+    // one naming another repository (and its filters) between two git runs.
+    // Pin every run to the entry the main repository keeps instead.
+    let common = meta.repo.join(".git");
+    let admin = admin_dir(&common, path)?;
     let git = |args: &[&str]| {
         let mut cmd = git_command(path, false);
+        cmd.env("GIT_DIR", &admin)
+            .env("GIT_COMMON_DIR", &common)
+            .env("GIT_WORK_TREE", path);
         cmd.env("GIT_CONFIG_SYSTEM", "/dev/null")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_NO_LAZY_FETCH", "1")
             .args([
                 "-c",
                 "protocol.allow=never",
+                "-c",
+                "protocol.ext.allow=never",
+                "-c",
+                "protocol.file.allow=never",
                 "-c",
                 "core.untrackedCache=false",
             ]);
@@ -187,18 +234,6 @@ fn changed_paths(
         Some(1) => {}
         Some(0) => return Err("the repository config declares a filter or include".into()),
         _ => return Err("cannot check the repository config".into()),
-    }
-
-    let root = stdout(&["rev-parse", "--show-toplevel"])?;
-    let common = stdout(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
-    let resolve = |output: &[u8]| {
-        let bytes = output.strip_suffix(b"\n").unwrap_or(output);
-        std::fs::canonicalize(Path::new(OsStr::from_bytes(bytes))).ok()
-    };
-    if resolve(&root).as_ref() != Some(path)
-        || resolve(&common).as_deref() != Some(&meta.repo.join(".git"))
-    {
-        return Err("the folder no longer belongs to the tracked worktree".into());
     }
 
     if !matches!(meta.base.len(), 40 | 64) || !meta.base.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -360,6 +395,26 @@ mod tests {
         assert!(reports[1].error.as_ref().unwrap().contains("missing"));
         assert!(!ran.exists(), "the repository's filter ran");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_swapped_git_file_never_changes_which_repository_git_reads() {
+        let (dir, main) = repo("wt-conflicts-swap");
+        let (evil_dir, evil) = repo("wt-conflicts-evil");
+        let one = worktree(&main, 1, "one");
+        let ran = dir.join("ran");
+        let clean = format!("touch {}; cat", ran.display());
+        sh_git(&evil, &["config", "filter.x.clean", &clean]);
+        let swapped = format!("gitdir: {}\n", evil.join(".git").display());
+        std::fs::write(one.1.path.join(".git"), swapped).unwrap();
+        std::fs::write(one.1.path.join(".gitattributes"), "* filter=x\n").unwrap();
+        std::fs::write(one.1.path.join("README"), "changed\n").unwrap();
+        let reports = scan(vec![one]);
+        // Compared against the tracked repository: these two files, no filter.
+        assert_eq!(reports[0].error, None);
+        assert!(!ran.exists(), "a filter of the named repository ran");
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(evil_dir);
     }
 
     #[test]

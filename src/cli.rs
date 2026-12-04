@@ -199,6 +199,14 @@ pub fn new_workspace(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Every worktree was compared and none shares a path.
+fn all_clear(v: &Value) -> bool {
+    v["workspaces"].as_array().is_some_and(|all| {
+        all.iter()
+            .all(|w| w["shared_paths"] == 0 && !w["error"].is_string())
+    })
+}
+
 /// The flagged workspaces, then those that could not be compared. An
 /// unchecked worktree never reads as "no overlap".
 fn conflict_report(v: &Value) -> String {
@@ -272,6 +280,9 @@ pub fn worktree(args: &[String]) -> Result<()> {
                 bail!("{}", v["error"].as_str().unwrap_or("request failed"));
             }
             print!("{}", conflict_report(&v));
+            if !all_clear(&v) {
+                bail!("not clear: shared paths or unchecked worktrees");
+            }
         }
         Some("close") => {
             let ws = args
@@ -826,6 +837,9 @@ mod tests {
         assert!(out.contains("potential conflicts"), "{out}");
         assert!(out.contains("x, y (+5 more)"), "{out}");
         assert!(out.contains("not checked: workspace 3 (c): gone"), "{out}");
+        assert!(!all_clear(&v));
+        assert!(!all_clear(&json!({"workspaces": [v["workspaces"][2]]})));
+        assert!(all_clear(&json!({"workspaces": [v["workspaces"][1]]})));
         let none = conflict_report(&json!({"workspaces": [v["workspaces"][2]]}));
         assert!(none.contains("in 0 checked worktree(s)"), "{none}");
         assert!(none.contains("not checked"), "{none}");

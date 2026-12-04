@@ -107,6 +107,7 @@ usage:
                              in <repo>.worktrees/ unless [worktrees] dir is set
   perch worktree ls           workspaces with a worktree
   perch worktree conflicts    flag worktrees that changed the same paths
+                             (fails if any do or one cannot be checked)
   perch worktree close WS [--remove [--force]]
                              close a workspace; --remove also removes its
                              worktree (refused with uncommitted or unpushed
