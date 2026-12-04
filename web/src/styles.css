@@ -2294,6 +2294,21 @@ kbd {
 .chat-log > .empty {
   padding: 0;
 }
+.done-card {
+  display: grid;
+  gap: 0.375rem;
+  padding: 0.75rem;
+  border-radius: 8px;
+  background: var(--raised);
+  font-size: 0.75rem;
+}
+.done-head {
+  color: var(--ok);
+  font-weight: 500;
+}
+.done-stats {
+  color: var(--text-3);
+}
 
 .composer {
   display: flex;

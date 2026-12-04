@@ -324,7 +324,7 @@ type Item =
   | { type: "reasoning"; id: number; text: string }
   | { type: "tool"; id: number; name: string; input: unknown; result?: { id?: number; text: string; error: boolean }; useId: string | null }
   | { type: "permission"; id: number; event: AgentEvent; decision?: string }
-  | { type: "turn"; id: number; event: AgentEvent }
+  | { type: "turn"; id: number; event: AgentEvent; files: number }
   | { type: "notice"; id: number; text: string; level: string }
   | { type: "session"; id: number; session: string; model: string }
   | { type: "limit"; id: number; event: AgentEvent }
@@ -333,6 +333,27 @@ type Item =
   | { type: "compaction"; id: number; event: AgentEvent }
   | { type: "brief"; id: number; event: AgentEvent }
   | { type: "link"; id: number; event: AgentEvent };
+
+/** How many files the edit tools changed since the previous turn ended. */
+function editedFiles(items: Item[]): number {
+  const paths = new Set<string>();
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!;
+    if (item.type === "turn") break;
+    if (item.type !== "tool" || !item.result || item.result.error) continue;
+    if (!["Edit", "MultiEdit", "Write", "NotebookEdit"].includes(item.name)) continue;
+    const input = item.input as { file_path?: unknown; notebook_path?: unknown } | null;
+    const path = input?.file_path ?? input?.notebook_path;
+    if (typeof path === "string") paths.add(path);
+  }
+  return paths.size;
+}
+
+function took(ms: number): string {
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const s = Math.round(ms / 1000);
+  return `${Math.floor(s / 60)}m ${s % 60}s`;
+}
 
 /** Pair tool calls with their results and permission requests with answers. */
 function toItems(events: AgentEvent[]): Item[] {
@@ -380,7 +401,7 @@ function toItems(events: AgentEvent[]): Item[] {
         break;
       }
       case "turn_end":
-        items.push({ type: "turn", id: e.id, event: e });
+        items.push({ type: "turn", id: e.id, event: e, files: editedFiles(items) });
         break;
       case "notice":
         items.push({ type: "notice", id: e.id, text: str(e.text), level: str(e.level) });
@@ -994,10 +1015,19 @@ function ChatItem({
       return <PermissionCard event={item.event} decision={item.decision} open={open} answer={answer} />;
     case "turn": {
       const e = item.event;
-      const parts = [e.is_error === true ? "turn failed" : "done"];
-      if (typeof e.duration_ms === "number") parts.push(`${(e.duration_ms / 1000).toFixed(1)} s`);
-      // Cost and the session id sit in the pane header now, not in the chat.
-      return <div className={`turn${e.is_error === true ? " failed" : ""}`} data-event={item.id}>{parts.join(" · ")}</div>;
+      const failed = e.is_error === true;
+      const time = typeof e.duration_ms === "number" ? took(e.duration_ms) : null;
+      // Cost and the session id sit in the pane header, not in the chat.
+      if (failed || item.files === 0) {
+        const parts = [failed ? "turn failed" : "done", ...(time ? [time] : [])];
+        return <div className={`turn${failed ? " failed" : ""}`} data-event={item.id}>{parts.join(" · ")}</div>;
+      }
+      return (
+        <div className="done-card" data-event={item.id}>
+          <div className="done-head">{time ? `Done in ${time}` : "Done"}</div>
+          <div className="done-stats">{item.files === 1 ? "1 file edited" : `${item.files} files edited`}</div>
+        </div>
+      );
     }
     case "notice":
       return <div className={`notice ${item.level}`} data-event={item.id}>{visible(item.text)}</div>;
