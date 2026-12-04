@@ -1,9 +1,9 @@
  ◯ perch   app / app   ⎇ fix-tests  /srv/app                                                                 C-b ? keys
- + New agent  C-b o        │╭ ⠋ parser fix · Claude  ⚠ Bypass  ──────────╮╭ shell ──────────────── /srv/app  fix-tests ╮
+ + New agent  C-b o        │╭ ○ parser fix · Claude  ⚠ Bypass  ──────────╮╭ shell ──────────────── /srv/app  fix-tests ╮
                            ││› Fix the failing parser test               ││                                            │
  ▾ app                     ││                                            ││                                            │
 ▌  ○ app ⚠ ⎇ fix-tests     ││Plan                                        ││                                            │
-   ⠋ parser fix ⚠          ││                                            ││                                            │
+   ○ parser fix ⚠          ││                                            ││                                            │
    ⠋ shell                 ││The test fails on empty input:              ││                                            │
                            ││                                            ││                                            │
                            ││• read parse.rs                             ││                                            │

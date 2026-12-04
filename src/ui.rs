@@ -492,7 +492,12 @@ fn agent_icon(app: &App, p: &PaneView) -> (&'static str, Style) {
         }
         (_, Exited) => ("✓", Style::default().fg(pal.muted)),
         (_, Done) => ("✓", Style::default().fg(pal.done)),
-        _ if p.meta.working || p.meta.state == Working || p.meta.state == Starting => {
+        // A restored agent waits in Starting for its next prompt: idle, as
+        // in the sidebar, until it is busy.
+        _ if p.meta.working
+            || p.meta.state == Working
+            || (p.meta.state == Starting && p.meta.agent.as_ref().is_none_or(|a| a.busy)) =>
+        {
             (spinner(app), Style::default().fg(pal.working))
         }
         _ => ("○", Style::default().fg(pal.muted)),
