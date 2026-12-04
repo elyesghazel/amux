@@ -376,6 +376,9 @@ impl Server {
             ));
         }
         let agent = self.active_agent_mut(pane)?;
+        if agent.profile.is_some() {
+            return Err("a profile session stays on Claude: its profile cannot move".into());
+        }
         let from = agent.spec.provider.clone();
         if from == provider {
             return Err(format!("this agent already runs on {provider}"));

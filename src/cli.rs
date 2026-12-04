@@ -116,6 +116,29 @@ fn pane_id(s: Option<&String>) -> Result<u32> {
         .context("pane id must be a number")
 }
 
+/// `perch mention THREAD @PROFILE MESSAGE`.
+pub fn mention(args: &[String]) -> Result<()> {
+    const USAGE: &str = "usage: perch mention THREAD @PROFILE MESSAGE";
+    let thread = pane_id(args.first())?;
+    let handle = args
+        .get(1)
+        .and_then(|arg| arg.strip_prefix('@'))
+        .context(USAGE)?;
+    if args.len() < 3 {
+        bail!("{USAGE}");
+    }
+    let reply = ipc::request(&Request::ProfileMention {
+        thread,
+        handle: handle.into(),
+        text: args[2..].join(" "),
+    })?;
+    let pane = reply["pane"]["id"]
+        .as_u64()
+        .context("missing profile pane ID")?;
+    println!("@{handle} in pane {pane}");
+    Ok(())
+}
+
 /// `perch agents purge ID|--all`.
 pub fn agents(args: &[String]) -> Result<()> {
     let req = match args {

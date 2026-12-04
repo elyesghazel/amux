@@ -39,7 +39,8 @@ impl Server {
             | Request::Worktrees
             | Request::WorktreeInfo { .. }
             | Request::CloseWorkspace { .. }
-            | Request::Search(_) => (None, None),
+            | Request::Search(_)
+            | Request::ProfileMention { .. } => (None, None),
         };
         if let Err(e) = self.verify_caller(from, token) {
             return err(e);
@@ -114,6 +115,18 @@ impl Server {
                 json!({ "ok": true, "panes": panes })
             }
             Request::Search(search) => self.search(search),
+            Request::ProfileMention {
+                thread,
+                handle,
+                text,
+            } => match self.profile_mention(thread, handle, &text) {
+                Ok(pane) => json!({
+                    "ok": true,
+                    "pane": self.pane_json(pane),
+                    "profile": self.panes[&pane].agent.as_ref().and_then(|a| a.profile_meta.as_ref()),
+                }),
+                Err(error) => err(error),
+            },
             Request::Presets => {
                 let presets: Vec<Value> = self
                     .cfg

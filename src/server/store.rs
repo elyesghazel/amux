@@ -78,8 +78,8 @@ const BUSY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Schema version: 2 added `agents.legs` (#55), 3 `agents.parked_limit`
 /// (#31), 4 the schedules (#26), 5 the search index (#29), 6 `agents.meters`
-/// (#45).
-const VERSION: i64 = 7;
+/// (#45), 7 `agents.links` (#57), 8 `agents.profile` (#34).
+const VERSION: i64 = 8;
 
 /// An agent that was open when the daemon stopped.
 pub struct StoredAgent {
@@ -99,6 +99,8 @@ pub struct StoredAgent {
     /// Continued in / from another thread (#57, `agent::Links`), as JSON.
     pub links: Option<String>,
     pub last_activity_ms: u64,
+    /// The profile and thread a profile session belongs to (#34), as JSON.
+    pub profile: Option<String>,
 }
 
 pub struct Store {
@@ -195,6 +197,14 @@ impl Store {
             .exists([])?;
         if !has_links {
             db.execute_batch("ALTER TABLE agents ADD COLUMN links TEXT;")
+                .context("upgrading the agent store")?;
+        }
+        // Version 8 (#34): the profile sessions and the threads they belong to.
+        let has_profile = db
+            .prepare("SELECT 1 FROM pragma_table_info('agents') WHERE name = 'profile'")?
+            .exists([])?;
+        if !has_profile {
+            db.execute_batch("ALTER TABLE agents ADD COLUMN profile TEXT;")
                 .context("upgrading the agent store")?;
         }
         // Version 5 (#29): the search index, built from the events already
@@ -307,6 +317,28 @@ impl Store {
             params![agent, links],
         );
         self.check("saving thread state", result) == Some(1)
+    }
+
+    pub fn set_profile(&mut self, agent: &str, profile: &str) {
+        let result = self.db.execute(
+            "UPDATE agents SET profile = ?2 WHERE id = ?1",
+            params![agent, profile],
+        );
+        self.check("saving a profile session", result);
+    }
+
+    /// The closed profile sessions, the latest closed first.
+    pub fn closed_profile_agents(&mut self) -> Vec<StoredAgent> {
+        self.load_agents("closed_ms IS NOT NULL AND profile IS NOT NULL ORDER BY closed_ms DESC")
+    }
+
+    /// A closed agent is open again (#34): a restart brings it back.
+    pub fn reopen_agent(&mut self, agent: &str) {
+        let result = self.db.execute(
+            "UPDATE agents SET closed_ms = NULL WHERE id = ?1",
+            params![agent],
+        );
+        self.check("reopening an agent", result);
     }
 
     pub fn set_mode(&mut self, agent: &str, mode: &str) {
@@ -530,8 +562,12 @@ impl Store {
             "DELETE FROM events WHERE agent IN (SELECT id FROM agents WHERE closed_ms < ?1)",
             params![cutoff],
         )?;
-        self.db
-            .execute("DELETE FROM agents WHERE closed_ms < ?1", params![cutoff])?;
+        // A profile session's row stays (its events are gone): it holds the
+        // session id the next mention in that thread resumes (#34).
+        self.db.execute(
+            "DELETE FROM agents WHERE closed_ms < ?1 AND (profile IS NULL OR session_id IS NULL)",
+            params![cutoff],
+        )?;
         if deleted > 0 {
             self.truncate_log(false)?;
         }
@@ -542,15 +578,20 @@ impl Store {
     /// Preset environments are not stored (they may hold secrets); the caller
     /// takes them from the preset again.
     pub fn open_agents(&mut self) -> Vec<StoredAgent> {
+        self.load_agents("closed_ms IS NULL ORDER BY created_ms, id")
+    }
+
+    /// The agents matching `filter`, a fixed clause of this file.
+    fn load_agents(&mut self, filter: &'static str) -> Vec<StoredAgent> {
         let result = (|| {
-            let mut query = self.db.prepare(
+            let mut query = self.db.prepare(&format!(
                 "SELECT id, label, provider, program, cwd, model, permission_mode, session_id,
                         (SELECT MAX(id) FROM events WHERE agent = agents.id), legs, parked_limit, meters,
-                        links, COALESCE(
+                        links, profile, COALESCE(
                             (SELECT ts FROM events WHERE agent = agents.id AND kind IN ('user', 'turn_end')
                              ORDER BY id DESC LIMIT 1), created_ms)
-                 FROM agents WHERE closed_ms IS NULL ORDER BY created_ms, id",
-            )?;
+                 FROM agents WHERE {filter}",
+            ))?;
             let agents = query
                 .query_map([], |row| {
                     let program: String = row.get(3)?;
@@ -574,7 +615,8 @@ impl Store {
                         limit: row.get(10)?,
                         meters: row.get(11)?,
                         links: row.get(12)?,
-                        last_activity_ms: row.get::<_, i64>(13)?.max(0) as u64,
+                        profile: row.get(13)?,
+                        last_activity_ms: row.get::<_, i64>(14)?.max(0) as u64,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

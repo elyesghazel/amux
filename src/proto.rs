@@ -476,6 +476,8 @@ pub enum ThreadAction {
 /// What a structured agent pane is and what it waits for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<AgentProfileMeta>,
     /// Stable across daemon restarts; event cursors belong to it.
     pub id: String,
     pub provider: String,
@@ -535,6 +537,15 @@ pub struct AgentMeta {
 
 /// A handoff brief (#57). `waiting`: asked for during a turn, sent when the
 /// agent is idle; `writing`: the agent's brief turn runs; `ready`: written.
+/// Display information for a named profile. Instructions and memory stay server-side.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentProfileMeta {
+    pub handle: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentBrief {
     pub state: String,
@@ -990,6 +1001,12 @@ pub enum Request {
     /// Full-text search over the stored agent history (#29), newest first.
     /// Full scope like every request; history holds tool output.
     Search(SearchReq),
+    /// Address a named profile in this open agent thread (#34).
+    ProfileMention {
+        thread: PaneId,
+        handle: String,
+        text: String,
+    },
 }
 
 impl Request {
@@ -1001,6 +1018,7 @@ impl Request {
             self,
             Request::AgentsPurge { .. }
                 | Request::Search(_)
+                | Request::ProfileMention { .. }
                 | Request::ScheduleSave { .. }
                 | Request::ScheduleDelete { .. }
                 | Request::ScheduleRun { .. }

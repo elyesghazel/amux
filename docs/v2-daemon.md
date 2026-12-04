@@ -424,6 +424,20 @@ only that agent.
   watchers) stop too, also on automatic archiving; perch can't tell they exist. An archived thread
   gives up its worktree ports, stays in `perch ls` with `archived: true`, and blocks removing the
   worktree it works in.
+- Agent profiles (#34): `profiles/<handle>.toml` in the config folder (`name`, `avatar?`, `model?`,
+  `instructions`, `tools?`, `memory?`; handle `[a-z][a-z0-9-]*`, a regular file of at most 64 KiB, no
+  symlink, no unknown field). It is trusted like `config.toml`; parse errors never quote it.
+  - `request{ProfileMention{thread, handle, text}}` (`perch mention`; full scope, refused from inside a
+    pane) sends `text` to the profile's session of that thread: the open pane, else the closed one brought
+    back (same agent id, history and `--resume`), else a new Claude pane in the thread's folder from the
+    first Claude preset. The binding is `{thread: agent id, handle}` in `agents.profile` (store v8).
+    A closed profile session's row is kept after its 30 days of history are dropped; `agents purge --all`
+    forgets it. `AgentMeta.profile?:{handle, name, avatar?}`.
+  - `instructions` and `memory` go into a 0600 file in the runtime dir, passed with
+    `--append-system-prompt-file` (never on the command line or the wire) and removed with the process.
+    `tools` becomes `--tools` plus `--strict-mcp-config`. The file is read at every start; without a valid
+    profile the session does not start, so a restart never drops its limits. It cannot be handed off to
+    another provider. Folder trust and permission modes are those of any agent.
 - Config: a preset with `agent = "claude"` (plus optional `model`, `permission_mode`) starts an agent pane
   wherever a preset is used (`new_workspace`, `split`, `perch spawn --preset`). The default config has
   `claude-agent` and `codex-agent`. A Claude preset's `command` may add arguments, but none that perch sets or that weaken prompting: an
@@ -434,7 +448,7 @@ only that agent.
   UUIDs), when it comes from the agent, when it is stored and when it is read back. Another id gets a
   warning notice and is not resumed. It is passed as one argument, `--resume=<id>`.
 - `PaneMeta.agent` (left out for terminal panes): `{id, provider, session_id?, model?, permission_mode,
-  last_event, untrusted?, busy, running, pending:[{request_id, number, tool_use_id, tool_name, description, input, blocked_path,
+  last_event, profile?, untrusted?, busy, running, pending:[{request_id, number, tool_use_id, tool_name, description, input, blocked_path,
   suggestions, event, truncated?, needs_review?}], limit?:{provider, event, reason, resets_at?, resume_at?},
   parked?:[provider], meters?, continue_at?, brief?, continued_to?, continued_from?, settled?, archived?,
   pinned?}` (see Meters, Continue in a new thread and Settle and archive). `number` counts the agent's requests from 1 (the

@@ -122,6 +122,8 @@ agents:
                              an agent's screen, or its last reply
   perch send ID TEXT [--no-enter]
   perch close ID
+  perch mention THREAD @PROFILE MESSAGE
+                             send a message to a profile in an agent thread
   perch agents purge ID|--all
                              delete an agent pane's stored history (events
                              and screen), or every agent's; from outside perch
@@ -289,6 +291,10 @@ fn real_main() -> Result<()> {
             return pairing::remote(&args[1..]);
         }
         Some("mcp") => return mcp::serve(),
+        Some("mention") => {
+            attach_only("mention")?;
+            return cli::mention(&args[1..]);
+        }
         Some("agents") => {
             attach_only("agents")?;
             return cli::agents(&args[1..]);

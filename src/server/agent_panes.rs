@@ -18,6 +18,7 @@ use crate::transport;
 use super::ClientId;
 use super::agent::{self, AgentPane, AgentSpec, Line, Typed};
 use super::files::AgentFolder;
+use super::profiles::{Binding, Profile};
 use super::session::Session;
 use super::state::Server;
 use super::store;
@@ -31,6 +32,16 @@ pub(super) fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+/// A pane made again from the store (see `Server::rebuild_agent`).
+pub(super) struct Rebuilt {
+    pub pane: PaneId,
+    /// It is parked at a usage limit (#31).
+    pub parked: bool,
+    /// Events to say once the pane is placed: a mode that fell back, an
+    /// untrusted folder.
+    pub notes: Vec<Value>,
 }
 
 impl Server {
@@ -292,31 +303,61 @@ impl Server {
         let mut spec = spec;
         spec.validate()?;
         spec.project_settings = self.folder_trusted(&spec);
-        let untrusted = (!spec.project_settings).then(|| Self::untrusted_notice(&spec));
-        let id = self.next_pane();
-        let token = PaneToken::generate().map_err(|e| format!("pane token: {e}"))?;
         let mut agent = AgentPane::new(agent::new_agent_id()?, spec);
-        let created_ms = self.wall_ms();
-        agent.links.last_activity_ms = Some(created_ms);
         agent.preset = label.to_string();
-        agent.continue_at = self.cfg.agents.continue_at();
-        let mut env = self.agent_env(id, parent);
-        let (allocation, warning) = self.worktree_environment(agent.spec.cwd.as_deref(), &mut env);
-        agent.start(id, &env, self.events.clone())?;
-        if let Some(store) = self.store.as_mut() {
-            store.add_agent(&agent.id, label, &agent.spec, created_ms);
-        }
-        let mut session = Session::agent(id, label, agent, rows, cols, self.cfg.scrollback, token);
-        session.parent = parent;
-        session.worktree_env = allocation;
-        self.claim_pane_id(id);
-        self.panes.insert(id, session);
-        let warning = warning.map(Self::warn_notice);
-        self.agent_emit(id, untrusted.into_iter().chain(warning).collect());
+        let id = self.spawn_structured_agent(label, agent, (rows, cols), parent, None)?;
         if let Some(task) = task.filter(|t| !t.trim().is_empty()) {
             self.agent_prompt(id, task)?;
         }
         Ok(id)
+    }
+
+    /// Start `agent` as a new pane of preset `label` and record it. Its spec is
+    /// already checked; `profile` is the one its binding names.
+    pub(super) fn spawn_structured_agent(
+        &mut self,
+        label: &str,
+        mut agent: AgentPane,
+        (rows, cols): (u16, u16),
+        parent: Option<PaneId>,
+        profile: Option<&Profile>,
+    ) -> Result<PaneId, String> {
+        let untrusted = (!agent.spec.project_settings).then(|| Self::untrusted_notice(&agent.spec));
+        let id = self.next_pane();
+        let token = PaneToken::generate().map_err(|e| format!("pane token: {e}"))?;
+        let created_ms = self.wall_ms();
+        agent.links.last_activity_ms = Some(created_ms);
+        agent.continue_at = self.cfg.agents.continue_at();
+        let runtime = self.runtime_dir();
+        let mut env = self.agent_env(id, parent);
+        let (allocation, warning) = self.worktree_environment(agent.spec.cwd.as_deref(), &mut env);
+        agent.start_with_profile(
+            id,
+            &env,
+            self.events.clone(),
+            profile.map(|p| (p, runtime.as_path())),
+        )?;
+        if let Some(store) = self.store.as_mut() {
+            store.add_agent(&agent.id, label, &agent.spec, created_ms);
+            if let Some(json) = agent.profile.as_ref().and_then(Binding::to_json) {
+                store.set_profile(&agent.id, &json);
+            }
+        }
+        let mut session = Session::agent(id, label, agent, rows, cols, self.cfg.scrollback, token);
+        session.parent = parent;
+        session.worktree_env = allocation;
+        session.label = Self::profile_title(&session);
+        self.claim_pane_id(id);
+        self.panes.insert(id, session);
+        let warning = warning.map(Self::warn_notice);
+        self.agent_emit(id, untrusted.into_iter().chain(warning).collect());
+        Ok(id)
+    }
+
+    /// A profile session is titled with the profile's name.
+    fn profile_title(session: &Session) -> Option<String> {
+        let agent = session.agent.as_deref()?;
+        Some(agent.profile_meta.as_ref()?.name.clone())
     }
 
     /// Use `store` and bring back the agent panes that were open when the
@@ -335,6 +376,63 @@ impl Server {
     }
 
     fn restore_agent(&mut self, stored: store::StoredAgent) -> Result<(), String> {
+        let (rows, cols) = (40, 120);
+        let lost: Vec<Value> = stored
+            .pending
+            .iter()
+            .map(|r| json!({"kind": "decision", "request_id": r, "behavior": "lost"}))
+            .collect();
+        let resumable = stored.session_id.is_some();
+        let rebuilt = self.rebuild_agent(stored, (rows, cols))?;
+        let id = rebuilt.pane;
+        let area = ratatui::layout::Rect::new(0, 0, cols + 2, rows + 2);
+        let archived = self.panes[&id].agent.as_ref().unwrap().links.archived;
+        if !archived {
+            self.add_workspace(id, None, area);
+            if self.focused.is_none() {
+                self.focused = Some(id);
+            }
+        }
+        let any_lost = !lost.is_empty();
+        let text = if archived {
+            "This thread stays archived until you restore it."
+        } else if any_lost {
+            "perch restarted while a permission request was open; it is lost. Send a prompt to continue."
+        } else if rebuilt.parked {
+            "perch restarted; this session stays parked at its usage limit."
+        } else {
+            "perch restarted; the next prompt resumes this session."
+        };
+        let mut events = lost;
+        events.push(json!({"kind": "notice", "level": "warn", "text": text}));
+        events.extend(rebuilt.notes);
+        self.agent_emit(id, events);
+        if archived {
+            return Ok(());
+        }
+        if any_lost {
+            let p = self.panes.get_mut(&id).unwrap();
+            p.set_ring(
+                RingKind::Attention,
+                "permission request lost on restart".into(),
+            );
+            if resumable {
+                self.ensure_running(id)?;
+            }
+        } else if rebuilt.parked {
+            let p = self.panes.get_mut(&id).unwrap();
+            p.set_ring(RingKind::Attention, "parked at a usage limit".into());
+        }
+        Ok(())
+    }
+
+    /// Make a pane of a stored agent again, without a process and not yet in
+    /// a workspace.
+    pub(super) fn rebuild_agent(
+        &mut self,
+        stored: store::StoredAgent,
+        (rows, cols): (u16, u16),
+    ) -> Result<Rebuilt, String> {
         let mut spec = stored.spec;
         let (stored_mode, stored_provider) = (spec.permission_mode.clone(), spec.provider.clone());
         // After a handoff (#55) the current provider runs from another preset
@@ -344,6 +442,10 @@ impl Server {
             .as_deref()
             .map(super::handoff::parse_legs)
             .unwrap_or_default();
+        let binding = stored.profile.as_deref().and_then(Binding::from_json);
+        if stored.profile.is_some() && binding.is_none() {
+            return Err("a stored profile session cannot be read".into());
+        }
         let preset_name = preset_name.unwrap_or_else(|| stored.label.clone());
         // The settings come from the preset as it is now, so stored ones
         // can't outlive a fixed preset. Either way they are checked again.
@@ -356,6 +458,10 @@ impl Server {
         let mut agent = AgentPane::new(stored.id.clone(), spec);
         agent.preset = preset_name;
         agent.parked = parked;
+        if let Some(binding) = binding {
+            agent.profile_meta = Some(binding.metadata(&self.profile_dir));
+            agent.profile = Some(binding);
+        }
         agent.continue_at = self.cfg.agents.continue_at();
         agent.links = stored
             .links
@@ -366,7 +472,6 @@ impl Server {
             .links
             .last_activity_ms
             .get_or_insert(stored.last_activity_ms);
-        let archived = agent.links.archived;
         // Process generations (and so Codex request ids) never repeat those
         // of the daemon before, so a stale answer can't meet a new request.
         agent.generation = now_ms();
@@ -409,8 +514,7 @@ impl Server {
             .and_then(|l| serde_json::from_str::<crate::proto::AgentLimit>(l).ok())
             .filter(|l| l.provider == agent.spec.provider);
         let parked = agent.limit.is_some();
-        let (rows, cols) = (40, 120);
-        let session = Session::agent(
+        let mut session = Session::agent(
             id,
             &stored.label,
             agent,
@@ -419,31 +523,10 @@ impl Server {
             self.cfg.scrollback,
             token,
         );
+        session.label = Self::profile_title(&session);
         self.claim_pane_id(id);
         self.panes.insert(id, session);
-        let area = ratatui::layout::Rect::new(0, 0, cols + 2, rows + 2);
-        if !archived {
-            self.add_workspace(id, None, area);
-            if self.focused.is_none() {
-                self.focused = Some(id);
-            }
-        }
-        let lost = !stored.pending.is_empty();
-        let mut events: Vec<Value> = stored
-            .pending
-            .iter()
-            .map(|r| json!({"kind": "decision", "request_id": r, "behavior": "lost"}))
-            .collect();
-        let text = if archived {
-            "This thread stays archived until you restore it."
-        } else if lost {
-            "perch restarted while a permission request was open; it is lost. Send a prompt to continue."
-        } else if parked {
-            "perch restarted; this session stays parked at its usage limit."
-        } else {
-            "perch restarted; the next prompt resumes this session."
-        };
-        events.push(json!({"kind": "notice", "level": "warn", "text": text}));
+        let mut notes = Vec::new();
         // A mode picked in a client (#62) ends with the daemon: say so.
         let mode = &self.panes[&id]
             .agent
@@ -454,27 +537,14 @@ impl Server {
         if *mode != stored_mode
             && agent::provider_modes(&stored_provider).contains(&stored_mode.as_str())
         {
-            events.push(json!({"kind": "mode", "from": stored_mode, "to": mode}));
+            notes.push(json!({"kind": "mode", "from": stored_mode, "to": mode}));
         }
-        events.extend(untrusted);
-        self.agent_emit(id, events);
-        if archived {
-            return Ok(());
-        }
-        if lost {
-            let p = self.panes.get_mut(&id).unwrap();
-            p.set_ring(
-                RingKind::Attention,
-                "permission request lost on restart".into(),
-            );
-            if stored.session_id.is_some() {
-                self.ensure_running(id)?;
-            }
-        } else if parked {
-            let p = self.panes.get_mut(&id).unwrap();
-            p.set_ring(RingKind::Attention, "parked at a usage limit".into());
-        }
-        Ok(())
+        notes.extend(untrusted);
+        Ok(Rebuilt {
+            pane: id,
+            parked,
+            notes,
+        })
     }
 
     pub(super) fn agent_mut(&mut self, pane: PaneId) -> Result<&mut AgentPane, String> {
@@ -497,13 +567,38 @@ impl Server {
         let mut env = self.agent_env(pane, p.parent);
         let events = self.events.clone();
         let spec = agent.spec.clone();
+        let binding = agent.profile.clone();
+        let preset_name = agent.preset.clone();
         let trusted = self.folder_trusted(&spec);
         let (allocation, warning) = self.worktree_environment(spec.cwd.as_deref(), &mut env);
+        // A profile is read again at every start, so an edit applies, and one
+        // that is gone or broken stops the session from starting.
+        let profile = match binding {
+            Some(binding) => {
+                let profile = Profile::load(&self.profile_dir, &binding.handle)?;
+                let preset_model = self.cfg.preset(&preset_name).and_then(|p| p.model.clone());
+                Some((profile, binding, preset_model))
+            }
+            None => None,
+        };
+        let runtime = self.runtime_dir();
         let agent = self.agent_mut(pane)?;
         agent.spec.project_settings = trusted;
+        if let Some((profile, binding, preset_model)) = &profile {
+            let mut spec = agent.spec.clone();
+            spec.model = profile.model.clone().or_else(|| preset_model.clone());
+            spec.validate()?;
+            agent.spec = spec;
+            agent.profile_meta = Some(profile.meta(binding));
+        }
         let resumed = agent.session_id.clone();
         agent.relaunch = false;
-        agent.start(pane, &env, events)?;
+        agent.start_with_profile(
+            pane,
+            &env,
+            events,
+            profile.as_ref().map(|(p, ..)| (p, runtime.as_path())),
+        )?;
         self.panes.get_mut(&pane).unwrap().worktree_env = allocation;
         let text = match resumed {
             Some(session) => format!("restarted, resuming session {session}"),
@@ -1300,6 +1395,16 @@ pub(super) mod tests {
         }
     }
 
+    /// The default config without its real agents: whatever picks "the first
+    /// preset of a provider" gets a fake, so no test reaches a model.
+    fn fake_config(dir: &Path) -> Config {
+        let mut cfg = Config::default();
+        cfg.presets.retain(|p| p.agent.is_none());
+        cfg.presets.push(fake_preset(&dir.join("fake.log")));
+        cfg.presets.push(fake_codex_preset(&dir.join("fake.log")));
+        cfg
+    }
+
     pub struct Harness {
         pub server: Server,
         pub rx: Receiver<ServerEvent>,
@@ -1332,9 +1437,7 @@ pub(super) mod tests {
         pub fn new(name: &str) -> Self {
             let dir = scratch(name);
             let (events, rx) = mpsc::sync_channel(1024);
-            let mut cfg = Config::default();
-            cfg.presets.push(fake_preset(&dir.join("fake.log")));
-            cfg.presets.push(fake_codex_preset(&dir.join("fake.log")));
+            let cfg = fake_config(&dir);
             let server = Server::new(
                 cfg,
                 events,
@@ -1352,6 +1455,7 @@ pub(super) mod tests {
                 clients: Vec::new(),
             };
             h.trust_dir();
+            h.server.profile_dir = h.dir.join("profiles");
             h
         }
 
@@ -1379,9 +1483,7 @@ pub(super) mod tests {
             let dir = self.dir.clone();
             drop(self.server);
             let (events, rx) = mpsc::sync_channel(1024);
-            let mut cfg = Config::default();
-            cfg.presets.push(fake_preset(&dir.join("fake.log")));
-            cfg.presets.push(fake_codex_preset(&dir.join("fake.log")));
+            let cfg = fake_config(&dir);
             let server = Server::new(
                 cfg,
                 events,
@@ -1399,6 +1501,7 @@ pub(super) mod tests {
                 clients: Vec::new(),
             };
             h.trust_dir();
+            h.server.profile_dir = h.dir.join("profiles");
             h.open_store();
             h
         }

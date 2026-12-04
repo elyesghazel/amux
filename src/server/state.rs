@@ -106,6 +106,7 @@ pub(super) struct Server {
     /// The search thread, started by the first search (#29).
     pub(super) searcher: Option<super::search::Searcher>,
     pub(super) worktree_envs: super::worktree_env::WorktreeEnvironments,
+    pub(super) profile_dir: PathBuf,
 }
 
 impl Server {
@@ -151,7 +152,15 @@ impl Server {
             zone: super::cron::local,
             searcher: None,
             worktree_envs: Default::default(),
+            profile_dir: crate::config::config_dir().join("profiles"),
         }
+    }
+
+    /// The private folder next to the socket.
+    pub(super) fn runtime_dir(&self) -> PathBuf {
+        self.socket
+            .parent()
+            .map_or_else(|| PathBuf::from("."), Into::into)
     }
 
     pub(super) fn next_pane(&self) -> PaneId {

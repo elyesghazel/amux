@@ -13,6 +13,7 @@ mod files;
 mod handoff;
 mod listen;
 mod peer;
+mod profiles;
 mod reaper;
 mod remote;
 mod remote_access;

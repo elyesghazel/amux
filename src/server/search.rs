@@ -1497,7 +1497,7 @@ mod tests {
                 [("a1".to_string(), 3), ("a1".to_string(), 1)],
                 "from version {from}"
             );
-            assert_eq!(version(&store), 7);
+            assert_eq!(version(&store), 8);
             assert!(
                 store.db.prepare("SELECT meters FROM agents").is_ok(),
                 "the meters column (#45) is added too"
@@ -1505,6 +1505,10 @@ mod tests {
             assert!(
                 store.db.prepare("SELECT links FROM agents").is_ok(),
                 "and the links column (#57)"
+            );
+            assert!(
+                store.db.prepare("SELECT profile FROM agents").is_ok(),
+                "and the profile column (#34)"
             );
             integrity(&store);
             if from == 4 {
@@ -1574,7 +1578,7 @@ mod tests {
         drop(db);
         // The next start finishes the rest: each event once.
         let mut store = Store::open(&path).unwrap();
-        assert_eq!(version(&store), 7);
+        assert_eq!(version(&store), 8);
         assert_eq!(docs(&store.db), 23, "24 events, one malformed");
         for agent in ["a0", "a2", "b"] {
             for id in 1..=7 {

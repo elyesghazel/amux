@@ -21,7 +21,11 @@ use std::thread;
 use serde_json::{Value, json};
 
 use crate::layout::PaneId;
-use crate::proto::{AgentDecision, AgentLimit, AgentMeta, AgentMeters, PendingPermission};
+use crate::proto::{
+    AgentDecision, AgentLimit, AgentMeta, AgentMeters, AgentProfileMeta, PendingPermission,
+};
+
+use super::profiles;
 
 use super::ServerEvent;
 
@@ -331,6 +335,7 @@ pub struct Parked {
 }
 
 struct Proc {
+    _profile_prompt: Option<tempfile::NamedTempFile>,
     child: Child,
     stdin: SyncSender<Vec<u8>>,
     /// One entry per line read but not yet handled (see `LINES_IN_FLIGHT`).
@@ -414,6 +419,8 @@ pub struct AgentPane {
     pub links: Links,
     /// Workspace to rejoin if it still exists in this daemon.
     pub archived_from: Option<crate::proto::WorkspaceId>,
+    pub(super) profile: Option<profiles::Binding>,
+    pub(super) profile_meta: Option<AgentProfileMeta>,
 }
 
 impl AgentPane {
@@ -451,6 +458,8 @@ impl AgentPane {
             continue_at: None,
             links: Links::default(),
             archived_from: None,
+            profile: None,
+            profile_meta: None,
         }
     }
 
@@ -521,9 +530,27 @@ impl AgentPane {
         env: &[(String, String)],
         events: SyncSender<ServerEvent>,
     ) -> Result<(), String> {
+        self.start_with_profile(pane, env, events, None)
+    }
+
+    pub(super) fn start_with_profile(
+        &mut self,
+        pane: PaneId,
+        env: &[(String, String)],
+        events: SyncSender<ServerEvent>,
+        profile: Option<(&profiles::Profile, &std::path::Path)>,
+    ) -> Result<(), String> {
+        // No path may start a profile session without its persona and tool
+        // list: that would silently widen what it can do.
+        if self.profile.is_some() != profile.is_some() {
+            return Err("a profile session starts only with its profile".into());
+        }
         let dir = self.spec.start_dir()?;
+        let mut argv = self.spec.argv(self.session_id.as_deref());
+        let profile_prompt = profile
+            .map(|(profile, runtime)| profile.launch(runtime, &mut argv))
+            .transpose()?;
         self.kill();
-        let argv = self.spec.argv(self.session_id.as_deref());
         let mut command = Command::new(&argv[0]);
         command
             .args(&argv[1..])
@@ -602,6 +629,7 @@ impl AgentPane {
             }
         });
         self.proc = Some(Proc {
+            _profile_prompt: profile_prompt,
             child,
             stdin: tx,
             lines,
@@ -1228,6 +1256,7 @@ impl AgentPane {
 
     pub fn meta(&self) -> AgentMeta {
         AgentMeta {
+            profile: self.profile_meta.clone(),
             id: self.id.clone(),
             provider: self.spec.provider.clone(),
             session_id: self.session_id.clone(),

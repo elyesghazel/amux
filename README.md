@@ -92,6 +92,25 @@ perch schedule rm 1
 
 Scheduled agents follow the same rules as any other: their approvals wait in the inbox and nothing approves by itself. `[schedules] max_concurrent = 2` runs at once (a run whose previous run is still going is skipped and recorded), and a run missed while perch was down starts once on start-up if it is at most `missed_grace_secs = 3600` old.
 
+**Agent profiles** are recurring roles with their own instructions. A profile is a file `profiles/NAME.toml` in perch's config folder (`~/.config/perch/profiles/reviewer.toml`):
+
+```toml
+name = "Reviewer"
+avatar = "R"                 # optional, short text
+model = "sonnet"             # optional
+instructions = "Review the changes. Report bugs with file and line."
+tools = ["Read", "Grep"]     # optional: the only built-in tools it gets, and no MCP servers
+memory = "We use tabs."      # optional, added after the instructions
+```
+
+Mention it from a shell outside perch with the pane id of a thread:
+
+```sh
+perch mention 3 @reviewer "check the last commit"
+```
+
+The first mention starts a Claude session next to that thread, in its folder, and later ones go to the same session, also after the pane was closed or perch restarted. Every thread has its own session per profile. The file is read again at every start; a session whose profile is gone or invalid does not start. Profiles run on Claude only.
+
 ## Rings
 
 A ring goes up when:
