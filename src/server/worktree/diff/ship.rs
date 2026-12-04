@@ -179,13 +179,22 @@ fn draft_pr(branch: &str, subjects: &[String]) -> (String, String) {
 /// Branch, upstream, staged files and drafts for the commit bar.
 fn git_state(target: Target) -> Result<Value, String> {
     let repo = Repo::open(target)?;
-    let staged: Vec<String> = repo
-        .status()?
-        .into_iter()
-        .filter(|(x, _, _)| !matches!(x, b' ' | b'?' | b'!'))
-        .map(|(_, _, p)| String::from_utf8_lossy(&p).into_owned())
-        .collect();
-    let changed = repo.status()?.len();
+    let status = repo.status()?;
+    let changed = status.len();
+    let paths = |all: bool| -> Vec<String> {
+        status
+            .iter()
+            .filter(|(x, _, _)| all || !matches!(x, b' ' | b'?' | b'!'))
+            .map(|(_, _, p)| String::from_utf8_lossy(p).into_owned())
+            .collect()
+    };
+    let staged = paths(false);
+    // Nothing staged: the draft names every change ("stage all").
+    let draft = draft_message(&if staged.is_empty() {
+        paths(true)
+    } else {
+        staged.clone()
+    });
     let branch = repo.branch().ok();
     let remote = branch.as_deref().and_then(|b| repo.remote(b));
     let base = repo.base(remote.as_deref());
@@ -237,7 +246,7 @@ fn git_state(target: Target) -> Result<Value, String> {
         "behind": behind,
         "staged": staged,
         "changed": changed,
-        "draft_message": draft_message(&staged),
+        "draft_message": draft,
         "pr_title": pr_title,
         "pr_body": pr_body,
     }))

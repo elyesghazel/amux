@@ -92,6 +92,7 @@ export function ShipBar({
   const [all, setAll] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [output, setOutput] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [rejected, setRejected] = useState(false);
@@ -106,12 +107,12 @@ export function ShipBar({
     if (id !== seq.current) return;
     if (!a.ok) {
       setGit(null);
-      setError(a.error ?? "no git state");
+      setLoadError(a.error ?? "no git state");
       return;
     }
     const g = a as unknown as WorkspaceGit;
     setGit(g);
-    setError(null);
+    setLoadError(null);
     if (!editedRef.current) setMessage(g.draft_message);
     if (g.staged.length > 0) setAll(false);
   }, [request, ws]);
@@ -155,7 +156,7 @@ export function ShipBar({
     await load();
   }
 
-  if (!git) return error ? <p className="dp-err">{error}</p> : null;
+  if (!git) return loadError ? <p className="dp-err">{loadError}</p> : null;
   const canCommit = git.trusted && live && !busy && !!message.trim() && (all ? git.changed > 0 : git.staged.length > 0);
   const unpushed = hasUnpushed(git.upstream_sha, git.ahead);
   const canPush = git.trusted && live && !busy && !!git.branch && !!git.remote && unpushed;
@@ -189,8 +190,7 @@ export function ShipBar({
             setNote(`Committed ${a.hash?.slice(0, 7) ?? ""} ${a.subject ?? ""}`.trim());
             setMessage("");
             setEdited(false);
-            onChanged();
-          });
+          }).then(onChanged);
         }}
       >
         <textarea

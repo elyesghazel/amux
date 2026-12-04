@@ -55,6 +55,7 @@ fn a_test_repo_gets_a_commit_a_push_and_a_pr() {
     assert_eq!(state["base"], "main");
     assert_eq!(state["staged"].as_array().unwrap().len(), 0);
     assert_eq!(state["changed"], 2);
+    assert_eq!(state["draft_message"], "Update 2 files");
 
     let v = commit(target(&repo, true), "Fix the login button\n".into(), true).unwrap();
     assert_eq!(v["ok"], true, "{v}");
