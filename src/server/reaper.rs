@@ -68,11 +68,8 @@ mod linux {
     pub fn enable() -> Result<(), String> {
         STARTED
             .get_or_init(|| {
-                // SAFETY: sets a flag on this process; no memory is passed.
-                let rc = unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) };
-                if rc != 0 {
-                    return Err(std::io::Error::last_os_error().to_string());
-                }
+                // The reaper first: a subreaper that can't reap would collect
+                // zombies. Without the flag it finds nothing to do.
                 thread::Builder::new()
                     .name("perch-reaper".into())
                     .spawn(|| {
@@ -81,7 +78,12 @@ mod linux {
                             reap_orphans();
                         }
                     })
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| format!("reaper thread: {error}"))?;
+                // SAFETY: sets a flag on this process; no memory is passed.
+                let rc = unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) };
+                if rc != 0 {
+                    return Err(std::io::Error::last_os_error().to_string());
+                }
                 Ok(())
             })
             .clone()
@@ -126,26 +128,33 @@ mod linux {
         let Ok(my_session) = u32::try_from(unsafe { libc::getsid(0) }) else {
             return;
         };
-        // Held throughout: no own child can be started while we scan.
+        let orphan = |pid: u32| {
+            proc_stat(pid).is_some_and(|(state, parent, session)| {
+                state == 'Z' && parent == me && session != my_session
+            })
+        };
+        // Scan without the lock, so spawns don't wait for it. Only we can
+        // reap these zombies, so their pids stay theirs until we do.
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return;
+        };
+        let candidates: Vec<u32> = entries
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+            .filter(|&pid| orphan(pid))
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        // Held from here: no own child can start (and be recorded) meanwhile.
         let mut own = own_pids();
         let own = own.get_or_insert_with(Default::default);
         // Forget children that are gone, so a reused pid isn't spared forever.
         own.retain(|pid| std::path::Path::new(&format!("/proc/{pid}")).exists());
-        let Ok(entries) = std::fs::read_dir("/proc") else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let Some(pid) = entry
-                .file_name()
-                .to_str()
-                .and_then(|n| n.parse::<u32>().ok())
-            else {
-                continue;
-            };
-            let Some((state, parent, session)) = proc_stat(pid) else {
-                continue;
-            };
-            if state != 'Z' || parent != me || session == my_session || own.contains(&pid) {
+        for pid in candidates {
+            // An own zombie its owner reaped since the scan may have handed its
+            // pid to a new own child: check both again under the lock.
+            if own.contains(&pid) || !orphan(pid) {
                 continue;
             }
             let Ok(raw) = libc::pid_t::try_from(pid) else {
