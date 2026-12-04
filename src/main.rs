@@ -3,6 +3,8 @@ mod app;
 #[cfg(unix)]
 mod auth;
 #[cfg(unix)]
+mod chat;
+#[cfg(unix)]
 mod cli;
 #[cfg(unix)]
 mod compat;
@@ -19,6 +21,8 @@ mod keys;
 #[cfg(unix)]
 mod layout;
 #[cfg(unix)]
+mod markdown;
+#[cfg(unix)]
 mod mcp;
 #[cfg(unix)]
 mod pairing;
@@ -28,6 +32,8 @@ mod proto;
 mod server;
 #[cfg(unix)]
 mod settings;
+#[cfg(unix)]
+mod theme;
 #[cfg(unix)]
 mod transfer;
 #[cfg(unix)]

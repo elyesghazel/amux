@@ -243,6 +243,9 @@ impl Default for AgentsConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Theme {
+    /// "dark" or "light": which set of the web client's colour tokens.
+    pub variant: String,
+    /// Colours below: empty follows the variant's token.
     pub accent: String,
     pub attention: String,
     pub working: String,
@@ -471,15 +474,16 @@ impl Default for NotifyConfig {
 impl Default for Theme {
     fn default() -> Self {
         Theme {
-            accent: "#7aa2f7".into(),
-            attention: "#3b8eff".into(),
-            working: "#e0af68".into(),
-            done: "#9ece6a".into(),
-            error: "#f7768e".into(),
-            muted: "#565f89".into(),
-            border: "#3b4261".into(),
-            sidebar_bg: "reset".into(),
-            status_bg: "reset".into(),
+            variant: "dark".into(),
+            accent: String::new(),
+            attention: String::new(),
+            working: String::new(),
+            done: String::new(),
+            error: String::new(),
+            muted: String::new(),
+            border: String::new(),
+            sidebar_bg: String::new(),
+            status_bg: String::new(),
             border_style: "rounded".into(),
         }
     }
@@ -571,35 +575,7 @@ pub fn parse_color(s: &str) -> Color {
     s.parse::<Color>().unwrap_or(Color::Reset)
 }
 
-/// Resolved theme colors, so rendering doesn't parse strings every frame.
-#[derive(Clone, Copy)]
-pub struct Palette {
-    pub accent: Color,
-    pub attention: Color,
-    pub working: Color,
-    pub done: Color,
-    pub error: Color,
-    pub muted: Color,
-    pub border: Color,
-    pub sidebar_bg: Color,
-    pub status_bg: Color,
-}
-
-impl Palette {
-    pub fn from(t: &Theme) -> Palette {
-        Palette {
-            accent: parse_color(&t.accent),
-            attention: parse_color(&t.attention),
-            working: parse_color(&t.working),
-            done: parse_color(&t.done),
-            error: parse_color(&t.error),
-            muted: parse_color(&t.muted),
-            border: parse_color(&t.border),
-            sidebar_bg: parse_color(&t.sidebar_bg),
-            status_bg: parse_color(&t.status_bg),
-        }
-    }
-}
+pub use crate::theme::Palette;
 
 pub fn shorten_path(p: &Path) -> String {
     let s = p.display().to_string();

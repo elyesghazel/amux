@@ -1,6 +1,7 @@
 //! Single-owner session server. The listener feeds socket traffic into the actor.
 
 mod agent;
+pub(crate) use agent::{suggestion_label, summary};
 mod agent_panes;
 mod agents;
 mod claude;

@@ -263,10 +263,16 @@ pub const SECTIONS: &[(&str, &[Item])] = &[
         "Theme",
         &[
             Item {
+                key: "theme.variant",
+                label: "Colours",
+                kind: Kind::Choice(&["dark", "light"]),
+                help: "the web client's dark or light tokens",
+            },
+            Item {
                 key: "theme.accent",
                 label: "Accent",
                 kind: Kind::Text,
-                help: "#rrggbb, a color name or 0-255",
+                help: "#rrggbb, a color name or 0-255; empty = theme",
             },
             Item {
                 key: "theme.attention",
@@ -308,7 +314,7 @@ pub const SECTIONS: &[(&str, &[Item])] = &[
                 key: "theme.sidebar_bg",
                 label: "Sidebar background",
                 kind: Kind::Text,
-                help: "reset = terminal background",
+                help: "empty = theme, reset = terminal background",
             },
             Item {
                 key: "theme.status_bg",

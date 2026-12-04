@@ -60,7 +60,7 @@ fn border_type(app: &App) -> BorderType {
     }
 }
 
-fn trunc(s: &str, w: usize) -> String {
+pub fn trunc(s: &str, w: usize) -> String {
     use unicode_width::UnicodeWidthChar;
     let mut out = String::new();
     let mut used = 0;
