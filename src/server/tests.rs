@@ -3053,9 +3053,16 @@ with open(sys.argv[2], "w") as out:
                 assert!(csp.contains(directive), "{directive} missing from {csp}");
             }
             assert!(!csp.contains("unsafe-eval"), "{csp}");
-            // `default-src 'none'` keeps every frame out. The desktop app's
-            // `tray_update` relies on that: frames must stay forbidden.
-            assert!(!csp.contains("frame-src"), "{csp}");
+            // `default-src 'none'` keeps every frame out but port previews
+            // (#47), which run sandboxed. The desktop app's `tray_update`
+            // relies on no frame in its window: its client opens previews in
+            // the system browser instead.
+            assert!(
+                csp.contains(&format!(
+                    "frame-src http://{host}/port/ https://{host}/port/"
+                )),
+                "{csp}"
+            );
             assert!(!csp.contains("child-src"), "{csp}");
             assert_eq!(header(&response, "x-content-type-options"), Some("nosniff"));
             assert_eq!(header(&response, "referrer-policy"), Some("no-referrer"));

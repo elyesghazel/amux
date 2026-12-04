@@ -15,6 +15,11 @@ const POLL_MS = 3_000;
 /** After a failed listing (an older daemon, a dropped connection). */
 const RETRY_MS = 15_000;
 
+/** Inside the desktop app (Tauri). */
+function inDesktopShell(): boolean {
+  return "__TAURI_INTERNALS__" in window;
+}
+
 const SANDBOX = "allow-scripts allow-forms allow-popups allow-modals allow-downloads";
 
 /** Whether `box` is on screen: in a shown view, in a visible tab. */
@@ -185,7 +190,15 @@ export function PortPreview({
         </button>
       </header>
       <div className="preview-body port-body">
-        {!listening ? (
+        {inDesktopShell() && listening && url ? (
+          // The desktop shell's commands rely on no frame ever loading in
+          // its window, so the page opens in the system browser instead.
+          <p className="preview-status muted" role="status">
+            <button type="button" className="button" onClick={() => window.open(url, "_blank", "noopener,noreferrer")}>
+              Open :{port} in the browser
+            </button>
+          </p>
+        ) : !listening ? (
           <p className="preview-status muted" role="status">Port {port} closed</p>
         ) : !url ? (
           <p className="preview-status error" role="status">This path can't be opened in the preview.</p>

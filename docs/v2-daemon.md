@@ -928,7 +928,8 @@ A development server a pane's processes listen on opens through the daemon as a 
   response gets `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups allow-modals
   allow-downloads` (an opaque origin: no cookies, storage or same-origin access to the daemon, even when
   opened in its own tab), and the client frames it with the same `sandbox` attribute. The app's CSP
-  allows frames from `/port/` only. Only an allowlist of response headers passes (content type, length,
+  allows frames from `/port/` only. The desktop app never frames a preview (its shell commands rely
+  on no frame in its window): it opens the page in the system browser. Only an allowlist of response headers passes (content type, length,
   encoding, range, disposition, caching, `Vary`, `Location`, `Date`, CSP, `nosniff`, WebSocket
   handshake): anything else, like `Set-Cookie`, `Clear-Site-Data`, `NEL`/`Report-To`,
   `Service-Worker-Allowed` or HSTS, would act on the daemon's whole origin. `Access-Control-Allow-Origin: *`
