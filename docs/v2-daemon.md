@@ -991,9 +991,9 @@ The TUI keeps working after each step.
    looked at). The text may be an agent's: one line each, control and direction characters removed, 96 and
    240 characters, escaped for a notification service that reads markup (or whose capabilities can't be
    read), no links, icons or actions from the page. At most 6 at once and then one per 2 s; 8 threads
-   sending and 16 waiting for a click. A pane's next notification replaces its last. On Linux a click shows
+   sending and 16 waiting for a click. A pane's next notification replaces its last. On Linux and Windows a click shows
    the window and dispatches `perch-open` with the pane number, only while the window is still on the
-   origin that sent it; on Windows a click is not reported. Approving from the notification is not built.
+   origin that sent it; on macOS a click is not reported. Approving from the notification is not built.
    A hostile page on the daemon's origin could at worst show misleading notifications at that rate.
    Check: the Windows laptop pairs and attaches to the VPS.
 

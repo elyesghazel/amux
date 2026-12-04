@@ -55,6 +55,7 @@ fn escape(body: &str) -> String {
 }
 
 /// The script that tells the page a notification was clicked.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn click_script(pane: u32) -> String {
     format!("window.dispatchEvent(new CustomEvent('perch-open', {{ detail: {pane} }}));")
 }
@@ -107,12 +108,15 @@ impl Drop for Slot {
     }
 }
 
+/// Notification ids by the origin and pane they were shown for.
+type Shown = Arc<Mutex<HashMap<(String, u32), u32>>>;
+
 pub struct Notifier {
     bucket: Mutex<Bucket>,
     sending: Arc<AtomicUsize>,
     waiting: Arc<AtomicUsize>,
     /// The notification each pane has up, so its next one replaces it.
-    shown: Arc<Mutex<HashMap<(String, u32), u32>>>,
+    shown: Shown,
 }
 
 impl Notifier {
@@ -128,7 +132,7 @@ impl Notifier {
 
 /// Show the window and open the pane, unless the window has since moved to
 /// another daemon, where the same number is another pane.
-#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn clicked(app: &AppHandle, window: &WebviewWindow, from: &str, pane: u32) {
     let (window, handle) = (window.clone(), app.clone());
     let from = from.to_string();
@@ -149,85 +153,102 @@ fn origin(url: &Url) -> String {
     url.origin().ascii_serialization()
 }
 
+/// What a notification needs to find its way back to the window.
+struct Delivery {
+    notice: Notice,
+    /// The origin the window was on when the page asked.
+    from: String,
+    app: AppHandle,
+    window: WebviewWindow,
+    #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+    shown: Shown,
+    waiting: Arc<AtomicUsize>,
+    sending: Slot,
+}
+
 fn notification(notice: &Notice) -> notify_rust::Notification {
     let mut n = notify_rust::Notification::new();
     n.appname("perch").summary(&notice.title);
     n
 }
 
+fn show_failed(e: notify_rust::error::Error) {
+    eprintln!("perch-desktop: can't show a notification: {e}");
+}
+
 /// Hand it to the notification service and wait for what happens to it.
 /// Blocks, so it runs on its own thread.
 #[cfg(all(unix, not(target_os = "macos")))]
-fn deliver(
-    notice: Notice,
-    from: String,
-    app: AppHandle,
-    window: WebviewWindow,
-    shown: Arc<Mutex<HashMap<(String, u32), u32>>>,
-    waiting: Arc<AtomicUsize>,
-    sending: Slot,
-) {
+fn deliver(d: Delivery) {
     // Unknown counts as markup: showing `&lt;` beats rendering a link.
     let markup = notify_rust::get_capabilities()
         .map(|c| c.iter().any(|c| c == "body-markup"))
         .unwrap_or(true);
-    let mut n = notification(&notice);
+    let mut n = notification(&d.notice);
     if markup {
-        n.body(&escape(&notice.body));
+        n.body(&escape(&d.notice.body));
     } else {
-        n.body(&notice.body);
+        n.body(&d.notice.body);
     }
     // `default` is a click on the notification itself.
     n.action("default", "Open");
-    let key = (from.clone(), notice.pane);
-    if let Some(id) = shown.lock().ok().and_then(|s| s.get(&key).copied()) {
+    let key = (d.from.clone(), d.notice.pane);
+    if let Some(id) = d.shown.lock().ok().and_then(|s| s.get(&key).copied()) {
         n.id(id);
     }
     let handle = match n.show() {
         Ok(handle) => handle,
-        Err(e) => {
-            eprintln!("perch-desktop: can't show a notification: {e}");
-            return;
-        }
+        Err(e) => return show_failed(e),
     };
-    if let Ok(mut shown) = shown.lock() {
+    if let Ok(mut shown) = d.shown.lock() {
         shown.insert(key, handle.id());
     }
-    drop(sending);
+    drop(d.sending);
     // With every place taken it stays up, only a click does nothing.
-    let Some(_waiting) = Slot::take(&waiting, MAX_WAITING) else {
+    let Some(_waiting) = Slot::take(&d.waiting, MAX_WAITING) else {
         return;
     };
     handle.wait_for_action(|action| {
         if action == "default" {
-            clicked(&app, &window, &from, notice.pane);
+            clicked(&d.app, &d.window, &d.from, d.notice.pane);
         }
     });
 }
 
-/// Windows and macOS: shown, but a click is not reported back.
-#[cfg(not(all(unix, not(target_os = "macos"))))]
-fn deliver(
-    notice: Notice,
-    _from: String,
-    app: AppHandle,
-    _window: WebviewWindow,
-    _shown: Arc<Mutex<HashMap<(String, u32), u32>>>,
-    _waiting: Arc<AtomicUsize>,
-    _sending: Slot,
-) {
-    let mut n = notification(&notice);
-    n.body(&notice.body);
+#[cfg(windows)]
+fn deliver(d: Delivery) {
+    let mut n = notification(&d.notice);
+    n.body(&d.notice.body);
     // An installed app notifies under its own name; a build run from the
     // target folder has none registered with Windows.
-    #[cfg(windows)]
     if !cfg!(debug_assertions) {
-        n.app_id(&app.config().identifier);
+        n.app_id(&d.app.config().identifier);
     }
-    #[cfg(not(windows))]
-    let _ = app;
+    let handle = match n.show() {
+        Ok(handle) => handle,
+        Err(e) => return show_failed(e),
+    };
+    drop(d.sending);
+    let Some(_waiting) = Slot::take(&d.waiting, MAX_WAITING) else {
+        return;
+    };
+    let response = handle.wait_for_response(|response: &notify_rust::NotificationResponse| {
+        if response.is_default_action() {
+            clicked(&d.app, &d.window, &d.from, d.notice.pane);
+        }
+    });
+    if let Err(e) = response {
+        eprintln!("perch-desktop: lost track of a notification: {e}");
+    }
+}
+
+/// macOS: shown, but a click is not reported back.
+#[cfg(target_os = "macos")]
+fn deliver(d: Delivery) {
+    let mut n = notification(&d.notice);
+    n.body(&d.notice.body);
     if let Err(e) = n.show() {
-        eprintln!("perch-desktop: can't show a notification: {e}");
+        show_failed(e);
     }
 }
 
@@ -250,10 +271,18 @@ pub fn desktop_notify(
         return Err("the notification service is not answering".to_string());
     };
     let notice = checked(notice);
-    let (shown, waiting) = (notifier.shown.clone(), notifier.waiting.clone());
+    let delivery = Delivery {
+        notice,
+        from,
+        app,
+        window,
+        shown: notifier.shown.clone(),
+        waiting: notifier.waiting.clone(),
+        sending,
+    };
     std::thread::Builder::new()
         .name("notify".to_string())
-        .spawn(move || deliver(notice, from, app, window, shown, waiting, sending))
+        .spawn(move || deliver(delivery))
         .map_err(|e| e.to_string())?;
     Ok(())
 }

@@ -320,8 +320,8 @@ stays paired across restarts and has to pair again after that, or once its
 device is revoked.
 
 When an agent needs you or finishes and you aren't looking at its pane, the
-app raises a native notification. On Linux, clicking it shows the window and
-opens the pane; on Windows the click isn't reported back yet.
+app raises a native notification. Clicking it shows the window and opens the
+pane.
 
 The tray shows the open ring, with an amber dot and a count when an agent needs
 you. Settings, Tray in the app chooses what its menu lists: the needs-you list
