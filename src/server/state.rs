@@ -24,11 +24,13 @@ use super::{ClientId, ServerEvent};
 
 /// Why a client inside a pane can't answer, start, configure, purge or search agents.
 pub(super) const IN_PANE: &str = "refused inside a perch pane: a process a pane started must not \
-     answer, start, configure, purge or search agents. Use a perch client outside perch";
+     answer, start, configure, purge or search agents. Use a perch client outside perch (a program \
+     started from a pane, such as a tmux server, counts as inside)";
 
 /// Why a client inside a pane can't create or remove worktrees (#40).
 pub(super) const IN_PANE_WORKTREE: &str = "refused inside a perch pane: a process a pane started \
-     must not create or remove git worktrees. Use a perch client outside perch";
+     must not create or remove git worktrees. Use a perch client outside perch (a program started \
+     from a pane, such as a tmux server, counts as inside)";
 
 const DEFAULT_NOMINAL: Rect = Rect::new(0, 0, 160, 48);
 const OUTPUT_FRAME_BYTES: usize = 64 * 1024;

@@ -741,7 +741,8 @@ fn legacy(mut stream: UnixStream, shared: &Shared) -> Result<()> {
             json!({
                 "ok": false,
                 "error": "refused inside a perch pane: an agent must not mint or revoke device \
-                          credentials. Run perch pair from a shell outside perch",
+                          credentials. Run perch pair from a shell outside perch (a program started from a \
+                          pane, such as a tmux server, counts as inside)",
             })
         }
         Ok(ref req) if req.refused_in_pane() && peer_in_pane(&stream, shared) => {
