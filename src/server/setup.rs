@@ -247,7 +247,8 @@ impl Server {
     }
 
     pub(super) fn write_config_file(&self, cfg: &Config) -> Result<()> {
-        cfg.save_to(&self.config_file)
+        let private = cfg.notify.ntfy_token.is_some();
+        cfg.save_to_mode(&self.config_file, private)
             .with_context(|| format!("writing {}", self.config_file.display()))
     }
 
@@ -260,6 +261,7 @@ impl Server {
         model: Option<String>,
         mode: Option<String>,
     ) -> Result<()> {
+        let _config = crate::config::config_write_lock();
         let mut cfg = self.read_config_file()?;
         let Some(found) = cfg.presets.iter_mut().find(|p| p.name == preset) else {
             bail!("no preset '{}' in config.toml", tailscale::clean(preset));

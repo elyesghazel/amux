@@ -5,6 +5,15 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+
+/// Held around every read-modify-write of config.toml inside the daemon
+/// (setup, ntfy, remote access), so one writer never drops another's change.
+pub static CONFIG_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Take [`CONFIG_WRITE`]; a panicked holder left nothing half-written.
+pub fn config_write_lock() -> std::sync::MutexGuard<'static, ()> {
+    CONFIG_WRITE.lock().unwrap_or_else(|e| e.into_inner())
+}
 use ratatui::style::Color;
 use serde::{Deserialize, Serialize};
 
@@ -644,13 +653,63 @@ impl Config {
     }
 
     pub fn save_to(&self, path: &Path) -> Result<()> {
-        std::fs::create_dir_all(path.parent().context("config path has no parent")?)?;
+        self.save_to_mode(path, false)
+    }
+
+    /// Write atomically: a private temp file in the same folder, synced, then
+    /// renamed over `path`, so no reader sees half a file (#35). The file
+    /// keeps its mode; `private` (it holds a secret) makes it 0600 before a
+    /// single byte is written.
+    pub fn save_to_mode(&self, path: &Path, private: bool) -> Result<()> {
+        use std::io::Write;
+        let dir = path.parent().context("config path has no parent")?;
+        std::fs::create_dir_all(dir)?;
         let body = toml::to_string_pretty(self)?;
-        std::fs::write(
-            path,
-            format!("# perch config - edit here or with prefix + s\n\n{body}"),
-        )?;
-        Ok(())
+        let body = format!("# perch config - edit here or with prefix + s\n\n{body}");
+        #[cfg(unix)]
+        let mode = {
+            use std::os::unix::fs::PermissionsExt;
+            let kept = std::fs::metadata(path).map(|m| m.permissions().mode() & 0o777);
+            if private {
+                0o600
+            } else {
+                kept.unwrap_or(0o644)
+            }
+        };
+        let name = path.file_name().context("config path has no file name")?;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let tmp = dir.join(format!(
+            ".{}.{}-{nanos}.tmp",
+            name.to_string_lossy(),
+            std::process::id()
+        ));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let written = (|| -> Result<()> {
+            let mut file = options
+                .open(&tmp)
+                .with_context(|| format!("creating {}", tmp.display()))?;
+            file.write_all(body.as_bytes())?;
+            file.sync_all()?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            }
+            std::fs::rename(&tmp, path)?;
+            Ok(())
+        })();
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        written
     }
 
     pub fn preset(&self, name: &str) -> Option<&Preset> {
@@ -714,5 +773,28 @@ mod tests {
         assert_eq!((dir.as_path(), is_legacy), (new.as_path(), false));
         let (cfg, _) = Config::load_from(&dir.join("config.toml")).unwrap();
         assert_eq!(cfg.default_preset, "legacy");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod save_tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::Config;
+
+    #[test]
+    fn saving_is_atomic_keeps_the_mode_and_goes_private_for_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        Config::default().save_to(&path).unwrap();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o644);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        Config::default().save_to(&path).unwrap();
+        assert_eq!(mode(&path), 0o640);
+        Config::default().save_to_mode(&path, true).unwrap();
+        assert_eq!(mode(&path), 0o600);
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(left.len(), 1, "no temp file stays behind");
     }
 }
