@@ -287,7 +287,7 @@ impl Server {
         }
         if let Some(mode) = &mode {
             let modes = match agent.as_deref() {
-                Some("codex") => super::agent::provider_modes("codex"),
+                Some(p @ ("codex" | "acp")) => super::agent::provider_modes(p),
                 _ => super::agent::PERMISSION_MODES,
             };
             ensure!(

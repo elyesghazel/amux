@@ -81,6 +81,11 @@ pub(super) struct Acp {
     requests: HashMap<String, Request>,
     /// The mode ids the agent offers (`modes.availableModes`).
     modes: Vec<String>,
+    /// Files an allowed edit of this turn named: the only ones the agent may
+    /// write through perch.
+    approved: HashSet<PathBuf>,
+    /// Requests a cancel answered: their inbox items are gone (`take_lost`).
+    lost: Vec<String>,
 }
 
 /// The preset's command is the agent's ACP command (e.g. `opencode acp`); it
@@ -118,8 +123,30 @@ fn request_key(generation: u64, id: &Value) -> Option<String> {
     }
 }
 
-/// `path` inside `root` (both canonical), and not in a `.git` folder when
-/// `write`. A path that doesn't exist yet is checked through its parent.
+/// Names an agent may never write through perch: version control, the
+/// settings, hooks and permission rules of agents and editors (one written
+/// there could widen what the next agent run may do without asking).
+const PROTECTED: &[&str] = &[
+    ".git",
+    ".claude",
+    ".codex",
+    ".opencode",
+    "opencode.json",
+    "opencode.jsonc",
+    ".gemini",
+    ".goose",
+    ".mcp.json",
+    ".envrc",
+    ".vscode",
+    ".husky",
+    ".config",
+    ".ssh",
+    ".local",
+];
+
+/// `path` inside `root` (both canonical), and not in a protected folder or
+/// file (see `PROTECTED`) when `write`. A path that doesn't exist yet is
+/// checked through its parent.
 pub(super) fn confine(root: &Path, path: &str, write: bool) -> Result<PathBuf, String> {
     let path = Path::new(path);
     if !path.is_absolute() {
@@ -146,10 +173,103 @@ pub(super) fn confine(root: &Path, path: &str, write: bool) -> Result<PathBuf, S
     let rel = resolved
         .strip_prefix(root)
         .map_err(|_| "it is outside the agent's folder".to_string())?;
-    if write && rel.components().any(|c| c.as_os_str() == ".git") {
-        return Err("perch never lets an agent write into .git".into());
+    if write
+        && let Some(name) = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .find(|c| PROTECTED.contains(&c.as_ref()))
+    {
+        return Err(format!(
+            "perch never lets an agent write into {name} (version control or agent settings)"
+        ));
     }
     Ok(resolved)
+}
+
+/// Whether `file`, open, is a regular file with one name, in `root`:
+/// checked on the open file itself, so a folder swapped for a link between
+/// the check and the open, or a hard link to a file elsewhere, is caught.
+fn opened_inside(file: &std::fs::File, root: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("it is not a regular file".into());
+    }
+    if meta.nlink() > 1 {
+        return Err("it has other names (hard links)".into());
+    }
+    if !real_path(file)?.starts_with(root) {
+        return Err("it is outside the agent's folder".into());
+    }
+    Ok(())
+}
+
+/// Where an open file really is.
+fn real_path(file: &std::fs::File) -> Result<PathBuf, String> {
+    use std::os::fd::AsRawFd;
+    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).map_err(|e| e.to_string())
+}
+
+/// Open flags that never wait (a FIFO or device would block the daemon) and
+/// never follow a link at the end.
+const OPEN_FLAGS: i32 = libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+
+/// Read `file` (already confined), at most `MAX_FILE` bytes.
+fn read_file(root: &Path, file: &Path) -> Result<Vec<u8>, String> {
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(OPEN_FLAGS)
+        .open(file)
+        .map_err(|e| e.to_string())?;
+    opened_inside(&f, root)?;
+    let mut bytes = Vec::new();
+    (&mut f)
+        .take(MAX_FILE as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_FILE {
+        return Err(format!("it is over {MAX_FILE} bytes"));
+    }
+    Ok(bytes)
+}
+
+/// Write `content` to `file` (already confined). Truncates only after the
+/// open file was checked; a file it created and then found outside is removed.
+fn write_file(root: &Path, file: &Path, content: &[u8]) -> Result<(), String> {
+    let open = |create: bool| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(create)
+            .custom_flags(OPEN_FLAGS)
+            .open(file)
+    };
+    let (mut f, created) = match open(false) {
+        Ok(f) => (f, false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            (open(true).map_err(|e| e.to_string())?, true)
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    if let Err(e) = opened_inside(&f, root) {
+        if created && let Ok(real) = real_path(&f) {
+            let _ = std::fs::remove_file(real);
+        }
+        return Err(e);
+    }
+    f.set_len(0).map_err(|e| e.to_string())?;
+    f.write_all(content).map_err(|e| e.to_string())
+}
+
+/// An agent writes nothing through perch in home or `/`, where every dotfile
+/// is some program's settings.
+fn writable_root(root: &Path) -> Result<(), String> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .and_then(|h| h.canonicalize().ok());
+    if root == Path::new("/") || home.as_deref() == Some(root) {
+        return Err("the agent runs in your home folder or /, where perch writes nothing".into());
+    }
+    Ok(())
 }
 
 impl AgentPane {
@@ -299,6 +419,8 @@ impl AgentPane {
         for key in open {
             if let Some(request) = self.acp().requests.remove(&key) {
                 self.acp_reply(request.id, json!({"outcome": {"outcome": "cancelled"}}));
+                self.pending.retain(|p| p.meta.request_id != key);
+                self.acp().lost.push(key);
             }
         }
         let Some(session) = self.session_id.clone() else {
@@ -358,8 +480,62 @@ impl AgentPane {
             None => json!({"outcome": "cancelled"}),
         };
         let request = self.acp().requests.remove(request_id).unwrap();
+        if str_at(response, "behavior") == Some("allow") {
+            let tool = self
+                .pending
+                .iter()
+                .find(|p| p.meta.request_id == request_id)
+                .and_then(|p| p.meta.tool_use_id.clone());
+            let tool = tool.and_then(|id| self.acp().tools.get(&id).cloned());
+            if let Some(tool) = tool {
+                self.acp_approve(&tool);
+            }
+        }
         self.acp_reply(request.id, json!({"outcome": outcome}));
         Ok(())
+    }
+
+    /// Requests a cancel answered, for `decision: lost` events.
+    pub fn acp_take_lost(&mut self) -> Vec<String> {
+        self.acp
+            .as_mut()
+            .map(|a| std::mem::take(&mut a.lost))
+            .unwrap_or_default()
+    }
+
+    /// The files an allowed tool call names: the agent may write them now.
+    fn acp_approve(&mut self, tool: &Value) {
+        let Ok(root) = self.acp_root() else {
+            return;
+        };
+        let paths: Vec<PathBuf> = Self::acp_paths(tool)
+            .into_iter()
+            .filter_map(|p| confine(&root, p, true).ok())
+            .collect();
+        let acp = self.acp();
+        for path in paths {
+            if acp.approved.len() < MAX_TOOLS {
+                acp.approved.insert(path);
+            }
+        }
+    }
+
+    /// Every path a tool call names: its locations and its diffs.
+    fn acp_paths(tool: &Value) -> Vec<&str> {
+        tool["locations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|l| str_at(l, "path").unwrap_or(""))
+            .chain(
+                tool["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|c| str_at(c, "type") == Some("diff"))
+                    .map(|c| str_at(c, "path").unwrap_or("")),
+            )
+            .collect()
     }
 
     /// Turn one message from the agent into events.
@@ -489,8 +665,10 @@ impl AgentPane {
                 self.acp_flush(&mut out);
                 self.busy = false;
                 self.acp().turn_active = false;
-                self.acp().tools.clear();
-                self.acp().finished.clear();
+                let acp = self.acp();
+                acp.tools.clear();
+                acp.finished.clear();
+                acp.approved.clear();
                 let stop = str_at(result, "stopReason").unwrap_or("end_turn");
                 let failed = error.is_some() || stop == "refusal";
                 if let Some(total) = meters::tokens(&result["usage"]["totalTokens"]) {
@@ -541,6 +719,11 @@ impl AgentPane {
             "locations",
             "content",
         ] {
+            // What kind of tool it is never changes once seen: a later
+            // update can't relabel a command as an edit.
+            if key == "kind" && tool.get("kind").is_some() {
+                continue;
+            }
             if let Some(v) = update.get(key).filter(|v| !v.is_null()) {
                 tool[key] = clip_json(v, MAX_INPUT_JSON);
             }
@@ -719,15 +902,7 @@ impl AgentPane {
         let path = str_at(params, "path").unwrap_or("");
         let read = self.acp_root().and_then(|root| {
             let file = confine(&root, path, false)?;
-            let mut f = std::fs::File::open(&file).map_err(|e| e.to_string())?;
-            let mut bytes = Vec::new();
-            (&mut f)
-                .take(MAX_FILE as u64 + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|e| e.to_string())?;
-            if bytes.len() > MAX_FILE {
-                return Err(format!("it is over {MAX_FILE} bytes"));
-            }
+            let bytes = read_file(&root, &file)?;
             let text = String::from_utf8(bytes).map_err(|_| "it is not text".to_string())?;
             let skip = params["line"].as_u64().unwrap_or(1).saturating_sub(1) as usize;
             let take = params["limit"].as_u64().map_or(usize::MAX, |n| n as usize);
@@ -760,6 +935,11 @@ impl AgentPane {
         let path = str_at(params, "path").unwrap_or("");
         let content = str_at(params, "content");
         let trusted = self.spec.project_settings;
+        let approved = if self.brief_writing() {
+            HashSet::new()
+        } else {
+            self.acp().approved.clone()
+        };
         let written = self.acp_root().and_then(|root| {
             if !trusted {
                 return Err("the folder is not trusted in perch (/trust trusts it)".into());
@@ -768,15 +948,16 @@ impl AgentPane {
             if content.len() > MAX_FILE {
                 return Err(format!("the content is over {MAX_FILE} bytes"));
             }
+            writable_root(&root)?;
             let file = confine(&root, path, true)?;
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&file)
-                .map_err(|e| e.to_string())?;
-            f.write_all(content.as_bytes()).map_err(|e| e.to_string())
+            if !approved.contains(&file) {
+                return Err(
+                    "no edit of this file was allowed in this turn (perch writes only files an \
+                     allowed edit names)"
+                        .into(),
+                );
+            }
+            write_file(&root, &file, content.as_bytes())
         });
         match written {
             Ok(()) => {
@@ -799,20 +980,7 @@ impl AgentPane {
         let Ok(root) = self.acp_root() else {
             return false;
         };
-        let paths: Vec<&str> = tool["locations"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|l| str_at(l, "path").unwrap_or(""))
-            .chain(
-                tool["content"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|c| str_at(c, "type") == Some("diff"))
-                    .map(|c| str_at(c, "path").unwrap_or("")),
-            )
-            .collect();
+        let paths = Self::acp_paths(tool);
         !paths.is_empty() && paths.iter().all(|p| confine(&root, p, true).is_ok())
     }
 
@@ -852,6 +1020,15 @@ impl AgentPane {
             .take(16)
             .collect();
         let mut out = Vec::new();
+        let ids: HashSet<&str> = options.iter().map(|(id, _)| id.as_str()).collect();
+        if ids.len() != options.len() {
+            self.acp_reply(id, json!({"outcome": {"outcome": "cancelled"}}));
+            out.push(notice(
+                "warn",
+                "Declined an agent permission request whose options share an id.",
+            ));
+            return out;
+        }
         // The request carries the tool call (or an update of one seen before).
         let tool = match self.acp_tool(&params["toolCall"]) {
             Some((tool_id, tool, known)) => {
@@ -890,13 +1067,20 @@ impl AgentPane {
         // Accept edits: an edit whose every file is inside a trusted folder
         // runs without asking.
         let allow_once = options.iter().find(|(_, k)| k == "allow_once");
+        let has_diff = tool["content"]
+            .as_array()
+            .is_some_and(|c| c.iter().any(|c| str_at(c, "type") == Some("diff")));
         if self.spec.permission_mode == "acceptEdits"
             && self.spec.project_settings
+            && !self.brief_writing()
             && str_at(&tool, "kind") == Some("edit")
+            && has_diff
             && self.acp_all_inside(&tool)
+            && self.acp_root().is_ok_and(|r| writable_root(&r).is_ok())
             && let Some((option, _)) = allow_once
         {
             let option = option.clone();
+            self.acp_approve(&tool);
             self.acp_reply(
                 id,
                 json!({"outcome": {"outcome": "selected", "optionId": option}}),

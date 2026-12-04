@@ -1128,9 +1128,18 @@ Claude web or ChatGPT hand tasks to perch and ask how they are doing through an 
   id, `session/set_mode` tells it too; perch applies its mode either way.
 - Client methods: `fs/read_text_file` and `fs/write_text_file` only, for the pane's session, on absolute paths
   without `.`/`..` that resolve (symlinks followed; a new file through its folder) inside the pane's folder, at
-  most 1 MiB; writes also need a folder trusted in perch, never go into `.git`, and open with `O_NOFOLLOW`.
+  most 1 MiB. Files open with `O_NONBLOCK|O_NOFOLLOW` and are checked on the open file: a regular file (a FIFO
+  or device never blocks the daemon), one name (no hard links), its `/proc/self/fd` path inside the folder; a
+  write truncates only after that. Writes also need a folder trusted in perch that is not home or `/`, a file an
+  edit allowed in this turn named (by the user, or Accept edits), never during a handoff brief, and never into
+  `.git`, `.claude`, `.codex`, `.opencode`, `opencode.json(c)`, `.gemini`, `.goose`, `.mcp.json`, `.envrc`,
+  `.vscode`, `.husky`, `.config`, `.ssh` or `.local`. A tool call's kind is fixed when first seen; Accept edits
+  also needs a diff. A request whose options share an id is declined. Ctrl+C answers open requests `cancelled`
+  and marks their inbox items lost.
   `terminal/*` (not offered) and every other method get a JSON-RPC error. Limit: what the agent runs with its
-  own tools is outside perch's reach; perch sees it as tool calls and permission requests.
+  own tools is outside perch's reach; perch sees it as tool calls and permission requests, and only what the
+  agent's own permission settings send to the client is asked (OpenCode, for one, runs many tools without
+  asking by default: set its `permission` config to `ask` for what perch should see).
 
 ### Phone notifications (#35)
 

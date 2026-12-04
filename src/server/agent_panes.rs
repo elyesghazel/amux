@@ -827,7 +827,16 @@ impl Server {
 
     pub fn agent_interrupt(&mut self, pane: PaneId) -> Result<(), String> {
         self.room_stop(pane);
-        self.active_agent_mut(pane)?.interrupt()?;
+        let agent = self.active_agent_mut(pane)?;
+        agent.interrupt()?;
+        let lost: Vec<Value> = agent
+            .acp_take_lost()
+            .into_iter()
+            .map(|key| json!({"kind": "decision", "request_id": key, "behavior": "lost"}))
+            .collect();
+        if !lost.is_empty() {
+            self.agent_emit(pane, lost);
+        }
         self.brief_stopped(pane);
         Ok(())
     }

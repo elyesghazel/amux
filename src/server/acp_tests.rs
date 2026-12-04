@@ -336,3 +336,77 @@ fn an_agent_with_another_protocol_version_is_stopped() {
     });
     assert!(!h.server.panes[&pane].agent.as_ref().unwrap().acp_ready());
 }
+
+#[test]
+fn review_fixes_hold() {
+    let mut h = Harness::new("acp-review");
+    let pane = h.new_acp(None);
+    h.pump("session", |s| {
+        s.panes[&pane].agent.as_ref().unwrap().acp_ready()
+    });
+
+    // A FIFO is refused at once instead of blocking the daemon.
+    let fifo = h.dir.join("pipe");
+    let c = std::ffi::CString::new(fifo.display().to_string()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    h.server.agent_prompt(pane, "read pipe").unwrap();
+    done(&mut h, pane, "fifo refused");
+    let said = texts(&h, pane);
+    assert!(
+        said.last().unwrap().contains("not a regular file"),
+        "{said:?}"
+    );
+
+    // A write inside the folder that no allowed edit named is refused, and
+    // so is one into an agent's settings.
+    for name in ["plain.txt", "opencode.json"] {
+        let file = h.dir.join(name);
+        h.server
+            .agent_prompt(pane, &format!("escape {}", file.display()))
+            .unwrap();
+        done(&mut h, pane, "unasked write");
+        assert!(!file.exists(), "{name} was written");
+    }
+    let said = texts(&h, pane);
+    assert!(
+        said[said.len() - 2].contains("no edit of this file"),
+        "{said:?}"
+    );
+    assert!(
+        said[said.len() - 1].contains("never lets an agent write"),
+        "{said:?}"
+    );
+
+    // A hard link to a file elsewhere is never written through.
+    let outside = super::agent_panes::tests::scratch("acp-hardlink");
+    std::fs::write(outside.join("target"), "keep").unwrap();
+    std::fs::hard_link(outside.join("target"), h.dir.join("link.txt")).unwrap();
+    let request = ask(&mut h, pane, "write link.txt");
+    h.server
+        .agent_answer(pane, &request, None, AgentDecision::Allow, None, None)
+        .unwrap();
+    done(&mut h, pane, "hard link refused");
+    assert_eq!(
+        std::fs::read_to_string(outside.join("target")).unwrap(),
+        "keep"
+    );
+    std::fs::remove_dir_all(outside).unwrap();
+
+    // Options sharing an id: declined, never mapped.
+    h.server.agent_prompt(pane, "dupe").unwrap();
+    done(&mut h, pane, "dupe");
+    assert_eq!(
+        texts(&h, pane).last().unwrap(),
+        r#"dupe: {"outcome": "cancelled"}"#
+    );
+
+    // Ctrl+C on an open request: the inbox item goes, marked lost.
+    let request = ask(&mut h, pane, "hang");
+    h.server.agent_interrupt(pane).unwrap();
+    let agent = h.server.panes[&pane].agent.as_ref().unwrap();
+    assert!(agent.pending.is_empty());
+    assert!(h.events(pane).iter().any(|e| e["kind"] == "decision"
+        && e["behavior"] == "lost"
+        && e["request_id"] == request.as_str()));
+    done(&mut h, pane, "cancelled");
+}

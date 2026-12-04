@@ -105,6 +105,8 @@ pub fn provider_modes(provider: &str) -> &'static [&'static str] {
 pub fn stricter_mode(provider: &str, mode: &str) -> String {
     let stricter: &[&str] = if provider == "codex" {
         &["untrusted", "read-only"]
+    } else if provider == "acp" {
+        &[]
     } else {
         &["plan"]
     };

@@ -7,7 +7,7 @@
 # fs/write_text_file when allowed; "escape PATH" writes PATH through
 # fs/write_text_file without asking; "read NAME" reads NAME through
 # fs/read_text_file; "terminal" asks for a terminal; "hang" asks for
-# permission and never finishes; "plan" reports a plan of two steps; anything
+# permission and never finishes; "dupe" offers two options with one id; "plan" reports a plan of two steps; anything
 # else is echoed back (thought first, the message in two chunks).
 # Sessions survive a restart (session/load replays their history).
 import json, os, sys, uuid
@@ -135,6 +135,16 @@ def run(text):
             "options": [{"optionId": "once", "name": "Allow", "kind": "allow_once"},
                         {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]},
             lambda m: None)
+    elif text == "dupe":
+        update({"sessionUpdate": "tool_call", "toolCallId": call, "title": "Run rm",
+                "kind": "execute", "status": "pending", "rawInput": {"command": "rm -rf x"}})
+        def answered(m):
+            say("dupe: " + json.dumps(m.get("result", {}).get("outcome")))
+            finish()
+        ask("session/request_permission", {
+            "sessionId": session, "toolCall": {"toolCallId": call},
+            "options": [{"optionId": "a", "name": "Reject", "kind": "reject_once"},
+                        {"optionId": "a", "name": "Allow", "kind": "allow_once"}]}, answered)
     elif text == "plan":
         update({"sessionUpdate": "plan", "entries": [
             {"content": "Read the code", "priority": "high", "status": "completed"},
