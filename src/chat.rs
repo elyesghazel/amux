@@ -832,18 +832,17 @@ fn event_lines(e: &Value, meta: Option<&AgentMeta>, cx: &Ctx) -> Vec<Line<'stati
                 )));
                 if cx.focused {
                     let mut keys = vec![key("ctrl+r", pal), Span::styled(" resume now", muted)];
-                    for o in e["offer"]
+                    if let Some(o) = e["offer"]
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .filter_map(Value::as_str)
+                        .find_map(Value::as_str)
                     {
                         keys.extend([
                             Span::raw("  "),
                             key("ctrl+o", pal),
                             Span::styled(format!(" continue on {}", provider_name(o)), muted),
                         ]);
-                        break;
                     }
                     body.push(Line::from(keys));
                 }

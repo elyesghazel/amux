@@ -744,11 +744,8 @@ impl App {
             };
             self.sidebar_area = Some(sb);
             // Hit boxes for clicks (must match ui::draw_sidebar's rows).
-            let mut y = sb.y + 2;
-            for row in self.sidebar_rows() {
-                if y >= sb.y + sb.height.saturating_sub(1) {
-                    break;
-                }
+            let rows = self.sidebar_rows();
+            for (y, row) in (sb.y + 2..sb.y + sb.height.saturating_sub(1)).zip(rows) {
                 let hit = match row {
                     SideRow::Ws(i) => Some(SideHit::Ws(i)),
                     SideRow::Pane { id, .. } => Some(SideHit::Pane(id)),
@@ -757,7 +754,6 @@ impl App {
                 if let Some(hit) = hit {
                     self.sidebar_hits.push((Rect { y, height: 1, ..sb }, hit));
                 }
-                y += 1;
             }
         } else {
             self.main_area = body;
