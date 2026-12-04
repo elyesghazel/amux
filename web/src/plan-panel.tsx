@@ -2,7 +2,7 @@
 // column when the pane is wide enough, else a one-line bar over the top of
 // the chat that opens into the list.
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { providerName } from "./agent";
 import { Icon } from "./icons";
 import { planSummary } from "./plan";
@@ -28,6 +28,7 @@ function Item({ item }: { item: AgentPlanItem }) {
 
 export function PlanPanel({ agent }: { agent: AgentMeta }) {
   const [open, setOpen] = useState(false);
+  const body = useId();
   const plan = agent.plan;
   if (!plan || plan.items.length === 0) return null;
   const { done, total, line } = planSummary(plan);
@@ -35,7 +36,16 @@ export function PlanPanel({ agent }: { agent: AgentMeta }) {
   const from = plan.provider !== agent.provider ? `${providerName(plan.provider)}'s plan · ` : "";
   return (
     <aside className={`plan-panel${open ? " open" : ""}`} aria-label="Agent plan">
-      <button type="button" className="plan-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+      {/* Docked, the list is always shown: a heading takes the toggle's place
+          (CSS shows one of the two, so only one is focusable or read). */}
+      <h2 className="plan-head plan-docked-head">
+        <span className="plan-title">Plan</span>
+        <span className="plan-count" title={`${done} of ${total} done`}>
+          {done}/{total}
+        </span>
+      </h2>
+      <button type="button" className="plan-head plan-toggle" aria-expanded={open} aria-controls={body}
+        onClick={() => setOpen(!open)}>
         <span className="plan-title">Plan</span>
         <span className="plan-count" title={`${done} of ${total} done`}>
           {done}/{total}
@@ -45,7 +55,7 @@ export function PlanPanel({ agent }: { agent: AgentMeta }) {
           <Icon name={open ? "minus" : "plus"} />
         </span>
       </button>
-      <div className="plan-body">
+      <div className="plan-body" id={body}>
         <div className="plan-progress" aria-hidden="true">
           <span style={{ width: `${(done / total) * 100}%` }} />
         </div>
