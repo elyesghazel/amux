@@ -796,16 +796,25 @@ The daemon is a remote shell. One auth or Origin bug means remote code execution
   - Client: `perch pair --redeem CODE -e vps --url https://<machine>.<tailnet>.ts.net`, then `perch -e vps`.
 - **Remote access from Settings (#64):** Settings, Remote access in the app and `perch remote [status | on
   [--method tailscale|local] | off]` do the how-to above at runtime, without a restart.
-  - Requests: `remote_status` (anyone with a session; says whether this caller may change it) and
-    `remote_set{enabled, method?}`, plus `pair`, `devices` and `revoke` over the WebSocket. `remote_set`,
+  - Requests: `remote_status` (full scope like every request; says whether this caller may change it and,
+    when off, what `still_reachable` lists) and `remote_set{enabled, method?}`, plus `pair`, `devices` and
+    `revoke` over the WebSocket. Full devices may list paired devices (labels, scope, last use; never a
+    token or its hash), which they could not before #64. `remote_set`,
     `pair` and `revoke` need a control caller: the local socket (uid check) outside panes, or a TCP
     session that is all of: full scope, a direct loopback request (no `x-forwarded-*`, `forwarded`,
     `x-real-ip`, `via`, `tailscale-*`, `cf-connecting-ip` or `true-client-ip` header, `Host` is the
     listener's loopback authority), a peer socket owned by our uid in `/proc/net/tcp`, and every process
-    holding that socket outside panes (the same descendant walk as `perch pair`). The answer is decided on the
-    first such request and kept for the connection; it fails closed, and only Linux can say yes over TCP.
-    A remote device, a view device or a pane is refused with a message saying why; `devices` (list) stays
-    open to full devices.
+    holding that socket outside panes (the same descendant walk as `perch pair`). A yes is kept for the
+    connection, a refusal is asked again next time; it fails closed, and only Linux can say yes over TCP.
+    A remote device, a view device or a pane is refused with a message saying why.
+  - Limit: "local" means the TCP connection to the listener is made by a program of this user outside the
+    panes, so a forwarder of this user that adds none of those headers and sends a loopback `Host` makes
+    its far end local: `ssh -L`/`-R`, `socat`, VS Code or `kubectl` port forwarding, a user-run reverse
+    proxy configured that way. A full device behind one may turn remote access on or off and pair or revoke.
+    This is accepted: a full device can already run any command as the user in a terminal pane, so it
+    widens the guardrail gap already described for `perch pair` (a program outside perch acting for a pane),
+    not the trust boundary. Don't forward the listener's port to machines whose full devices you would not
+    let manage pairing.
   - Enabling: binds `[server] listen` (default `127.0.0.1:7878`; when that is taken and `listen` was unset,
     a free loopback port), and only ever a loopback address: a non-loopback `listen` is refused at start and
     on enable. For `tailscale`: `tailscale status --json` must say `Running` with a MagicDNS name, then
@@ -814,16 +823,32 @@ The daemon is a remote shell. One auth or Origin bug means remote code execution
     reused; anything else (another handler or target, a TCP forward, Funnel) is refused with a hint to pick
     another port. `public_url` is set from the MagicDNS name only when it was empty. A failure rolls back what
     this call did.
-  - `tailscale` runs as an argument list with a 20 s limit (killed after), found on `PATH` or at
+  - `tailscale` runs as an argument list with a 20 s limit (killed and reaped through its own handle, so
+    never a reused pid), found on `PATH` or at
     `[server] tailscale`; missing, logged out or failing gives a clear message and changes nothing. Its
     output reaches clients only as one cleaned line of at most 300 characters.
   - What perch set up is recorded in `remote-<env>.json` (0600, next to `devices.toml`): the `listen` and
-    `public_url` it wrote and the serve port and target. Disabling undoes only those, and only while they still
-    hold: `serve --https=PORT off` runs only when the port still proxies perch's own target, and a `listen` or
-    `public_url` that was there before (or was changed since) stays. Disabling stops the listener unless
-    `listen` is still configured, and detaches every paired device's session.
+    `public_url` it wrote and the serve port and target. The serve record is written before `tailscale serve`
+    runs and dropped only when the port then shows something else, so a serve that applied and still failed or
+    timed out is turned off later too; `listen` and `public_url` are recorded only once enabling succeeded.
+    Disabling undoes only those, and only while they still hold: `serve --https=PORT off` runs only when the
+    port still proxies perch's own target, and a `listen` or `public_url` that was there before (or was
+    changed since) stays. Disabling stops the listener perch started (a listener from `listen` in
+    config.toml keeps running), drops the outstanding pairing code and detaches every paired device's
+    session. What stays reachable is listed in `still_reachable`, shown in Settings and by
+    `perch remote`: a configured `listen`, or a `tailscale serve` set up by hand that points at perch.
+    Paired devices reconnect through those; file transfers already running finish.
+  - While the daemon is down nothing perch set up points at the port: on exit it turns its recorded serve
+    off (the record stays) and the next start turns it back on on a background thread, unless the port now
+    serves something else (then the record goes). After a crash or `kill -9` the serve stays until the next
+    start; anything else of this user or another that binds the freed port meanwhile gets the tailnet's
+    requests, device tokens included.
   - `config.toml` is rewritten the way prefix + s saves it (comments are not kept), and only when it
-    parses: a broken file is refused, not overwritten.
+    parses: a broken file is refused, not overwritten. A TUI that still has the old settings open writes
+    them back on its next save. Every environment that reads the same config.toml shares `[server] listen`,
+    `remote` and `public_url`, while the record is per environment (`remote-<env>.json`): turning it on in
+    one makes another fail to bind that port at its next start (the error names the shared config), and
+    the other never removes values it did not write.
   - The auto-started local daemon never opens TCP: there `remote_set` says to run `perch serve`.
   - Pairing from Settings issues the same 5-minute, single-use code as `perch pair` (the design's "10
     minutes" is not used), with the QR matrix built by the daemon and drawn as SVG by the client.
