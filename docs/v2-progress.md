@@ -113,3 +113,4 @@ Step log for [v2-plan.md](v2-plan.md) / [v2-daemon.md](v2-daemon.md). Newest sta
 | Desktop device names (#92) | done | `2a6d04f`: the desktop shell marker selects an OS-based pairing label; browser labels and manual editing still work. Two label tests cover desktop and browser user agents | native desktop apps and real Safari |
 | Security review of #92 | done | no findings at `2a6d04f`; the label is display text and the pairing code still determines scope | - |
 | Security review of #94 | done | `10b653c`: no findings. Reviewed Settings controls and confirmed existing daemon authorization for remote access, pairing and revocation. | |
+| Settings dialog layout (#94) | done | `10b653c`: up to 960 px wide, scrollable content, one X and Escape. Isolated Chromium at 1920, 1280 and 390 px. | Native desktop webviews and physical devices |
