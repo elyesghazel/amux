@@ -583,14 +583,33 @@ mod tests {
             })
         };
         assert!(png("192x192", "any") && png("512x512", "any") && png("512x512", "maskable"));
-        let mut files: Vec<&str> = icons.iter().map(|i| i["src"].as_str().unwrap()).collect();
-        files.push("/apple-touch-icon.png");
-        for src in files {
+        let mut files: Vec<(&str, &str)> = icons
+            .iter()
+            .map(|i| (i["src"].as_str().unwrap(), i["sizes"].as_str().unwrap()))
+            .collect();
+        files.push(("/apple-touch-icon.png", "180x180"));
+        for (src, sizes) in files {
             let data = std::fs::read(public.join(src.trim_start_matches('/'))).unwrap();
-            if src.ends_with(".png") {
-                assert_eq!(&data[..8], b"\x89PNG\r\n\x1a\n", "{src}");
-                assert_eq!(content_type(src), "image/png");
+            if !src.ends_with(".png") {
+                continue;
             }
+            assert_eq!(&data[..8], b"\x89PNG\r\n\x1a\n", "{src}");
+            assert_eq!(content_type(src), "image/png");
+            // IHDR holds the size the manifest claims; no text or EXIF chunks.
+            let width = u32::from_be_bytes(data[16..20].try_into().unwrap());
+            let height = u32::from_be_bytes(data[20..24].try_into().unwrap());
+            assert_eq!(format!("{width}x{height}"), sizes, "{src}");
+            let mut at = 8;
+            while at + 8 <= data.len() {
+                let len = u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+                let kind = &data[at + 4..at + 8];
+                assert!(
+                    ![&b"tEXt"[..], b"iTXt", b"zTXt", b"eXIf", b"tIME"].contains(&kind),
+                    "{src} carries metadata"
+                );
+                at += 12 + len;
+            }
+            assert_eq!(at, data.len(), "{src} has bytes after its last chunk");
         }
     }
 
