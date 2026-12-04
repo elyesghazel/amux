@@ -1262,6 +1262,8 @@ impl AgentPane {
     /// Stop the process and every tool it started.
     pub fn kill(&mut self) {
         self.memory.drop_candidate();
+        // A restarted or replaced process starts no room turn (#36).
+        self.room = None;
         if let Some(mut proc) = self.proc.take() {
             let pid = proc.child.id() as libc::pid_t;
             unsafe { libc::killpg(pid, libc::SIGTERM) };

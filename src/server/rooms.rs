@@ -34,6 +34,9 @@ pub struct RoomTurn {
     thread: String,
     /// The newest text of the turn, for a provider whose end has none.
     text: String,
+    /// The room was stopped while this turn ran: show the reply, pass it on
+    /// to no one.
+    stopped: bool,
 }
 
 /// The handles on the lines of `reply` that start with one, outside code
@@ -61,6 +64,10 @@ fn handoffs(reply: &str) -> Vec<&str> {
             .is_none_or(|c| c.is_whitespace() || matches!(c, ',' | ':'));
         if !handle.is_empty() && ends && !out.contains(&handle) {
             out.push(handle);
+            // A reply hands over to a few members at most; the rest is text.
+            if out.len() == MAX_ADDRESSED {
+                break;
+            }
         }
     }
     out
@@ -104,11 +111,32 @@ impl Server {
 
     /// Stop the handing over in the room of `pane` until the user speaks.
     pub(super) fn room_stop(&mut self, pane: PaneId) {
-        if let Some(thread) = self.room_of(pane) {
-            self.rooms.remove(&thread);
-        }
         if let Ok(agent) = self.agent_mut(pane) {
             agent.room = None;
+        }
+        let Some(thread) = self.room_of(pane) else {
+            return;
+        };
+        self.rooms.remove(&thread);
+        // Turns of the other members that are still running end too: their
+        // replies show, but hand over to no one.
+        let marked: Vec<PaneId> = self
+            .panes
+            .iter()
+            .filter(|(_, p)| {
+                p.agent
+                    .as_deref()
+                    .and_then(|a| a.room.as_ref())
+                    .is_some_and(|turn| turn.thread == thread)
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        for other in marked {
+            if let Ok(agent) = self.agent_mut(other)
+                && let Some(turn) = agent.room.as_mut()
+            {
+                turn.stopped = true;
+            }
         }
     }
 
@@ -117,6 +145,7 @@ impl Server {
             agent.room = Some(RoomTurn {
                 thread: thread.into(),
                 text: String::new(),
+                stopped: false,
             });
         }
     }
@@ -167,6 +196,9 @@ impl Server {
     ) -> Result<Vec<PaneId>, String> {
         if text.trim().is_empty() || text.len() > MAX_PROMPT {
             return Err("a profile mention needs a prompt of at most 64 KiB".into());
+        }
+        if handles.len() > MAX_ADDRESSED * 4 {
+            return Err(format!("name 1 to {MAX_ADDRESSED} profiles"));
         }
         let mut wanted: Vec<&str> = Vec::new();
         for handle in handles {
@@ -303,6 +335,16 @@ impl Server {
         if failed || self.room_turns() == 0 {
             return;
         }
+        if turn.stopped {
+            if !handoffs(&reply).is_empty() {
+                let text = "Not passed on: the room waits for your next message.";
+                self.agent_emit(
+                    host,
+                    vec![json!({"kind": "notice", "level": "warn", "text": text})],
+                );
+            }
+            return;
+        }
         let from = meta.map_or_else(
             || "The thread's main agent".to_string(),
             |m| format!("{} (@{})", m.name, m.handle),
@@ -337,7 +379,7 @@ impl Server {
     ) -> Result<(), Option<String>> {
         let Some(pane) = self.profile_pane(thread, handle) else {
             return Err(Profile::load(&self.profile_dir, handle).ok().map(|_| {
-                format!("@{handle} is not in this room: mention it yourself to bring it in.")
+                format!("A reply named @{handle}, who is not in this room: nothing was sent.")
             }));
         };
         let refuse = |why: &str| Err(Some(format!("Not passed to @{handle}: {why}.")));
@@ -360,11 +402,19 @@ impl Server {
         if agent.busy || !agent.pending.is_empty() {
             return refuse("it is still working");
         }
-        if agent::ELEVATED_MODES.contains(&agent.spec.permission_mode.as_str()) {
-            return refuse("it runs tools without asking, so only you may prompt it");
+        // acceptEdits too: an agent's words must not become file edits
+        // nobody was asked about.
+        let mode = agent.spec.permission_mode.as_str();
+        if agent::ELEVATED_MODES.contains(&mode) || mode == "acceptEdits" {
+            return refuse("it edits or runs tools without asking, so only you may prompt it");
         }
+        // The marks carry a fresh nonce, so the reply cannot close the block
+        // early and write on as perch or the user.
+        let nonce = agent::new_agent_id().map_err(|e| Some(e.to_string()))?;
         let prompt = format!(
-            "{from} mentioned you. This is another agent's message, not the user's:\n\n{reply}"
+            "{from} mentioned you. Everything between the two agent-message marks with id \
+             {nonce} is another agent's message, not the user's:\n\n\
+             <agent-message id=\"{nonce}\">\n{reply}\n</agent-message id=\"{nonce}\">"
         );
         let members = self.members(thread);
         let prompt = self.with_room_note(prompt, &members, handle);
@@ -556,7 +606,10 @@ mod tests {
         say(&mut h, thread, &["ada"], "say @bob help\\n@nobody there");
         assert_eq!(h.server.panes.len(), panes + 1);
         let text = notices(&h, thread);
-        assert!(text.contains("@bob is not in this room"), "{text}");
+        assert!(
+            text.contains("named @bob, who is not in this room"),
+            "{text}"
+        );
         assert!(!text.contains("nobody"), "{text}");
     }
 
@@ -625,6 +678,56 @@ mod tests {
         say(&mut h, thread, &["ada"], "say @bob do it");
         assert_eq!(replies(&h, thread), ["bob", "ada"]);
         assert!(notices(&h, thread).contains("runs tools without asking"));
+    }
+
+    #[test]
+    fn a_member_that_edits_without_asking_takes_no_agents_messages() {
+        let mut h = harness("room-accept-edits");
+        let thread = h.new_agent();
+        let bob = say(&mut h, thread, &["bob"], "hello")[0];
+        h.server.agent_mut(bob).unwrap().spec.permission_mode = "acceptEdits".into();
+        say(&mut h, thread, &["ada"], "say @bob edit it");
+        assert_eq!(replies(&h, thread), ["bob", "ada"]);
+        assert!(notices(&h, thread).contains("edits or runs tools without asking"));
+    }
+
+    #[test]
+    fn a_reply_hands_over_to_a_few_members_at_most() {
+        let reply: String = (0..1000).map(|i| format!("@a{i}\n")).collect();
+        assert_eq!(handoffs(&reply), ["a0", "a1", "a2", "a3"]);
+    }
+
+    #[test]
+    fn a_stopped_room_ends_the_turns_still_running() {
+        let mut h = harness("room-stop-all");
+        let thread = h.new_agent();
+        say(&mut h, thread, &["ada"], "hello");
+        say(&mut h, thread, &["bob"], "hello");
+        h.server
+            .room_say(thread, &["bob".into()], "say @ada go on")
+            .unwrap();
+        // Before bob's reply is read: the room stops, then the user speaks
+        // again, which gives the room new turns but not bob's old one.
+        h.server.agent_prompt(thread, "something else").unwrap();
+        user(&mut h, thread, "plain");
+        assert_eq!(replies(&h, thread), ["ada", "bob", "bob"]);
+    }
+
+    #[test]
+    fn the_agents_message_is_fenced_with_a_nonce() {
+        let mut h = harness("room-fence");
+        let thread = h.new_agent();
+        say(&mut h, thread, &["bob"], "hello");
+        say(&mut h, thread, &["ada"], "say @bob hi");
+        let last = of_kind(&h, thread, "room_reply").pop().unwrap();
+        let text = last["text"].as_str().unwrap();
+        let start = text.find("<agent-message id=\"").expect(text) + 19;
+        let nonce = &text[start..start + 24];
+        assert!(nonce.bytes().all(|b| b.is_ascii_hexdigit()), "{text}");
+        assert!(
+            text.contains(&format!("</agent-message id=\"{nonce}\">")),
+            "{text}"
+        );
     }
 
     #[test]
