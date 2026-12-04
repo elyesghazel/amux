@@ -165,6 +165,11 @@ impl<C: Clock> PairingStore<C> {
         Ok(String::from_utf8(code.to_vec()).expect("pairing alphabet is ASCII"))
     }
 
+    /// Drop the outstanding code, if any.
+    pub fn cancel(&mut self) {
+        self.pending = None;
+    }
+
     /// Redeem the outstanding code. Each code allows `MAX_CODE_MISSES` wrong
     /// guesses, then stays invalid until a new one is issued, so junk requests
     /// cost one reissue rather than locking pairing out.

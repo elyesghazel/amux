@@ -72,6 +72,8 @@ struct Inner {
     listener: Option<Listener>,
     method: Option<RemoteMethod>,
     setup: Setup,
+    /// What turning off left reachable because perch did not set it up.
+    kept: Vec<String>,
     /// The config the daemon started with, for a config.toml that is missing.
     base: Config,
 }
@@ -109,6 +111,7 @@ impl RemoteAccess {
                 listener: None,
                 method: cfg.server.remote,
                 setup,
+                kept: Vec::new(),
                 base: cfg.clone(),
             }),
         }
@@ -228,13 +231,26 @@ impl RemoteAccess {
 
     fn status_locked(&self, inner: &Inner, caller: &Caller) -> Value {
         let listening = inner.listener.is_some();
+        let enabled = listening && inner.method.is_some();
         let tailscale = match Tailscale::find(inner.base.server.tailscale.as_deref()) {
             Ok(_) => json!({"found": true}),
             Err(error) => json!({"found": false, "error": format!("{error:#}")}),
         };
+        // Off, yet still reachable: say so rather than show a plain "off".
+        let mut still = Vec::new();
+        if !enabled {
+            if let (true, Some(addr)) = (listening, self.remote.addr()) {
+                still.push(format!(
+                    "perch still listens on {addr}: [server] listen is set in config.toml \
+                     (remove it there and restart perch to stop)"
+                ));
+            }
+            still.extend(inner.kept.iter().cloned());
+        }
         json!({
             "ok": true,
-            "enabled": listening && inner.method.is_some(),
+            "enabled": enabled,
+            "still_reachable": still,
             "method": inner.method,
             "listening": listening,
             "listen": self.remote.addr().map(|addr| addr.to_string()),
@@ -295,18 +311,36 @@ impl RemoteAccess {
             }
         };
         let mut public_url = cfg.server.public_url.clone();
+        let mut wrote_url = None;
         if method == RemoteMethod::Tailscale {
             let tailscale = Tailscale::find(cfg.server.tailscale.as_deref())?;
             let (_, name) = tailscale.status()?;
             let port = cfg.server.tailscale_https_port;
             let target = format!("http://{addr}");
+            // A serve perch recorded for another port or listener goes first.
+            if inner
+                .setup
+                .serve
+                .as_ref()
+                .is_some_and(|serve| serve.port != port || serve.target != target)
+            {
+                self.serve_off(inner, cfg)?;
+            }
             match tailscale.port(port)? {
                 Port::Free => {
-                    tailscale.serve(port, &target)?;
+                    // Written down first: `serve` may apply and still fail or
+                    // time out, and turning off must find it then too.
                     inner.setup.serve = Some(Serve {
                         port,
                         target: target.clone(),
                     });
+                    self.save_state(&inner.setup)?;
+                    if let Err(error) = tailscale.serve(port, &target) {
+                        if matches!(tailscale.port(port), Ok(now) if now != Port::Proxies(target)) {
+                            inner.setup.serve = None;
+                        }
+                        return Err(error);
+                    }
                 }
                 Port::Proxies(current) if current == target => {}
                 _ => bail!(
@@ -319,32 +353,58 @@ impl RemoteAccess {
                     443 => format!("https://{name}"),
                     port => format!("https://{name}:{port}"),
                 };
-                inner.setup.public_url = Some(url.clone());
+                wrote_url = Some(url.clone());
                 public_url = Some(url);
             }
         }
+        let mut wrote_listen = None;
         if let Some(listener) = fresh {
-            if cfg.server.listen.is_none() {
-                let listen = addr.to_string();
-                inner.setup.listen = Some(listen.clone());
-                cfg.server.listen = Some(listen);
-            }
             if let Err(error) = self.start_locked(inner, listener, public_url.as_deref()) {
                 let _ = self.serve_off(inner, cfg);
                 return Err(error);
+            }
+            if cfg.server.listen.is_none() {
+                let listen = addr.to_string();
+                wrote_listen = Some(listen.clone());
+                cfg.server.listen = Some(listen);
             }
         } else {
             self.remote
                 .set_listener(Some((addr, public_url.as_deref())))?;
         }
+        // Recorded only now, so a failed enable leaves no record of values it
+        // never wrote to config.toml.
+        if wrote_listen.is_some() {
+            inner.setup.listen = wrote_listen;
+        }
+        if wrote_url.is_some() {
+            inner.setup.public_url = wrote_url;
+        }
         cfg.server.public_url = public_url;
         cfg.server.remote = Some(method);
         inner.method = Some(method);
+        inner.kept.clear();
         Ok(())
     }
 
     fn disable(&self, inner: &mut Inner, cfg: &mut Config) -> Result<()> {
+        let addr = self.remote.addr();
+        let ours = inner.setup.serve.as_ref().map(|serve| serve.port);
         self.serve_off(inner, cfg)?;
+        inner.kept.clear();
+        // A serve set up by hand that points at perch stays: say so.
+        let port = cfg.server.tailscale_https_port;
+        if let (Some(addr), true) = (addr, ours != Some(port))
+            && let Ok(tailscale) = Tailscale::find(cfg.server.tailscale.as_deref())
+            && tailscale.port(port).ok() == Some(Port::Proxies(format!("http://{addr}")))
+        {
+            inner.kept.push(format!(
+                "tailscale serve on HTTPS port {port} still points at perch: it was set up \
+                 outside perch, turn it off with `tailscale serve --https={port} off`"
+            ));
+        }
+        // A code issued while it was on can't be used to pair once it is off.
+        self.remote.cancel_code();
         if let Some(url) = inner.setup.public_url.take()
             && cfg.server.public_url.as_deref() == Some(url.as_str())
         {

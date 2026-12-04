@@ -321,6 +321,13 @@ impl Remote {
         }))
     }
 
+    /// Drop the outstanding pairing code (remote access was turned off).
+    pub fn cancel_code(&self) {
+        let mut devices = self.devices();
+        devices.store.cancel();
+        devices.label = None;
+    }
+
     pub fn list(&self) -> Value {
         let devices: Vec<Device> = self.devices().store.list().cloned().collect();
         json!({"ok": true, "devices": devices})
