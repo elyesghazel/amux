@@ -432,6 +432,8 @@ only that agent.
     pane) sends `text` to the profile's session of that thread: the open pane, else the closed one brought
     back (same agent id, history and `--resume`), else a new Claude pane in the thread's folder from the
     first Claude preset. The binding is `{thread: agent id, handle}` in `agents.profile` (store v8).
+    Open profile panes rejoin their host workspace on restart. A profile still in the archive must be
+    restored before a prompt.
     A closed profile session's row is kept after its 30 days of history are dropped; `agents purge --all`
     forgets it. `AgentMeta.profile?:{handle, name, avatar?}`.
   - `instructions` and `memory` go into a 0600 file in `<socket>.prompts/` (0700, emptied at daemon start), passed with

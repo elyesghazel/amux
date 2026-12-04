@@ -368,12 +368,12 @@ impl Store {
     }
 
     /// A closed agent is open again (#34): a restart brings it back.
-    pub fn reopen_agent(&mut self, agent: &str) {
+    pub fn reopen_profile(&mut self, agent: &str, links: &str) -> bool {
         let result = self.db.execute(
-            "UPDATE agents SET closed_ms = NULL WHERE id = ?1",
-            params![agent],
+            "UPDATE agents SET closed_ms = NULL, links = ?2 WHERE id = ?1 AND closed_ms IS NOT NULL",
+            params![agent, links],
         );
-        self.check("reopening an agent", result);
+        self.check("reopening a profile session", result) == Some(1)
     }
 
     pub fn set_mode(&mut self, agent: &str, mode: &str) {
@@ -616,11 +616,14 @@ impl Store {
         Ok(())
     }
 
-    /// Agents that were open when the daemon last stopped, oldest first.
+    /// Agents that were open when the daemon last stopped, host threads first.
     /// Preset environments are not stored (they may hold secrets); the caller
     /// takes them from the preset again.
     pub fn open_agents(&mut self) -> Vec<StoredAgent> {
-        self.load_agents("closed_ms IS NULL ORDER BY created_ms, id", &[])
+        self.load_agents(
+            "closed_ms IS NULL ORDER BY profile IS NOT NULL, created_ms, id",
+            &[],
+        )
     }
 
     /// The agents matching `filter`, a fixed clause of this file.

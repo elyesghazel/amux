@@ -399,9 +399,23 @@ impl Server {
         let rebuilt = self.rebuild_agent(stored, (rows, cols))?;
         let id = rebuilt.pane;
         let area = ratatui::layout::Rect::new(0, 0, cols + 2, rows + 2);
-        let archived = self.panes[&id].agent.as_ref().unwrap().links.archived;
+        let agent = self.panes[&id].agent.as_ref().unwrap();
+        let archived = agent.links.archived;
         if !archived {
-            self.add_workspace(id, None, area);
+            let host = agent.profile.as_ref().and_then(|binding| {
+                self.panes.iter().find_map(|(&pane, session)| {
+                    let thread = session.agent.as_ref()?;
+                    (thread.id == binding.thread).then_some(pane)
+                })
+            });
+            if let Some((host, workspace)) =
+                host.and_then(|host| self.ws_of(host).map(|workspace| (host, workspace)))
+            {
+                self.panes.get_mut(&id).unwrap().parent = Some(host);
+                self.continue_split(workspace, host, id);
+            } else {
+                self.add_workspace(id, None, area);
+            }
             if self.focused.is_none() {
                 self.focused = Some(id);
             }

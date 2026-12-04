@@ -268,7 +268,7 @@ impl Server {
         if text.trim().is_empty() || text.len() > MAX_PROMPT {
             return Err("a profile mention needs a prompt of at most 64 KiB".into());
         }
-        let host = self.agent_mut(thread)?;
+        let host = self.active_agent_mut(thread)?;
         if host.profile.is_some() {
             return Err("mention profiles from the main thread in the workspace".into());
         }
@@ -364,8 +364,20 @@ impl Server {
         };
         let agent = stored.id.clone();
         let rebuilt = self.rebuild_agent(stored, size)?;
-        if let Some(store) = self.store.as_mut() {
-            store.reopen_agent(&agent);
+        let active_ms = self.wall_ms();
+        let state = &mut self.agent_mut(rebuilt.pane)?.links;
+        state.archived = false;
+        state.settled = false;
+        state.last_activity_ms = Some(active_ms);
+        let links = serde_json::to_string(state).ok();
+        let saved = self
+            .store
+            .as_mut()
+            .zip(links)
+            .is_some_and(|(store, links)| store.reopen_profile(&agent, &links));
+        if !saved {
+            self.panes.remove(&rebuilt.pane);
+            return Err("the profile session could not be reopened in the store".into());
         }
         self.agent_emit(rebuilt.pane, rebuilt.notes);
         Ok(Some(rebuilt.pane))
@@ -379,7 +391,7 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::proto::{Command, Request};
+    use crate::proto::{Command, Request, ThreadAction};
     use crate::server::agent_panes::tests::Harness;
     use crate::server::store::Store;
 
@@ -547,6 +559,8 @@ memory = "Tabs, not spaces."
         };
         let (thread, pane) = (find(&h, false), find(&h, true));
         assert_eq!(h.server.panes[&pane].label.as_deref(), Some("Reviewer"));
+        assert_eq!(h.server.ws_of(thread), h.server.ws_of(pane));
+        assert_eq!(h.server.panes[&pane].parent, Some(thread));
         assert_eq!(mention(&mut h, thread, "after").unwrap(), pane);
         let argv = launches(&h).pop().unwrap();
         assert!(resumes(&argv, &session_id), "{argv:?}");
@@ -651,6 +665,37 @@ memory = "Tabs, not spaces."
             .count();
         assert_eq!(users, 1);
         assert_eq!(mention(&mut h, thread, "outside").unwrap(), pane);
+    }
+
+    #[test]
+    fn a_profile_in_the_archive_keeps_its_session_when_closed_and_mentioned() {
+        let mut h = harness("profile-archive");
+        let thread = h.new_agent();
+        let pane = mention(&mut h, thread, "first").unwrap();
+        let original = session(&h, pane);
+        let agent_id = h.server.panes[&pane].agent.as_ref().unwrap().id.clone();
+        h.server
+            .thread_action(pane, &agent_id, ThreadAction::Archive)
+            .unwrap();
+        assert!(h.server.ws_of(pane).is_none());
+        let error = h
+            .server
+            .profile_mention(thread, "reviewer".into(), "wait")
+            .unwrap_err();
+        assert!(error.contains("restore the archived thread"), "{error}");
+        assert_eq!(launches(&h).len(), 1);
+        h.server.command(0, Command::Close { pane }).unwrap();
+        let reopened = mention(&mut h, thread, "back").unwrap();
+        assert_eq!(h.server.ws_of(reopened), h.server.ws_of(thread));
+        assert_eq!(session(&h, reopened), original);
+        let h = h.restart();
+        let pane = h
+            .server
+            .panes
+            .values()
+            .find(|p| p.agent.as_ref().is_some_and(|a| a.id == agent_id))
+            .unwrap();
+        assert!(!pane.agent.as_ref().unwrap().links.archived);
     }
 
     #[test]
