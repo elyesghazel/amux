@@ -789,17 +789,16 @@ fn proxied(name: &str) -> bool {
         )
 }
 
-/// Whether a direct loopback TCP peer is a program of this user on this
-/// machine outside every pane (#64): its socket is found in /proc/net/tcp
-/// under this uid, and every process holding it is outside the panes. Fails
-/// closed.
+/// Check the actual loopback socket even when the request claims to be
+/// proxied. A socket of another uid (such as the system Tailscale service)
+/// is outside this daemon's panes and has no local control privileges.
 #[cfg(target_os = "linux")]
-fn tcp_peer_local(tcp: &TcpPeer, shared: &Shared) -> Result<(), &'static str> {
+fn tcp_peer_owner(tcp: &TcpPeer, shared: &Shared) -> Result<bool, &'static str> {
     let Some((uid, inode)) = super::peer::tcp_socket(tcp.peer, tcp.local) else {
         return Err(remote_access::NOT_LOCAL);
     };
     if uid != ipc::uid() {
-        return Err(remote_access::NOT_LOCAL);
+        return Ok(false);
     }
     let pids = super::peer::socket_owners(inode);
     if pids.is_empty() {
@@ -818,8 +817,15 @@ fn tcp_peer_local(tcp: &TcpPeer, shared: &Shared) -> Result<(), &'static str> {
         .any(|pid| descends_from_pane(*pid, &panes, daemon))
     {
         true => Err(remote_access::IN_PANE),
-        false => Ok(()),
+        false => Ok(true),
     }
+}
+
+#[cfg(target_os = "linux")]
+fn tcp_peer_local(tcp: &TcpPeer, shared: &Shared) -> Result<(), &'static str> {
+    tcp_peer_owner(tcp, shared)?
+        .then_some(())
+        .ok_or(remote_access::NOT_LOCAL)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -923,8 +929,7 @@ struct Session<'a> {
     hello_auth: Option<HelloAuth<'a>>,
     /// The TCP session budget this connection holds while it lives.
     slot: Option<SessionSlot>,
-    /// A local peer inside a pane (see `peer_in_pane`). TCP peers can't be
-    /// traced to a process and need a device token instead.
+    /// A Linux peer inside a pane, or one whose socket owner could not be verified.
     in_pane: bool,
     /// A TCP peer: whether it may change remote access is found out on its
     /// first such request (#64).
@@ -1022,6 +1027,12 @@ fn websocket(
             message: format!("daemon protocol {PROTOCOL_VERSION}, client protocol {proto}"),
         })?)?;
         return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if session.scope == Scope::Full
+        && let Some(tcp) = &session.tcp
+    {
+        session.in_pane = tcp_peer_owner(tcp, shared).is_err();
     }
 
     stream(&socket).set_write_timeout(Some(CLIENT_TIMEOUT))?;
@@ -1152,4 +1163,47 @@ fn reject_view(socket: &mut Socket, message: &ClientMsg) -> Result<()> {
     };
     socket.send(transport::text_frame(&reply)?)?;
     Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_tcp_caller_checks_use_the_socket_for_proxied_hosts_too() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, peer) = listener.accept().unwrap();
+        let tcp = TcpPeer {
+            local: server.local_addr().unwrap(),
+            peer,
+            direct: false,
+        };
+        let (events, rx) = mpsc::sync_channel(2);
+        let shared = Shared {
+            events,
+            ids: Arc::default(),
+            access: None,
+            files: Arc::new(Files::new(&crate::config::ServerConfig::default())),
+        };
+        let actor = thread::spawn(move || {
+            for panes in [Vec::new(), vec![std::process::id()]] {
+                let ServerEvent::PanePids(reply) = rx.recv().unwrap() else {
+                    panic!("expected pane lookup");
+                };
+                reply.send(panes).unwrap();
+            }
+        });
+        assert_eq!(tcp_peer_owner(&tcp, &shared), Ok(true));
+        assert_eq!(tcp_peer_owner(&tcp, &shared), Err(remote_access::IN_PANE));
+        actor.join().unwrap();
+        let unverified = TcpPeer {
+            peer: "127.0.0.1:0".parse().unwrap(),
+            ..tcp
+        };
+        assert_eq!(
+            tcp_peer_owner(&unverified, &shared),
+            Err(remote_access::NOT_LOCAL)
+        );
+    }
 }
