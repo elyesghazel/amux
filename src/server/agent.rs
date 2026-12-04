@@ -513,8 +513,8 @@ impl AgentPane {
         for (key, value) in self.spec.env.iter().chain(env) {
             command.env(key, value);
         }
-        let mut child = command
-            .spawn()
+        // Its own session: the orphan reaper must leave it to `reap`.
+        let mut child = super::reaper::own(|| command.spawn(), |c| Some(c.id()))
             .map_err(|e| format!("starting {}: {e}", argv[0]))?;
         self.generation += 1;
         let generation = self.generation;

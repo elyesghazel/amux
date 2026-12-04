@@ -210,9 +210,8 @@ impl Session {
         }
         cmd.env("PERCH_PANE_TOKEN", token.expose());
 
-        let child = pair
-            .slave
-            .spawn_command(cmd)
+        // A session leader: the orphan reaper must leave it to `reap`.
+        let child = super::reaper::own(|| pair.slave.spawn_command(cmd), |c| c.process_id())
             .with_context(|| format!("starting {:?}", spec.command))?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader()?;

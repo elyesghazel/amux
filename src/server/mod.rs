@@ -9,6 +9,7 @@ mod cron;
 mod files;
 mod handoff;
 mod listen;
+mod reaper;
 mod remote;
 mod resume;
 mod schedules;
@@ -113,6 +114,14 @@ fn serve_at(
     };
     ipc::ensure_socket_dir(&socket)?;
     let lifetime_lock = ipc::lock(&socket.with_extension("serve.lock"), true)?;
+    // Before any pane starts: orphans of pane processes come back to the
+    // daemon, so the pane check still sees a process that detached (#68).
+    if let Err(error) = reaper::enable() {
+        eprintln!(
+            "perch: not a child subreaper ({error}): a process that detaches from a pane \
+             with setsid is no longer seen as inside it"
+        );
+    }
     let tcp = match tcp {
         Some((addr, devices)) => {
             let listener = TcpListener::bind(addr).with_context(|| format!("binding {addr}"))?;

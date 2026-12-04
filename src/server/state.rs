@@ -1269,7 +1269,7 @@ fn run_notification(mut command: ProcessCommand, timeout: Duration) -> io::Resul
             Ok(())
         });
     }
-    let mut child = command.spawn()?;
+    let mut child = super::reaper::own(|| command.spawn(), |c| Some(c.id()))?;
     let deadline = Instant::now() + timeout;
     loop {
         if let Some(status) = child.try_wait()? {
