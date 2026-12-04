@@ -16,6 +16,8 @@
 mod http;
 mod oauth;
 mod rpc;
+#[cfg(test)]
+mod tests;
 
 use std::io::Read;
 use std::net::SocketAddr;
