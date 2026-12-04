@@ -5,7 +5,7 @@
 // sent only when the person presses Send.
 
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
-import { homeSendAction, homeStartError } from "./home-send";
+import { type HomeModeChoice, homeSendAction, homeStartError, modeForHome } from "./home-send";
 import { Icon, Logo, ProviderMark } from "./icons";
 import { appended, dictationPrefs } from "./dictation";
 import { DictationPanel, MicButton, useDictation, useDictationKeys } from "./dictate";
@@ -71,14 +71,17 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
   );
   const [provider, setProvider] = useState<"claude" | "codex">(draft?.provider ?? "claude");
   // Auto and Bypass are not in a draft's mode: the person picks them again.
-  const [mode, setMode] = useState<string | null>(draft?.mode ?? null);
+  const [modeChoice, setModeChoice] = useState<HomeModeChoice | null>(() =>
+    draft?.mode ? { mode: draft.mode, provider: draft.provider, cwd: draft.cwd } : null,
+  );
+  const cwd = folder?.path ?? null;
+  const mode = modeForHome(modeChoice, provider, cwd);
   const model = draft && provider === draft.provider ? draft.model : null;
   const [open, setOpen] = useState<"folder" | "model" | null>(null);
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const box = useRef<HTMLTextAreaElement>(null);
-  const chosen = folder ?? folders[0] ?? null;
 
   // A brief can open by itself when it is ready: it takes no focus then, so
   // keys meant for something else don't land in it.
@@ -96,12 +99,7 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
     autoSend.current = dictationPrefs.get().send && !draft && mode !== "auto" && mode !== BYPASS;
   });
   const dictationKey = useDictationKeys(dictation);
-  const sendAction = homeSendAction(text, chosen?.path, busy || dictation.active);
-  // The folder shown when dictation began is the one it is for, also if the
-  // list of recent folders moves meanwhile.
-  useEffect(() => {
-    if (dictation.active && !folder && chosen) setFolder(chosen);
-  }, [dictation.active]);
+  const sendAction = homeSendAction(text, cwd, busy || dictation.active);
   useEffect(() => {
     if (!dictated || !autoSend.current) return;
     autoSend.current = false;
@@ -136,14 +134,14 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
       setText("");
       setDictated(false);
       // A picked mode is for one start: the next one asks again.
-      setMode(null);
+      setModeChoice(null);
     }
   }
 
   // Bypass was confirmed for one folder: another folder starts over.
   function pickFolder(next: Folder) {
     setError(null);
-    if (next.path !== chosen?.path) setMode(null);
+    if (next.path !== folder?.path) setModeChoice(null);
     setFolder(next);
   }
 
@@ -213,14 +211,14 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
               className="chip"
               aria-expanded={open === "folder"}
               onClick={() => setOpen(open === "folder" ? null : "folder")}
-              title={chosen?.path ?? "Pick a folder for the agent"}
+              title={folder?.path ?? "Pick a folder for the agent"}
             >
               <Icon name="folder" />
-              <b>{chosen ? basename(chosen.path) : "Pick a folder"}</b>
-              {chosen?.branch && (
+              <b>{folder ? basename(folder.path) : "Pick a folder"}</b>
+              {folder?.branch && (
                 <span className="mono faint chip-branch">
                   <Icon name="branch" />
-                  {chosen.branch}
+                  {folder.branch}
                 </span>
               )}
               <Icon name="chevDown" className="cv" />
@@ -237,13 +235,15 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
               <Icon name="chevDown" className="cv" />
             </button>
             <ModePicker
+              key={`${provider}:${cwd ?? ""}`}
               provider={provider}
               mode={mode ?? "default"}
               variant="chip"
               below
-              cwd={chosen?.path ?? null}
+              disabled={!folder}
+              cwd={cwd}
               onPick={async (picked) => {
-                setMode(picked);
+                setModeChoice({ mode: picked, provider, cwd });
                 return null;
               }}
             />
@@ -253,7 +253,7 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
               type="button"
               className="send"
               aria-label="Send"
-              title={!chosen ? "Pick a folder before sending" : draft ? "Send (Ctrl+Enter)" : "Send (Enter)"}
+              title={!folder ? "Pick a folder before sending" : draft ? "Send (Ctrl+Enter)" : "Send (Enter)"}
               disabled={sendAction.kind === "disabled"}
               onClick={() => void send()}
             >
@@ -285,6 +285,12 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
                   onChange={(e) => setTyped(e.target.value)}
                   placeholder={`A folder on ${env}, e.g. /srv/app`}
                   aria-label="Folder path"
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      setOpen(null);
+                      box.current?.focus();
+                    }
+                  }}
                   autoFocus
                 />
               </form>
@@ -294,7 +300,7 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
                   key={f.path}
                   type="button"
                   role="option"
-                  aria-selected={f.path === chosen?.path}
+                  aria-selected={f.path === folder?.path}
                   className="pop-o"
                   onClick={() => {
                     pickFolder(f);
@@ -304,7 +310,7 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
                   <Icon name="folder" />
                   {basename(f.path)}
                   <span className="r mono faint">{shortPath(f.path)}</span>
-                  {f.path === chosen?.path && <Icon name="check" className="ok" />}
+                  {f.path === folder?.path && <Icon name="check" className="ok" />}
                 </button>
               ))}
             </div>
@@ -320,7 +326,7 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
                   className="pop-o"
                   onClick={() => {
                     setProvider(p.id);
-                    if (p.id !== provider) setMode(null);
+                    if (p.id !== provider) setModeChoice(null);
                     setOpen(null);
                   }}
                 >

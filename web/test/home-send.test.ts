@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { homeSendAction, homeStartError } from "../src/home-send.ts";
+import { homeSendAction, homeStartError, modeForHome } from "../src/home-send.ts";
 
 test("the home composer asks for a folder before sending a draft", () => {
   const draft = " Check the readme. ";
-  assert.deepEqual(homeSendAction(draft, undefined, false), { kind: "pick-folder" });
+  assert.deepEqual(homeSendAction(draft, null, false), { kind: "pick-folder" });
   assert.deepEqual(homeSendAction(draft, "/srv/project", false), {
     kind: "send",
     cwd: "/srv/project",
     prompt: "Check the readme.",
   });
   assert.deepEqual(homeSendAction("  ", "/srv/project", false), { kind: "disabled" });
-  assert.deepEqual(homeSendAction(draft, undefined, true), { kind: "disabled" });
+  assert.deepEqual(homeSendAction(draft, null, true), { kind: "disabled" });
 });
 
 test("folder refusals tell the user how to retry and preserve other errors", () => {
@@ -21,7 +21,15 @@ test("folder refusals tell the user how to retry and preserve other errors", () 
   );
   assert.equal(
     homeStartError("/srv/missing is not a folder; the agent was not started"),
-    "The selected folder is unavailable. Choose an existing folder on the daemon and send again.",
+    "The selected folder is unavailable. Choose an existing folder on the connected machine and send again.",
   );
   assert.equal(homeStartError("This device is read-only."), "This device is read-only.");
+});
+
+test("a Bypass choice belongs to the provider and folder shown for confirmation", () => {
+  const choice = { mode: "bypassPermissions", provider: "claude", cwd: "/srv/staging" };
+  assert.equal(modeForHome(choice, "claude", "/srv/staging"), "bypassPermissions");
+  assert.equal(modeForHome(choice, "claude", "/srv/production"), null);
+  assert.equal(modeForHome(choice, "claude", null), null);
+  assert.equal(modeForHome(choice, "codex", "/srv/staging"), null);
 });
