@@ -431,9 +431,15 @@ async function subscribePush(request: Ask, key: string): Promise<string | null> 
   if ((await Notification.requestPermission()) !== "granted") return "Notifications are blocked in this browser.";
   const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
   await navigator.serviceWorker.ready;
-  const sub =
-    (await reg.pushManager.getSubscription()) ??
-    (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(key) }));
+  const want = bytes(key);
+  let sub = await reg.pushManager.getSubscription();
+  // A subscription made for an older key of the daemon gets every push refused.
+  const had = sub?.options.applicationServerKey;
+  if (sub && (!had || new Uint8Array(had).join() !== want.join())) {
+    await sub.unsubscribe().catch(() => undefined);
+    sub = null;
+  }
+  sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: want });
   const json = sub.toJSON();
   const p256dh = json.keys?.p256dh;
   const auth = json.keys?.auth;
