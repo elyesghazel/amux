@@ -1,0 +1,40 @@
+ ◯ perch   app / app   ⎇ fix-tests  /srv/app                                                                 C-b ? keys
+ + New agent  C-b o        │╭ ⠋ parser fix · Claude  Ask  ───────────────╮╭ shell ──────────────── /srv/app  fix-tests ╮
+                           ││› Fix the failing parser test               ││                                            │
+ ▾ app                     ││                                            ││                                            │
+▌  ⠋ app ⎇ fix-tests       ││Plan                                        ││                                            │
+   ⠋ parser fix            ││                                            ││                                            │
+   ⠋ shell                 ││The test fails on empty input:              ││                                            │
+                           ││                                            ││                                            │
+                           ││• read parse.rs                             ││                                            │
+                           ││• fix the guard                             ││                                            │
+                           ││                                            ││                                            │
+                           ││ rust                                       ││                                            │
+                           ││ if input.is_empty() { return None; }       ││                                            │
+                           ╭ Turn on Bypass ────────────────────────────────────────────────╮                          │
+                           │⚠ Turn on Bypass for Claude?                                    │                          │
+                           │                                                                │                          │
+                           │Claude will run every tool without asking: shell commands, file │                          │
+                           │writes and deletes, network, git push. Nothing reaches your     │                          │
+                           │inbox until it stops.                                           │                          │
+                           │                                                                │                          │
+                           │• Only this thread, in /srv/app                                 │                          │
+                           │• A red bypass badge stays on the pane and in the sidebar       │                          │
+                           │• Switch back any time from the badge, or Shift+Tab             │                          │
+                           │                                                                │                          │
+                           │shift+b Turn on Bypass    any other key cancels                 │                          │
+                           │                                                                │                          │
+                           ╰────────────────────────────────────────────────────────────────╯                          │
+                           ││                                            ││                                            │
+                           ││                                            ││                                            │
+                           ││                                            ││                                            │
+                           ││                                            ││                                            │
+                           ││                                            ││                                            │
+                           ││                                            ││                                            │
+                           ││                                            ││                                            │
+                           ││                                            ││                                            │
+                           ││────────────────────────────────────────────││                                            │
+                           ││› Message claude                            ││                                            │
+                           ││ Ask  enter send shift+tab mode ↑ tools C-b ││                                            │
+ C-b b hide · ? keys       │╰────────────────────────────────────────────╯╰────────────────────────────────────────────╯
+ ● devbox                                                                                 ⠋ 1  ● 0 need you  ✓ 0  12:00

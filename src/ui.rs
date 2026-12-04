@@ -23,6 +23,9 @@ fn secs(app: &App) -> f32 {
 }
 
 fn spinner(app: &App) -> &'static str {
+    if app.now_ms.is_some() {
+        return SPINNER[0];
+    }
     SPINNER[((secs(app) * 12.0) as usize) % SPINNER.len()]
 }
 
@@ -640,32 +643,38 @@ fn draw_agent_pane(f: &mut Frame, app: &App, p: &PaneView, rect: Rect) {
         None => pal.border,
     };
     let (icon, ist) = agent_icon(app, p);
+    let meter = chat::meter(meta);
+    let chip = chat::mode_chip(&meta.provider, &meta.permission_mode, pal);
+    let provider = format!(" · {}", chat::provider_name(&meta.provider));
+    // The title gives way first, then the meter: the mode chip always shows.
+    let fixed = 8 + chip.width() + provider.len();
+    let meter = if fixed + meter.len() + 12 > rect.width as usize {
+        String::new()
+    } else {
+        meter
+    };
+    let title_w = (rect.width as usize)
+        .saturating_sub(fixed + meter.len() + 4)
+        .max(4);
     let mut title = vec![
         Span::raw(" "),
         Span::styled(format!("{icon} "), ist),
         Span::styled(
-            trunc(
-                &chat_clean(p.title()),
-                rect.width.saturating_sub(30) as usize / 2,
-            ),
+            trunc(&chat_clean(p.title()), title_w),
             if focused {
                 Style::default().fg(pal.text).add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(pal.text2)
             },
         ),
-        Span::styled(
-            format!(" · {}", chat::provider_name(&meta.provider)),
-            Style::default().fg(pal.muted),
-        ),
+        Span::styled(provider, Style::default().fg(pal.muted)),
         Span::raw(" "),
-        chat::mode_chip(&meta.provider, &meta.permission_mode, pal),
+        chip,
         Span::raw(" "),
     ];
     if app.is_zoomed(p.meta.id) {
         title.push(Span::styled("ZOOM ", Style::default().fg(pal.working)));
     }
-    let meter = chat::meter(meta);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(if p.meta.ring.is_some() {
@@ -1655,6 +1664,10 @@ fn draw_overlay(f: &mut Frame, app: &App) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "ui_snapshots.rs"]
+mod snapshots;
 
 #[cfg(test)]
 mod tests {

@@ -1,0 +1,40 @@
+ ◯ perch   devbox / New agent                                                                                C-b ? keys
+ + New agent  C-b o        │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │      What should an agent work on?
+                           │      It starts in the folder below. You can close the terminal, it keeps running on
+                           │      devbox.
+                           │
+                           │      ╭──────────────────────────────────────────────────────────────────────────────╮
+                           │      │Describe the task. Shift+Enter for a new line.                                │
+                           │      │                                                                              │
+                           │      │                                                                              │
+                           │      ╰──────────────────────────────────────────────────────────────────────────────╯
+                           │       ⌂ /srv/app   Claude default model    Ask
+                           │
+                           │      enter start  tab next field  shift+tab mode
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+ C-b b hide · ? keys       │
+ ● devbox                                                                                 ○ 0  ● 0 need you  ✓ 0  12:00

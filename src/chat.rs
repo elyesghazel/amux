@@ -597,8 +597,9 @@ pub fn render(
             ),
         ];
         if let Some(c) = current {
+            let used: usize = spans.iter().map(|s| s.width()).sum();
             spans.push(Span::styled(
-                format!(" · {}", crate::ui::trunc(&c, w.saturating_sub(24))),
+                format!(" · {}", crate::ui::trunc(&c, w.saturating_sub(used + 3))),
                 muted,
             ));
         }
@@ -640,7 +641,7 @@ fn boxed(
     let mut top = vec![Span::styled("╭─ ", st)];
     top.extend(title);
     top.push(Span::styled(
-        format!(" {}╮", "─".repeat(inner.saturating_sub(tw + 2))),
+        format!(" {}╮", "─".repeat(inner.saturating_sub(tw + 1))),
         st,
     ));
     let mut out = vec![Line::from(top)];
@@ -683,10 +684,14 @@ fn card(event: &Value, meta: Option<&AgentMeta>, ui: &ChatUi, cx: &Ctx) -> Vec<L
     } else {
         input.len().min(CARD_LINES)
     };
-    let mut body = vec![Line::from(Span::styled(
-        clean(&crate::server::summary(&tool, &event["input"])),
-        text.add_modifier(Modifier::BOLD),
-    ))];
+    // A command shows as its own lines; anything else gets a summary first.
+    let mut body = vec![];
+    if event["input"]["command"].as_str().is_none() {
+        body.push(Line::from(Span::styled(
+            clean(&crate::server::summary(&tool, &event["input"])),
+            text.add_modifier(Modifier::BOLD),
+        )));
+    }
     for l in &input[..shown] {
         body.push(Line::from(Span::styled(
             l.clone(),
