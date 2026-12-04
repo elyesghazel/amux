@@ -767,6 +767,7 @@ pub(super) fn is_async(req: &Request) -> bool {
             | Request::WorkspacePush { .. }
             | Request::WorkspacePr { .. }
             | Request::WorkspacePrCreate { .. }
+            | Request::AgentFiles { .. }
     )
 }
 
@@ -777,6 +778,7 @@ pub(super) fn in_pane_error(req: &Request) -> &'static str {
         Request::WorkspaceDiff { .. } | Request::DiffHunk { .. } | Request::DiffComment { .. } => {
             "the diff panel is for clients outside perch's panes"
         }
+        Request::AgentFiles { .. } => IN_PANE,
         Request::WorkspaceGit { .. }
         | Request::WorkspaceCommit { .. }
         | Request::WorkspacePush { .. }
@@ -948,6 +950,14 @@ impl Server {
                 base,
                 draft,
             } => self.start_workspace_pr_create(ws, title, body, base, draft, reply),
+            // The walk reads the disk, so it runs off the daemon's loop.
+            Request::AgentFiles { pane, query } => match self.agent_files_root(pane, &query) {
+                Ok(root) => self.worktree_job(reply, move || {
+                    let files = super::composer::search(&root, &query);
+                    Step::Diff(Ok(json!({ "ok": true, "files": files })))
+                }),
+                Err(e) => self.deliver(reply, Err(Refused::other(&e))),
+            },
             req => {
                 let v = self.request(req);
                 self.deliver(reply, Ok(v));

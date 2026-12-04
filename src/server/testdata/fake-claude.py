@@ -94,9 +94,13 @@ for line in sys.stdin:
         request = message["request"]
         if request["subtype"] == "initialize":
             out({"type": "control_response", "response": {"subtype": "success",
-                 "request_id": message["request_id"], "response": {}}})
+                 "request_id": message["request_id"], "response": {"commands": [
+                     {"name": "compact", "description": "Clear conversation history but keep a summary in context",
+                      "argumentHint": "<optional custom summarization instructions>"},
+                     {"name": "review", "description": "Review a pull request", "argumentHint": ""}]}}})
             out({"type": "system", "subtype": "init", "session_id": session,
-                 "model": "fake-model", "permissionMode": arg("--permission-mode")})
+                 "model": "fake-model", "permissionMode": arg("--permission-mode"),
+                 "slash_commands": ["compact", "review", "context"]})
         elif request["subtype"] == "get_context_usage":
             record({"context_request": request})
             out({"type": "control_response", "response": {"subtype": "success",
@@ -243,10 +247,12 @@ for line in sys.stdin:
                 "type": "tool_result", "tool_use_id": f"toolu_plan{len(todos)}",
                 "content": "Todos have been modified successfully."}]}})
             finish("planned")
-        elif text == "compact":
+        elif text == "compact" or text.startswith("/compact"):
+            # "/compact" is the user's command, as Claude Code runs it.
             out({"type": "system", "subtype": "compact_boundary", "session_id": session,
                  "uuid": str(uuid.uuid4()), "compact_metadata": {
-                     "trigger": "auto", "pre_tokens": 168000, "post_tokens": 31000}})
+                     "trigger": "manual" if text.startswith("/") else "auto",
+                     "pre_tokens": 168000, "post_tokens": 31000}})
             finish("compacted")
         elif text.startswith("flood "):
             # Many lines at once, as fast as perch takes them.

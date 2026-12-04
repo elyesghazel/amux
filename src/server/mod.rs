@@ -6,6 +6,7 @@ mod agent_panes;
 mod agents;
 mod claude;
 mod client;
+mod composer;
 mod connector;
 mod continuation;
 mod cron;
@@ -524,6 +525,8 @@ fn run(
 
 #[cfg(test)]
 mod acp_tests;
+#[cfg(test)]
+mod composer_tests;
 #[cfg(test)]
 mod model_tests;
 #[cfg(test)]

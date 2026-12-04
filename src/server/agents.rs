@@ -72,7 +72,9 @@ impl Server {
             | Request::Memory(_)
             | Request::RoomSay { .. }
             | Request::Profiles
-            | Request::PanePorts { .. } => (None, None),
+            | Request::PanePorts { .. }
+            | Request::AgentCommands { .. }
+            | Request::AgentFiles { .. } => (None, None),
         };
         if let Err(e) = self.verify_caller(from, token) {
             return err(e);
@@ -151,9 +153,9 @@ impl Server {
             | Request::WorkspaceCommit { .. }
             | Request::WorkspacePush { .. }
             | Request::WorkspacePr { .. }
-            | Request::WorkspacePrCreate { .. } => {
-                err("worktree requests go through Server::answer")
-            }
+            | Request::WorkspacePrCreate { .. }
+            | Request::AgentFiles { .. } => err("worktree requests go through Server::answer"),
+            Request::AgentCommands { pane } => self.agent_commands(pane),
             Request::DiffComment {
                 ws,
                 path,

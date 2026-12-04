@@ -1364,6 +1364,18 @@ pub enum Request {
     PanePorts {
         pane: PaneId,
     },
+    /// The slash commands agent pane `pane` offers (#82): name, description
+    /// and argument hint, as its provider reported them.
+    AgentCommands {
+        pane: PaneId,
+    },
+    /// Files and folders in agent pane `pane`'s folder that fit `query`
+    /// (#82), for `@path` in the composer. Names only, never contents.
+    AgentFiles {
+        pane: PaneId,
+        #[serde(default)]
+        query: String,
+    },
 }
 
 /// What `ProviderSet` changes; a field left out stays as it is.
@@ -1412,6 +1424,8 @@ impl Request {
                 | Request::RoomSay { .. }
                 | Request::Profiles
                 | Request::PanePorts { .. }
+                | Request::AgentCommands { .. }
+                | Request::AgentFiles { .. }
                 | Request::ScheduleSave { .. }
                 | Request::ScheduleDelete { .. }
                 | Request::ScheduleRun { .. }

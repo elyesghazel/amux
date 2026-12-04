@@ -33,6 +33,7 @@ use super::ServerEvent;
 mod acp;
 pub mod brief;
 mod codex;
+pub mod commands;
 mod meters;
 pub mod plan;
 pub mod usage;
@@ -66,6 +67,8 @@ pub const MAX_MESSAGE: usize = 2 << 10;
 pub const MEMORY_EVENTS: usize = 1000;
 /// The prefix of perch's `get_context_usage` request ids.
 const CONTEXT_REQUEST: &str = "perch-context-";
+/// The id of the `initialize` request, whose answer lists the commands.
+const INIT_REQUEST: &str = "perch-init";
 const STDIN_QUEUE: usize = 64;
 const STDERR_TAIL: usize = 2048;
 
@@ -496,6 +499,8 @@ pub struct AgentPane {
     pub(super) profile: Option<profiles::Binding>,
     pub(super) profile_meta: Option<AgentProfileMeta>,
     pub(super) memory: super::memory::ThreadMemory,
+    /// The provider's slash commands, as it reported them (#82).
+    pub commands: Vec<commands::SlashCommand>,
 }
 
 impl AgentPane {
@@ -544,6 +549,7 @@ impl AgentPane {
             profile: None,
             profile_meta: None,
             memory: Default::default(),
+            commands: Vec::new(),
         }
     }
 
@@ -563,6 +569,7 @@ impl AgentPane {
         self.model = None;
         self.main_model = None;
         self.window_model = None;
+        self.commands.clear();
     }
 
     /// The `limit` event for a usage-limit stop of the current provider; also
@@ -740,6 +747,8 @@ impl AgentPane {
             lines,
         });
         self.busy = false;
+        // The new process reports its own commands.
+        self.commands.clear();
         if self.spec.provider == "codex" {
             return self.codex_start();
         }
@@ -748,7 +757,7 @@ impl AgentPane {
         }
         self.send(&json!({
             "type": "control_request",
-            "request_id": "perch-init",
+            "request_id": INIT_REQUEST,
             "request": {"subtype": "initialize", "hooks": null},
         }))?;
         self.ask_usage(true);
@@ -1124,6 +1133,7 @@ impl AgentPane {
             "system" => match str_at(&message, "subtype") {
                 Some("init") => {
                     self.take_session(&message, &mut out);
+                    commands::add_names(&mut self.commands, &message["slash_commands"]);
                     self.model = str_at(&message, "model").map(|m| clip(m, 100));
                     out.push(json!({
                         "kind": "session",
@@ -1244,7 +1254,14 @@ impl AgentPane {
             }
             "control_response" => {
                 let response = message.get("response").unwrap_or(&Value::Null);
-                if str_at(response, "request_id")
+                if str_at(response, "request_id") == Some(INIT_REQUEST) {
+                    if str_at(response, "subtype") == Some("success") {
+                        commands::add_described(
+                            &mut self.commands,
+                            &response["response"]["commands"],
+                        );
+                    }
+                } else if str_at(response, "request_id")
                     .is_some_and(|id| id.starts_with(usage::USAGE_REQUEST))
                 {
                     if str_at(response, "subtype") == Some("success") {
