@@ -598,6 +598,22 @@ only that agent.
 - Client to daemon:
   - `cmd{op:"new_agent", provider?, preset?, cwd?, cwd_from?, model?, prompt?, area}` (`provider`: `claude`, the default, or `codex`): an agent pane in a new
     workspace. A relative `cwd` is refused: it would resolve against the daemon's own folder.
+  - **No folder chats (#111):** `cmd{op:"new_agent", ..., chat:{title?}}` (no `cwd`, no `cwd_from`)
+    creates a fresh, empty folder `<chats dir>/<YYYY-MM-DD>-<slug>` and starts the agent there. The slug
+    is `title` (or the prompt's first line) as lowercase `a-z0-9` and `-`, at most 40 characters, `chat`
+    when nothing is left; a taken name gets `-2`, `-3`... (the leaf is made with `mkdir`, so an existing
+    folder or symlink is never reused). Without `chat` an agent still needs a folder. `[chats] dir` in
+    config.toml sets the chats dir (absolute or `~/...`, default `~/perch/chats`; read from the file only,
+    `config_set` doesn't change it); it is created 0700 when missing and must be a real folder of this user,
+    not a symlink. `welcome.chats_dir` names it (with `"chats"` in `features`) so clients group those
+    threads under "Chats". A refused start removes the empty folder again.
+  - `request{op:"chat_to_workspace", path, dest}` moves a chat folder out to become a workspace and answers
+    `{ok:true, path}` (the new canonical path). `path` must canonicalize to a direct child of the chats dir
+    and not be a symlink; `dest` must be absolute and not exist (not even as a dangling symlink), its parent an
+    existing folder outside the chat. Refused while any pane's folder (terminal or agent, also a stopped
+    agent a prompt would restart) is the chat folder or inside it, and across file systems. The move is
+    `renameat2(RENAME_NOREPLACE)` on Linux, so a destination that appears after the check is never
+    replaced. Full scope, refused from inside a pane.
   - `cmd{op:"trust_folder", pane}`: see trusted folders above.
   - `cmd{op:"agent_prompt", pane, text}` (at most 64 KiB), `cmd{op:"agent_interrupt", pane}`. A prompt to an
     agent whose process ended starts it again with `--resume=<session_id>`. `request{op:"send"}` with
@@ -1356,6 +1372,13 @@ The daemon is a remote shell. One auth or Origin bug means remote code execution
   (`setsid` plus a double fork) is still inside, because the daemon adopts it; one that gets a program
   outside perch to act for it (`systemd-run --user` and the other limits listed there) is not. Like the pane
   token, this is a guardrail against an agent driving perch, not a sandbox.
+- **No folder chats (#111):** a chat folder is never trusted, so its agent starts without project settings
+  (`--setting-sources user --strict-mcp-config`) until the person trusts it like any folder. Making one and
+  moving one out are full-scope commands refused from inside a pane, so an agent can neither spawn chats nor
+  move folders; the move only takes direct, non-symlink children of the chats dir and never overwrites. The
+  chats dir comes from config.toml alone. Moving a chat to a path that was trusted before (trust is per
+  path) makes it trusted there: the person picked that destination. `welcome.chats_dir` shows the chats
+  dir's absolute path (and so the home folder) to view devices too, like the pane folders in `state`.
 - **Limit resets (#65):** spending one costs the account something and can't be undone, so `usage_reset`
   is a full-scope command, refused from inside a pane (and from what detached from one), with no legacy,
   CLI or MCP path, and perch never sends it by itself. It names the account and the count the person
