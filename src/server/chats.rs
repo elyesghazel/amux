@@ -122,6 +122,23 @@ pub fn title_of(prompt: Option<&str>) -> String {
         .collect()
 }
 
+/// Whether a folder name looks like one `new_chat_dir` makes: `YYYY-MM-DD-slug`.
+fn is_chat_name(name: Option<&std::ffi::OsStr>) -> bool {
+    let Some(name) = name.and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let b = name.as_bytes();
+    b.len() > 11
+        && b[..10].iter().enumerate().all(|(i, c)| match i {
+            4 | 7 => *c == b'-',
+            _ => c.is_ascii_digit(),
+        })
+        && b[10] == b'-'
+        && b[11..]
+            .iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
 /// Check a move of chat folder `path` to `dest`, answering the canonical
 /// source and the destination. `path` must be a direct child of the chats
 /// folder and no symlink; `dest` must be absolute, not exist, and sit in an
@@ -139,6 +156,12 @@ pub fn check_move(root: &Path, path: &Path, dest: &Path) -> Result<(PathBuf, Pat
     let source = path
         .canonicalize()
         .map_err(|e| format!("can't resolve {}: {e}", path.display()))?;
+    if !is_chat_name(source.file_name()) {
+        return Err(format!(
+            "{} is not a chat folder (not named <date>-<title>)",
+            path.display()
+        ));
+    }
     if source.parent() != Some(root.as_path()) {
         return Err(format!(
             "{} is not a chat folder (not directly in {})",
@@ -234,8 +257,16 @@ impl Server {
     }
 
     /// `chat_to_workspace` (#111): move a chat folder to `dest`.
-    pub(super) fn chat_to_workspace(&self, path: &str, dest: &str) -> Result<PathBuf, String> {
+    pub(super) fn chat_to_workspace(
+        &mut self,
+        path: &str,
+        dest: &str,
+        check: bool,
+    ) -> Result<PathBuf, String> {
         let (source, dest) = check_move(&self.chats_dir()?, Path::new(path), Path::new(dest))?;
+        if check {
+            return Ok(dest);
+        }
         let busy = self.panes_in(&source);
         if !busy.is_empty() {
             let list: Vec<String> = busy.iter().map(ToString::to_string).collect();
@@ -244,6 +275,10 @@ impl Server {
                 list.join(", ")
             ));
         }
+        // Trust is kept per path and outlives a deleted folder: a stale entry
+        // must not make the moved chat (written by an untrusted agent)
+        // trusted at once.
+        self.trust.untrust(&dest)?;
         rename_new(&source, &dest).map_err(|e| match e.raw_os_error() {
             Some(libc::EXDEV) => format!(
                 "{} is on another file system than the chats folder: pick a folder on the same one",

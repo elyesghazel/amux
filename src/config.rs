@@ -250,6 +250,13 @@ impl ChatsConfig {
                 dir.display()
             ));
         }
+        // Chats move out of this folder by name: never the home folder or /.
+        if dir.parent().is_none() || dirs::home_dir().is_some_and(|h| h == dir) {
+            return Err(format!(
+                "[chats] dir must be a folder of its own, not {}",
+                dir.display()
+            ));
+        }
         Ok(dir)
     }
 }

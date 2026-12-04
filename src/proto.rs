@@ -1301,9 +1301,14 @@ pub enum Request {
     /// `dest` (absolute, not there yet, its parent a folder), so it can be
     /// opened as a workspace. Refused while a pane still uses the folder, and
     /// from inside a pane. Answers `{ok:true, path}` with the new folder.
+    /// With `check`, only validates (no busy check, nothing moves), so a
+    /// client can stop the chat's agent only once the move would work.
+    /// The destination never inherits an old trust entry.
     ChatToWorkspace {
         path: String,
         dest: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        check: bool,
     },
     /// `Command::CloseWorkspace` for the CLI. Like it, refused from inside a
     /// pane only with `remove_worktree`.

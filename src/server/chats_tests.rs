@@ -56,6 +56,7 @@ fn move_chat(h: &mut Harness, path: &Path, dest: &Path) -> Value {
     h.server.request(Request::ChatToWorkspace {
         path: path.display().to_string(),
         dest: dest.display().to_string(),
+        check: false,
     })
 }
 
@@ -218,6 +219,19 @@ fn a_chat_moves_out_only_when_nothing_runs_in_it() {
     std::fs::write(dir.join("draft.md"), "x").unwrap();
     let dest = h.dir.join("project");
 
+    // A dry run answers while the agent still runs and moves nothing.
+    let check = h.server.request(Request::ChatToWorkspace {
+        path: dir.display().to_string(),
+        dest: dest.display().to_string(),
+        check: true,
+    });
+    assert_eq!(check["ok"], true, "{check}");
+    assert!(dir.is_dir() && !dest.exists());
+    // A stale trust entry for the destination does not carry over.
+    std::fs::create_dir(&dest).unwrap();
+    h.server.trust.trust(&dest).unwrap();
+    std::fs::remove_dir(&dest).unwrap();
+
     let busy = move_chat(&mut h, &dir, &dest);
     assert_eq!(busy["ok"], false);
     assert!(
@@ -286,10 +300,33 @@ fn moving_a_chat_needs_a_client_outside_every_pane() {
     let req = Request::ChatToWorkspace {
         path: "/a".into(),
         dest: "/b".into(),
+        check: false,
     };
     assert!(req.refused_in_pane());
     let msg = crate::proto::ClientMsg::Request { id: 1, req };
     let access = super::remote::access(&msg);
     assert!(crate::auth::Scope::View.check(access).is_err());
     assert!(crate::auth::Scope::Full.check(access).is_ok());
+}
+
+#[test]
+fn only_folders_named_like_chats_move_out() {
+    let h = Harness::new("chats-move-names");
+    let root = h.dir.join("chats");
+    let chat = create(&root, "2026-12-05", "a").unwrap();
+    let other = root.join("notes");
+    std::fs::create_dir(&other).unwrap();
+    let free = h.dir.join("free");
+    let e = check_move(&root, &other, &free).unwrap_err();
+    assert!(e.contains("not named"), "{e}");
+    assert!(check_move(&root, &chat, &free).is_ok());
+}
+
+#[test]
+fn the_chats_folder_is_never_home_or_root() {
+    let mut cfg = crate::config::Config::default();
+    cfg.chats.dir = Some("~".into());
+    assert!(cfg.chats.resolved().is_err());
+    cfg.chats.dir = Some("/".into());
+    assert!(cfg.chats.resolved().is_err());
 }

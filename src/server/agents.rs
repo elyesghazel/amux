@@ -271,10 +271,12 @@ impl Server {
                     .collect();
                 json!({ "ok": true, "presets": presets, "default": self.cfg.default_preset })
             }
-            Request::ChatToWorkspace { path, dest } => match self.chat_to_workspace(&path, &dest) {
-                Ok(path) => json!({ "ok": true, "path": path }),
-                Err(e) => err(e),
-            },
+            Request::ChatToWorkspace { path, dest, check } => {
+                match self.chat_to_workspace(&path, &dest, check) {
+                    Ok(path) => json!({ "ok": true, "path": path }),
+                    Err(e) => err(e),
+                }
+            }
             Request::Spawn(s) => {
                 let focus = s.focus;
                 match self.spawn_agent(s, self.active_workspace()) {

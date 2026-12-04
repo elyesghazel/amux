@@ -1375,9 +1375,11 @@ The daemon is a remote shell. One auth or Origin bug means remote code execution
 - **No folder chats (#111):** a chat folder is never trusted, so its agent starts without project settings
   (`--setting-sources user --strict-mcp-config`) until the person trusts it like any folder. Making one and
   moving one out are full-scope commands refused from inside a pane, so an agent can neither spawn chats nor
-  move folders; the move only takes direct, non-symlink children of the chats dir and never overwrites. The
-  chats dir comes from config.toml alone. Moving a chat to a path that was trusted before (trust is per
-  path) makes it trusted there: the person picked that destination. `welcome.chats_dir` shows the chats
+  move folders; the move only takes direct, non-symlink children of the chats dir named `<date>-<slug>`
+  and never overwrites. The chats dir comes from config.toml alone and is never the home folder or `/`.
+  A move drops any trust entry left for the destination (trust is per path and outlives a deleted
+  folder), so a moved chat stays untrusted until the person trusts it; clients dry-run the move
+  (`check`) before stopping the chat's agent. `welcome.chats_dir` shows the chats
   dir's absolute path (and so the home folder) to view devices too, like the pane folders in `state`.
 - **Limit resets (#65):** spending one costs the account something and can't be undone, so `usage_reset`
   is a full-scope command, refused from inside a pane (and from what detached from one), with no legacy,
