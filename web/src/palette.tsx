@@ -10,6 +10,7 @@ import { type PrefsApi, ZOOM_MAX, ZOOM_MIN } from "./prefs";
 import type { PaneMeta, ReplyResult, Request } from "./protocol";
 import { RemoteSettings } from "./remote";
 import type { SetupStep } from "./setup";
+import { SETTINGS_SHORTCUT } from "./shortcuts";
 import { desktopTray } from "./tray";
 import { TraySection } from "./tray-settings";
 import { Avatar } from "./sidebar";
@@ -367,8 +368,8 @@ export function Settings({ prefs, request, live, env, notifications, onNotificat
             )}
             <h3 id="set-shortcuts">Shortcuts</h3>
         <p className="muted small">
-          Ctrl+K opens the palette. Ctrl+= and Ctrl+- zoom, Ctrl+0 resets. The theme follows the
-          system.
+          <kbd>{SETTINGS_SHORTCUT}</kbd> opens Settings. Ctrl+K opens the palette.
+          Ctrl+= and Ctrl+- zoom, Ctrl+0 resets. The theme follows the system.
         </p>
           </div>
         </div>

@@ -15,6 +15,7 @@ import { type Dismissal, activity, activityLabel, buildTree, dismissal, inboxIte
 import { Overview } from "./overview";
 import { type ScheduleActions, Schedules } from "./schedules";
 import { Palette, type PaletteItem, PauseAll, Settings } from "./palette";
+import { SETTINGS_SHORTCUT, settingsKey } from "./shortcuts";
 import { SetupWizard, type SetupStep, setupDone } from "./setup";
 import { shouldSubmitPairLink } from "./pair-code";
 import { PairForm, Refused, defaultLabel, takePairCode } from "./pair";
@@ -143,6 +144,7 @@ function notificationPermission(): NotificationPermission | "unsupported" {
 /** App keys run in capture phase, before xterm sees them. */
 function useShortcuts(handlers: {
   palette(): void;
+  settings(): void;
   zoom(steps: number): void;
   zoomReset(): void;
   desktop(event: KeyboardEvent): boolean;
@@ -155,7 +157,11 @@ function useShortcuts(handlers: {
       let act: (() => void) | null = null;
       const key = event.key.toLowerCase();
       if (key === "k" && !event.shiftKey) act = ref.current.palette;
-      else if (key === "=" || key === "+") act = () => ref.current.zoom(1);
+      else if (settingsKey(event)) {
+        act = () => {
+          if (!event.repeat) ref.current.settings();
+        };
+      } else if (key === "=" || key === "+") act = () => ref.current.zoom(1);
       else if (key === "-" || key === "_") act = () => ref.current.zoom(-1);
       else if (key === "0") act = ref.current.zoomReset;
       if (!act && !ref.current.desktop(event)) return;
@@ -924,6 +930,13 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
       return true;
     },
     palette: () => setDialog((d) => (d === "palette" ? null : "palette")),
+    settings: () => {
+      if (typeof usageOpen === "object" || (dialog && dialog !== "palette")) return;
+      if (document.querySelector('[aria-modal="true"]:not(.palette)')) return;
+      setUsageOpen(false);
+      setSettingsAt(null);
+      setDialog("settings");
+    },
     zoom: prefs.zoomBy,
     zoomReset: prefs.zoomReset,
   });
@@ -1140,7 +1153,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
       hint: "prompts, replies, tool calls",
       run: () => show("search"),
     },
-    { id: "settings", icon: "sliders" as const, group: "Settings", label: "Settings", opens: true, run: () => setDialog("settings") },
+    { id: "settings", icon: "sliders" as const, group: "Settings", label: "Settings", hint: SETTINGS_SHORTCUT, opens: true, run: () => setDialog("settings") },
     { id: "memory", icon: "book" as const, group: "Settings", label: "Memory", opens: true, run: () => {
       setSettingsAt("memory");
       setDialog("settings");
