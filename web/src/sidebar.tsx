@@ -52,6 +52,8 @@ interface SidebarProps {
   focused: PaneId | null;
   onWorkspace(ws: number): void;
   onPane(ws: number, pane: PaneId): void;
+  archived: PaneMeta[];
+  onRestore(pane: PaneMeta): void;
   onView(view: DeskView): void;
   onSearch(): void;
   footer: ReactNode;
@@ -171,6 +173,9 @@ interface TreeProps {
   focused: PaneId | null;
   onWorkspace(ws: number): void;
   onPane(ws: number, pane: PaneId): void;
+  /** Archived threads (#32): in no workspace until restored. */
+  archived: PaneMeta[];
+  onRestore(pane: PaneMeta): void;
 }
 
 /** A workspace's agents split into the ones to list and the settled ones
@@ -193,12 +198,55 @@ export function splitSettled(agents: AgentNode[]): { shown: AgentNode[]; settled
   return { shown, settled };
 }
 
-export function AgentTree({ projects, selectedWs, focused, onWorkspace, onPane }: TreeProps) {
+function Archived({ threads, onRestore }: { threads: PaneMeta[]; onRestore(pane: PaneMeta): void }) {
+  const [open, setOpen] = useState(false);
+  if (threads.length === 0) return null;
+  return (
+    <section className="proj">
+      <button
+        type="button"
+        className="settled-h"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        title="Hidden threads; History still searches them"
+      >
+        <Icon name="chevDown" className="cv" />
+        Archived
+        <span className="faint">{threads.length}</span>
+      </button>
+      {open && (
+        <ul className="agents settled-list">
+          {threads.map((pane) => (
+            <li key={pane.id}>
+              <button
+                type="button"
+                className="ag sub is-settled"
+                onClick={() => onRestore(pane)}
+                title={`Restore ${visible(pane.title)}`}
+              >
+                <Avatar pane={pane} />
+                <span className="ag-name">{visible(pane.title)}</span>
+                <span className="ag-msg">{visible(pane.last_message || "") || "archived"}</span>
+                <span className="ag-act">
+                  <Icon name="refresh" />
+                  Restore
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+export function AgentTree({ projects, selectedWs, focused, onWorkspace, onPane, archived, onRestore }: TreeProps) {
   const [openSettled, setOpenSettled] = useState<Set<string>>(() => new Set());
   if (projects.length === 0) {
     return (
       <nav className="tree">
         <p className="empty muted">No workspaces yet.</p>
+        <Archived threads={archived} onRestore={onRestore} />
       </nav>
     );
   }
@@ -296,7 +344,7 @@ export function AgentTree({ projects, selectedWs, focused, onWorkspace, onPane }
                     return next;
                   })
                 }
-                title="Threads continued in a new one"
+                title="Threads put aside"
               >
                 <Icon name="chevDown" className="cv" />
                 Settled
@@ -325,6 +373,7 @@ export function AgentTree({ projects, selectedWs, focused, onWorkspace, onPane }
         </section>
         );
       })}
+      <Archived threads={archived} onRestore={onRestore} />
     </nav>
   );
 }

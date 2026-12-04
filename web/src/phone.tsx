@@ -29,6 +29,8 @@ interface PhoneProps {
   onCtrl(armed: boolean): void;
   onKey(key: Key): void;
   onOpen(pane: PaneId): void;
+  archived: PaneMeta[];
+  onRestore(pane: PaneMeta): void;
   onWorkspace(ws: number): void;
   home: ReactNode;
   inbox: ReactNode;
@@ -133,6 +135,8 @@ export function Phone(props: PhoneProps) {
               props.onView("term");
             }}
             onPane={(_, pane) => props.onOpen(pane)}
+            archived={props.archived}
+            onRestore={props.onRestore}
           />
           <footer className="phone-footer">{props.footer}</footer>
         </div>

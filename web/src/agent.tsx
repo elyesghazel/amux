@@ -20,9 +20,10 @@ import { carriesFiles, inFolder } from "./files";
 import { Icon } from "./icons";
 import { Markdown } from "./md";
 import { BYPASS, ModePicker, modeLabel, nextSafeMode } from "./modes";
-import type { AgentDecision, AgentEvent, AgentLimit, PaneId, PaneMeta, PendingPermission, ReplyResult } from "./protocol";
+import type { AgentDecision, AgentEvent, AgentLimit, PaneId, PaneMeta, PendingPermission, ReplyResult, ThreadAction } from "./protocol";
 import { compactedHow, compactionSizes, contextPercent, useNow } from "./meters";
 import { offersContinue, pastContinueAt } from "./continuation";
+import { canPutAside } from "./threads";
 import { visible } from "./visible";
 
 const KEEP_EVENTS = 2000;
@@ -200,6 +201,9 @@ export interface AgentHost {
   /** The pane agent `id` runs in, while it is open. */
   paneOf(agent: string): PaneId | null;
   openPane(pane: PaneId): void;
+  /** Settle, archive, restore or pin a thread (#32); undefined with a daemon
+   * that can't. Failures are shown by the host. */
+  thread?: (meta: PaneMeta, action: ThreadAction) => void;
 }
 
 /** A provider's name for people. */
@@ -735,6 +739,11 @@ export function ChatView({
                 : undefined
             }
             host={host}
+            settle={
+              item.id === items.at(-1)?.id && host.thread && !agent.settled && canPutAside(agent)
+                ? () => host.thread?.(meta, "settle")
+                : undefined
+            }
             open={item.type === "permission" && open.has(str(item.event.request_id))}
             answer={
               item.type === "permission" && open.has(str(item.event.request_id))
@@ -980,6 +989,7 @@ function ChatItem({
   answer,
   parked,
   files,
+  settle,
 }: {
   item: Item;
   host: AgentHost;
@@ -988,6 +998,8 @@ function ChatItem({
   /** The pane's current parking, shown under its own `limit` event. */
   parked?: AgentLimit;
   files?: { pane: PaneId; paths: string[] };
+  /** Settle the thread (#32), offered on the done card that ends it. */
+  settle?: () => void;
 }) {
   switch (item.type) {
     case "user":
@@ -1039,6 +1051,14 @@ function ChatItem({
         <div className="done-card" data-event={item.id}>
           <div className="done-head">{time ? `Done in ${time}` : "Done"}</div>
           <div className="done-stats">{item.files === 1 ? "1 file edited" : `${item.files} files edited`}</div>
+          {settle && (
+            <div className="done-actions">
+              <button type="button" className="button quiet" title="Done for now: folds under Settled" onClick={settle}>
+                <Icon name="check" />
+                Settle
+              </button>
+            </div>
+          )}
         </div>
       );
     }

@@ -5032,3 +5032,71 @@ button.mode-chip[aria-expanded="true"] {
 .phone-agents .mx-envs {
   padding: 0.25rem 1rem 0.5rem;
 }
+
+/* Settle and archive (#32). */
+.thread-menu {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+.thread-more {
+  display: grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: var(--r-sm);
+  color: var(--text-3);
+}
+.thread-more:hover,
+.thread-more[aria-expanded="true"] {
+  background: var(--hover);
+  color: var(--text);
+}
+.pop.thread-pop {
+  top: calc(100% + 0.375rem);
+  right: 0;
+  left: auto;
+  width: 17rem;
+  max-width: calc(100vw - 1rem);
+  text-align: left;
+}
+.pop-o:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.bare-strip {
+  display: flex;
+  flex: none;
+  border-bottom: 1px solid var(--line);
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.25rem;
+  padding-right: 0.5rem;
+}
+.bare-strip .m-strip {
+  flex: 1;
+  min-width: 0;
+  border-bottom: 0;
+}
+.bare-strip .thread-more {
+  width: 2.25rem;
+  height: 2.25rem;
+}
+.done-actions {
+  display: flex;
+  gap: 0.375rem;
+}
+.ag-act {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: 0.6875rem;
+}
+.search-restore {
+  display: block;
+  margin-top: 0.25rem;
+  color: var(--text-3);
+  font-size: 0.6875rem;
+}

@@ -218,7 +218,7 @@ export function SearchView({
       {error && <p className="error search-error">{error}</p>}
       <ol className="search-results" aria-busy={busy}>
         {hits.map((hit) => {
-          const where = hit.closed ? "closed" : (hit.workspace?.name ?? "");
+          const where = hit.closed ? "closed" : hit.archived ? "archived" : (hit.workspace?.name ?? "");
           const head = (
             <>
               <span className="search-meta">
@@ -238,10 +238,11 @@ export function SearchView({
                 <button
                   type="button"
                   className="search-hit"
-                  title="Open this event in its pane"
+                  title={hit.archived ? "Restore this thread and open it at this event" : "Open this event in its pane"}
                   onClick={() => onJump(hit)}
                 >
                   {head}
+                  {hit.archived && <span className="search-restore">Restore and open</span>}
                 </button>
               ) : (
                 <div className="search-hit closed" title="This agent's pane is closed">

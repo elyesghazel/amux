@@ -13,6 +13,7 @@ import { Icon } from "./icons";
 import { type Activity, activity, activityLabel } from "./model";
 import { Meters } from "./meters";
 import { ModePicker } from "./modes";
+import { ThreadMenu } from "./thread-menu";
 import { Avatar } from "./sidebar";
 import type { Node, PaneId, PaneMeta } from "./protocol";
 import { PaneTerminal, type SizeInfo, type TermEvents, type Terminals } from "./terminal";
@@ -171,9 +172,15 @@ export function PaneBox({ pane, meta, focused, host, onFocus, bare }: PaneBoxPro
             <span className="sd" aria-hidden="true" />
             {activityLabel[state]}
           </span>
+          {meta && host.agents.thread && <ThreadMenu meta={meta} live={host.agents.live} onAction={host.agents.thread} />}
         </div>
       )}
-      {bare && meta?.agent && <Meters agent={meta.agent} className="m-strip" />}
+      {bare && meta?.agent && (
+        <div className="bare-strip">
+          <Meters agent={meta.agent} className="m-strip" />
+          {host.agents.thread && <ThreadMenu meta={meta} live={host.agents.live} onAction={host.agents.thread} />}
+        </div>
+      )}
       {meta?.agent ? (
         <div className="chat-box" onMouseDown={() => onFocus(pane)} onFocus={() => onFocus(pane)}>
           <ChatView key={meta.id} meta={meta} host={host.agents} permissions={host.permissions} />

@@ -92,9 +92,15 @@ export interface AgentMeta {
   continued_to?: AgentLink;
   /** The thread this one continues. */
   continued_from?: AgentLink;
-  /** Continued in another thread and not prompted since: listed under Settled. */
+  /** Put aside until the next prompt or a restore: listed under Settled. */
   settled?: boolean;
+  /** Out of the layout until restored (#32): listed under Archived. */
+  archived?: boolean;
+  /** Never archived automatically. */
+  pinned?: boolean;
 }
+
+export type ThreadAction = "settle" | "archive" | "restore" | "pin" | "unpin";
 
 /** A handoff brief (#57). The text is the agent's, untrusted: show it as text
  * and never send it without the person pressing Send. */
@@ -262,6 +268,8 @@ export type Command =
   | { op: "trust_folder"; pane: PaneId }
   | { op: "agent_handoff"; pane: PaneId; provider: string }
   | { op: "agent_resume"; pane: PaneId }
+  /** Settle, archive, restore or pin the thread `agent` in `pane` (#32). */
+  | { op: "agent_thread"; pane: PaneId; agent: string; action: ThreadAction }
   /** Spend a free limit reset (#65); `expect` is the count the person saw. */
   | { op: "usage_reset"; provider: string; account: string; expect: number }
   | {
@@ -384,6 +392,8 @@ export interface SearchHit {
   closed: boolean;
   pane: PaneId | null;
   workspace: { id: number; name: string } | null;
+  /** The thread is archived: `pane` is set, but in no workspace until restored. */
+  archived?: boolean;
   snippet: string;
   /** [start, end) UTF-16 offsets of the matches in `snippet`. */
   marks: [number, number][];

@@ -1,4 +1,5 @@
 import { DictationEnv, DictationShown } from "./dictate";
+import { archivedThreads, threadChoices } from "./threads";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type AgentHost, AgentLogs, PermissionAnswer, visible } from "./agent";
 import { Connection, type Status } from "./connection";
@@ -21,6 +22,7 @@ import {
   type Command,
   type PaneId,
   type PaneMeta,
+  type ThreadAction,
   type Presets,
   type ReplyResult,
   type Request,
@@ -37,7 +39,7 @@ import {
 } from "./protocol";
 import { usePrefs } from "./prefs";
 import { Home, type HomeStart } from "./home";
-import { Icon, Logo } from "./icons";
+import { Icon, type IconName, Logo } from "./icons";
 import { SearchView } from "./search";
 import { type DeskView, Sidebar, shortPath } from "./sidebar";
 import { EnvStatus, Machines, useEnvironments } from "./env-view";
@@ -460,10 +462,17 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
   const jump = useCallback(
     (hit: SearchHit) => {
       if (hit.pane === null) return;
-      if (panes.get(hit.pane)?.agent?.id === hit.agent) agentLogs.jump(hit.pane, hit.agent, hit.event);
-      openPane(hit.pane);
+      const meta = panes.get(hit.pane);
+      if (meta?.agent?.id === hit.agent) agentLogs.jump(hit.pane, hit.agent, hit.event);
+      // An archived thread is in no workspace: bring it back first.
+      if (meta?.agent?.id === hit.agent && meta.agent.archived) {
+        void command({ op: "agent_thread", pane: hit.pane, agent: hit.agent, action: "restore" }).then((r) => {
+          if ("Err" in r) setNotice(r.Err);
+          else setPendingOpen(meta.id);
+        });
+      } else openPane(hit.pane);
     },
-    [panes, agentLogs, openPane],
+    [panes, agentLogs, openPane, command],
   );
 
   useEffect(() => {
@@ -622,6 +631,22 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
     }
   }, [panes, continueIn, draftFrom]);
 
+  /** Settle, archive, restore or pin a thread (#32). A restored thread from
+   * the archive opens once it is back in a workspace. */
+  const thread = useCallback(
+    async (meta: PaneMeta, action: ThreadAction) => {
+      if (!meta.agent) return;
+      const opens = action === "restore" && meta.agent.archived;
+      const result = await command({ op: "agent_thread", pane: meta.id, agent: meta.agent.id, action });
+      if ("Err" in result) setNotice(result.Err);
+      else if (opens) setPendingOpen(meta.id);
+    },
+    [command],
+  );
+  const threads = features.includes("threads") ? thread : undefined;
+  const archived = useMemo(() => archivedThreads(panes.values()), [panes]);
+  const restore = useCallback((meta: PaneMeta) => void thread(meta, "restore"), [thread]);
+
   const agents: AgentHost = useMemo(
     () => ({
       logs: agentLogs,
@@ -647,8 +672,9 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
       continueIn,
       paneOf: (agent) => [...panesRef.current.values()].find((p) => p.agent?.id === agent)?.id ?? null,
       openPane,
+      thread: threads,
     }),
-    [agentLogs, live, files, command, continueIn, openPane],
+    [agentLogs, live, files, command, continueIn, openPane, threads],
   );
 
   const host: PaneHost = useMemo(
@@ -917,6 +943,18 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
           },
         ]
       : []),
+    ...(current?.agent && threads
+      ? threadChoices(current.agent)
+          .filter((c) => !c.disabled)
+          .map((c) => ({
+            id: `thread-${c.action}`,
+            icon: (c.action === "archive" ? "archive" : c.action === "pin" || c.action === "unpin" ? "pin" : "check") as IconName,
+            group: "Agent",
+            label: c.label,
+            hint: c.note,
+            run: () => void threads(current, c.action),
+          }))
+      : []),
     ...(current?.agent && !current.agent.limit && !current.agent.settled
       ? [
           current.agent.brief?.state === "ready"
@@ -1158,6 +1196,8 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
           onKey={pressKey}
           onOpen={openPane}
           onWorkspace={(id) => setWsId(id)}
+          archived={archived}
+          onRestore={restore}
           home={
             <Home
               key={draft?.from ?? "new"}
@@ -1273,6 +1313,8 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
               setDeskView("panes");
             }}
             onPane={(_, pane) => openPane(pane)}
+            archived={archived}
+            onRestore={restore}
             onView={setDeskView}
             schedules={schedules ? schedules.length : null}
             onSearch={() => setDialog("palette")}
