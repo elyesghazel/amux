@@ -6477,6 +6477,8 @@ input[type="radio"] {
 .phone .queue-actions .icon-btn {
   width: 2.5rem;
   height: 2.5rem;
+}
+
 /* Slash commands and files in the composer menu (#82). */
 .mention-menu .menu-name {
   flex: none;
