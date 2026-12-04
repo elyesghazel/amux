@@ -3057,6 +3057,10 @@ with open(sys.argv[2], "w") as out:
             assert_eq!(header(&response, "x-content-type-options"), Some("nosniff"));
             assert_eq!(header(&response, "referrer-policy"), Some("no-referrer"));
             assert_eq!(header(&response, "x-frame-options"), Some("DENY"));
+            assert_eq!(
+                header(&response, crate::protocol_version::PROTOCOL_HEADER),
+                Some(PROTOCOL_VERSION.to_string().as_str())
+            );
             // No credentials are needed, and none are handed out.
             assert_eq!(header(&response, "set-cookie"), None);
             let (_, body) = response.split_once("\r\n\r\n").unwrap();

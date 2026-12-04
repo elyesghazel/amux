@@ -29,6 +29,8 @@ mod pairing;
 #[cfg(unix)]
 mod proto;
 #[cfg(unix)]
+mod protocol_version;
+#[cfg(unix)]
 mod server;
 #[cfg(unix)]
 mod settings;

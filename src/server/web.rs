@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use rust_embed::RustEmbed;
 
+use crate::protocol_version::{PROTOCOL_HEADER, PROTOCOL_VERSION};
+
 use super::remote::{Head, Remote, reject_message};
 
 /// `web/dist` when it was built before cargo ran (see build.rs), else a page
@@ -236,6 +238,9 @@ fn respond(head: &str, remote: &Remote) -> Vec<u8> {
         ("Cache-Control", cache.to_owned()),
         ("Vary", "Accept-Encoding".to_owned()),
     ];
+    if path == "index.html" {
+        extra.push((PROTOCOL_HEADER, PROTOCOL_VERSION.to_string()));
+    }
     if let Some(encoding) = encoding {
         extra.push(("Content-Encoding", encoding.to_owned()));
     }

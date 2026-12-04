@@ -16,7 +16,7 @@ use crate::config::Config;
 use crate::layout::{Dir, Node, PaneId, Split};
 
 pub type WorkspaceId = u32;
-pub const PROTOCOL_VERSION: u32 = 2;
+pub use crate::protocol_version::PROTOCOL_VERSION;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Resume {
