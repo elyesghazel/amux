@@ -902,10 +902,13 @@ The client also caps previews at 1 MiB for HTML or SVG, 32 MiB for raster images
 
 **Live preview.** A `GET`/`HEAD` on `/files/<pane>` also answers an `ETag` built from the file's inode,
 modification time and length. While a preview is open, the web app sends a `HEAD` 300 ms after each
-finished tool or turn, and every 2.5 s while the agent works, and fetches the file again only when the
-tag changed. It goes through the same full-scope, path and size checks as a download. A failed update
-keeps the last good version on screen with "Not updated: ..."; Reload fetches by hand. The header shows
-"Live" while the agent works and the time of the last update.
+finished tool or turn, and every 2.5 s while the agent works (not while the tab is hidden or a fetch
+runs), and fetches the file again only when the new tag held for 0.7 s, so a file being written is not
+pulled over and over. A changed video is only flagged; Reload fetches it. It goes through the same
+full-scope, path and size checks as a download. A failed update keeps the last good version on screen
+with "Not updated: ..."; Reload fetches by hand. The header shows "Live" while the agent works and the
+time of the last update. A write that keeps inode, modification time and length (`touch -r`, `cp -p`,
+coarse timestamps) is not noticed; Reload covers it.
 
 **Inline widgets.** A reply can hold a fenced block tagged `perch-widget` with JSON:
 
@@ -918,12 +921,14 @@ keeps the last good version on screen with "Not updated: ..."; Reload fetches by
 | `progress` | `label`, `value`, `max` | nothing |
 
 - The JSON is data: `widgets.ts` checks it against these kinds with bounded sizes (8,000 characters,
-  labels 200, numbers finite and at most 1e12, no repeated options) and React builds it from fixed parts;
-  every string is a text node. Anything else stays a code block with "Widget not shown: <why>".
+  labels 200, numbers finite and at most 1e12, no repeated options, no invisible characters even as JSON
+  escapes) and React builds it from fixed parts; every string is a text node. Each card says "From the
+  agent", so it does not pass for a perch prompt such as a permission card. Anything else stays a code block with "Widget not shown: <why>".
 - An answer is sent only on a click, as an ordinary prompt to the same agent, and is the text the
   person sees (labels and values; numbers clamped to the field's range, selects to its options). Only the
-  latest reply's widgets answer, and only while the agent is idle and the client is connected; older
-  ones stay visible but inert. A view-scope device's prompt is refused by the daemon as before.
+  latest reply's widgets answer, once per reply (one widget sends, all of that reply's stop), and only
+  while the agent is idle and the client is connected; older ones stay visible but inert. A form answer
+  over 8,000 characters is refused, never cut. A view-scope device's prompt is refused by the daemon as before.
 - Agents are not told about the format automatically; add the table above to a profile's instructions
   or the project's agent notes.
 
