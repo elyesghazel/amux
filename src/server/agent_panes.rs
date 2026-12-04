@@ -1844,6 +1844,7 @@ pub(super) mod tests {
                         permission_mode: None,
                         confirm_bypass: false,
                         continue_from: None,
+                        chat: None,
                     },
                 )
                 .unwrap();
@@ -1894,6 +1895,23 @@ pub(super) mod tests {
             let client = Client::new(socket, writer, Arc::clone(&ready)).with_in_pane(in_pane);
             self.server.attach(id, client);
             self.clients.push((peer, packets, ready));
+        }
+
+        /// Every message delivered to client `index` so far, as JSON.
+        pub fn messages(&mut self, index: usize) -> Vec<Value> {
+            let mut out = Vec::new();
+            loop {
+                self.server.flush_streams(Instant::now());
+                let (_, packets, ready) = &self.clients[index];
+                let Ok(packet) = packets.try_recv() else {
+                    break;
+                };
+                ready.store(true, Ordering::Release);
+                if let tungstenite::Message::Text(text) = packet.frame {
+                    out.push(serde_json::from_str(text.as_str()).unwrap());
+                }
+            }
+            out
         }
 
         /// Every `agent_events` message delivered to client `index` so far.
@@ -2806,6 +2824,7 @@ pub(super) mod tests {
             permission_mode: None,
             confirm_bypass: false,
             continue_from: None,
+            chat: None,
         };
         assert!(h.server.command(7, new_agent).is_err());
         assert_eq!(h.server.panes.len(), 1, "no agent was started");
@@ -3252,6 +3271,7 @@ pub(super) mod tests {
                 permission_mode: None,
                 confirm_bypass: false,
                 continue_from: None,
+                chat: None,
             };
             let none = h.server.command(0, new(None)).unwrap_err();
             assert!(none.contains("needs a folder"), "{none}");

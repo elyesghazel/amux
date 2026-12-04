@@ -65,6 +65,7 @@ fn new_claude(h: &Harness, model: Option<&str>, effort: Option<&str>) -> Command
         permission_mode: None,
         confirm_bypass: false,
         continue_from: None,
+        chat: None,
     }
 }
 

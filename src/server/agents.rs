@@ -80,7 +80,8 @@ impl Server {
             | Request::Profiles
             | Request::PanePorts { .. }
             | Request::AgentCommands { .. }
-            | Request::AgentFiles { .. } => (None, None),
+            | Request::AgentFiles { .. }
+            | Request::ChatToWorkspace { .. } => (None, None),
         };
         if let Err(e) = self.verify_caller(from, token) {
             return err(e);
@@ -270,6 +271,10 @@ impl Server {
                     .collect();
                 json!({ "ok": true, "presets": presets, "default": self.cfg.default_preset })
             }
+            Request::ChatToWorkspace { path, dest } => match self.chat_to_workspace(&path, &dest) {
+                Ok(path) => json!({ "ok": true, "path": path }),
+                Err(e) => err(e),
+            },
             Request::Spawn(s) => {
                 let focus = s.focus;
                 match self.spawn_agent(s, self.active_workspace()) {

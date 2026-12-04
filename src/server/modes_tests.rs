@@ -43,6 +43,7 @@ fn new_agent(mode: Option<&str>, confirm: bool, h: &Harness) -> Command {
         permission_mode: mode.map(String::from),
         confirm_bypass: confirm,
         continue_from: None,
+        chat: None,
     }
 }
 

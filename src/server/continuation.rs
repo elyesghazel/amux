@@ -328,6 +328,7 @@ mod tests {
                 permission_mode: cmd.mode.map(String::from),
                 confirm_bypass: cmd.confirm,
                 continue_from: cmd.from,
+                chat: None,
             },
         )?;
         let after = h.server.panes.keys().max().copied();
@@ -886,6 +887,7 @@ mod tests {
                     permission_mode: None,
                     confirm_bypass: false,
                     continue_from: Some(pane),
+                    chat: None,
                 },
             )
             .unwrap();

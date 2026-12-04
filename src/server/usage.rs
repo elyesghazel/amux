@@ -600,6 +600,7 @@ mod tests {
                     permission_mode: None,
                     confirm_bypass: false,
                     continue_from: None,
+                    chat: None,
                 },
             )
             .unwrap();

@@ -581,6 +581,7 @@ impl Server {
                 permission_mode,
                 confirm_bypass,
                 continue_from,
+                chat,
             } => {
                 let area = Rect::from(area);
                 let r = inner(area);
@@ -590,36 +591,54 @@ impl Server {
                 if cwd.as_ref().is_some_and(|c| c.is_relative()) {
                     return Err("an agent needs a full folder path, starting with /".into());
                 }
+                if chat.is_some() && (cwd.is_some() || cwd_from.is_some()) {
+                    return Err("a No folder chat makes its own folder: give no cwd".into());
+                }
                 let cwd = cwd.or_else(|| self.pane_cwd(cwd_from));
-                let (name, mut spec) = self.resolve_agent(provider, preset, cwd, model)?;
+                let made = match chat {
+                    Some(chat) => {
+                        let title = chat
+                            .title
+                            .filter(|t| !t.trim().is_empty())
+                            .unwrap_or_else(|| super::chats::title_of(prompt.as_deref()));
+                        Some(self.new_chat_dir(&title)?)
+                    }
+                    None => None,
+                };
+                // A refused start leaves no empty chat folder behind.
+                let fail = |e: String| {
+                    if let Some(dir) = &made {
+                        let _ = std::fs::remove_dir(dir);
+                    }
+                    e
+                };
+                let cwd = made.clone().or(cwd);
+                let (name, mut spec) = self
+                    .resolve_agent(provider, preset, cwd, model)
+                    .map_err(fail)?;
                 spec.effort = effort.filter(|e| !e.is_empty());
                 if let Some(mode) = permission_mode.filter(|m| *m != spec.permission_mode) {
-                    spec.choose_mode(&mode, confirm_bypass)?;
+                    spec.choose_mode(&mode, confirm_bypass).map_err(fail)?;
                 }
                 // Continuing a thread (#57): its brief must be ready, and the
                 // prompt (the brief as the person sent it) must go out whole,
                 // after the link is marked.
                 let place = match continue_from {
                     Some(from) => {
-                        self.continue_source(from)?;
+                        self.continue_source(from).map_err(fail)?;
                         let text = prompt.as_deref().unwrap_or("");
                         if text.trim().is_empty() || text.len() > agent::MAX_PROMPT {
-                            return Err(
-                                "a continued thread starts with its brief as the prompt".into()
-                            );
+                            return Err(fail(
+                                "a continued thread starts with its brief as the prompt".into(),
+                            ));
                         }
                         Some((from, self.continue_place(from, spec.workdir().as_deref())))
                     }
                     None => None,
                 };
-                let pane = self.spawn_structured(
-                    &name,
-                    spec,
-                    r.height.max(10),
-                    r.width.max(20),
-                    None,
-                    None,
-                )?;
+                let pane = self
+                    .spawn_structured(&name, spec, r.height.max(10), r.width.max(20), None, None)
+                    .map_err(fail)?;
                 let wi = match place {
                     Some((from, Some(wi))) if self.ws_of(from) == Some(wi) => {
                         self.continue_split(wi, from, pane);
@@ -757,7 +776,9 @@ impl Server {
                     "rooms".into(),
                     "threads".into(),
                     "composer".into(),
+                    "chats".into(),
                 ],
+                chats_dir: self.chats_dir().ok().map(|d| d.display().to_string()),
             },
         );
         self.send_to(id, self.state_message());

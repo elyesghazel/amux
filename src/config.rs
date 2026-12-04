@@ -48,6 +48,7 @@ pub struct Config {
     pub connector: ConnectorConfig,
     pub dictation: DictationConfig,
     pub worktrees: WorktreesConfig,
+    pub chats: ChatsConfig,
     pub theme: Theme,
     pub presets: Vec<Preset>,
     pub keys: Keys,
@@ -216,6 +217,41 @@ pub struct WorktreesConfig {
     /// list leaves dotenv loading to the project.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub env_keys: Vec<String>,
+}
+
+/// `[chats]` (#111): where a "No folder" chat gets its own empty folder.
+/// Read from config.toml only: no client sets it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatsConfig {
+    /// Absolute, or starting with `~/`. Unset: `~/perch/chats`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dir: Option<PathBuf>,
+}
+
+impl ChatsConfig {
+    /// The chats folder with `~` expanded, or why there is none (a relative
+    /// path would depend on the daemon's own folder).
+    pub fn resolved(&self) -> Result<PathBuf, String> {
+        let home = || dirs::home_dir().ok_or_else(|| "no home folder for [chats] dir".to_string());
+        let Some(dir) = &self.dir else {
+            return Ok(home()?.join("perch").join("chats"));
+        };
+        let dir = if dir == Path::new("~") {
+            home()?
+        } else if let Ok(rest) = dir.strip_prefix("~") {
+            home()?.join(rest)
+        } else {
+            dir.clone()
+        };
+        if !dir.is_absolute() {
+            return Err(format!(
+                "[chats] dir must be absolute or start with ~/: {}",
+                dir.display()
+            ));
+        }
+        Ok(dir)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -494,6 +530,7 @@ impl Default for Config {
             connector: ConnectorConfig::default(),
             dictation: DictationConfig::default(),
             worktrees: WorktreesConfig::default(),
+            chats: ChatsConfig::default(),
             theme: Theme::default(),
             presets: vec![
                 Preset {

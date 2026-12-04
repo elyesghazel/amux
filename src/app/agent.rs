@@ -593,6 +593,7 @@ impl App {
             permission_mode: Some(h.mode.clone()),
             confirm_bypass: h.mode == BYPASS && h.bypass_confirmed,
             continue_from: h.continue_from,
+            chat: None,
         });
         self.home = HomeDraft {
             folder: h.folder,

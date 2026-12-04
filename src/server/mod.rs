@@ -4,6 +4,7 @@ mod agent;
 pub(crate) use agent::{suggestion_label, summary};
 mod agent_panes;
 mod agents;
+mod chats;
 mod claude;
 mod client;
 mod composer;
@@ -563,6 +564,8 @@ fn run(
 
 #[cfg(test)]
 mod acp_tests;
+#[cfg(test)]
+mod chats_tests;
 #[cfg(test)]
 mod composer_tests;
 #[cfg(test)]

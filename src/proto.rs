@@ -157,6 +157,11 @@ pub enum Command {
         /// checked like any new agent's: nothing is carried by the daemon.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         continue_from: Option<PaneId>,
+        /// A "No folder" chat (#111): the daemon makes a fresh empty folder
+        /// under `[chats] dir` and starts the agent there. Never with `cwd`
+        /// or `cwd_from`; the folder is not trusted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat: Option<NewChat>,
     },
     /// Open a terminal pane running the sign-in of `target` ("claude",
     /// "codex" or "tailscale") in a new workspace (#35). The command is the
@@ -374,6 +379,10 @@ pub enum ServerMsg {
         /// Optional protocol features, e.g. "agents". Absent from older daemons.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         features: Vec<String>,
+        /// Where "No folder" chats get their folders (#111), for grouping
+        /// them under "Chats". Absent from older daemons.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chats_dir: Option<String>,
     },
     State {
         rev: u64,
@@ -1012,6 +1021,14 @@ impl fmt::Debug for PaneToken {
     }
 }
 
+/// `new_agent`'s `chat` (#111).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewChat {
+    /// Names the folder (`<date>-<slug>`). Unset: the prompt's first line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SpawnReq {
     /// Pane asking (PERCH_PANE of the caller). Becomes the parent.
@@ -1280,6 +1297,14 @@ pub enum Request {
     WorktreeInfo {
         pane: PaneId,
     },
+    /// Move a chat's folder (#111), a direct child of `[chats] dir`, to
+    /// `dest` (absolute, not there yet, its parent a folder), so it can be
+    /// opened as a workspace. Refused while a pane still uses the folder, and
+    /// from inside a pane. Answers `{ok:true, path}` with the new folder.
+    ChatToWorkspace {
+        path: String,
+        dest: String,
+    },
     /// `Command::CloseWorkspace` for the CLI. Like it, refused from inside a
     /// pane only with `remove_worktree`.
     CloseWorkspace {
@@ -1499,6 +1524,7 @@ impl Request {
                     remove_worktree: true,
                     ..
                 }
+                | Request::ChatToWorkspace { .. }
         )
     }
 }

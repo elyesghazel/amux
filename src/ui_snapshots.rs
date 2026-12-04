@@ -41,6 +41,7 @@ fn app(depth: Depth) -> (App, Sent) {
         features: ["agents", "rooms", "watchers", "schedules", "composer"]
             .map(String::from)
             .to_vec(),
+        chats_dir: None,
     });
     (app, sent)
 }
