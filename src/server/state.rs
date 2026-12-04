@@ -110,6 +110,8 @@ pub(super) struct Server {
     pub(super) memory: super::memory::Memory,
     pub(super) worktree_conflicts_running: bool,
     pub(super) worktree_envs: super::worktree_env::WorktreeEnvironments,
+    /// A setup check is running (#35): one at a time.
+    pub(super) setup_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(super) profile_dir: PathBuf,
     /// Agent turns each room has left before it waits for the user (#36), by
     /// the thread's agent id. Memory only: after a restart a room waits.
@@ -162,6 +164,7 @@ impl Server {
             memory: Default::default(),
             worktree_conflicts_running: false,
             worktree_envs: Default::default(),
+            setup_busy: Default::default(),
             profile_dir: crate::config::config_dir().join("profiles"),
             rooms: Default::default(),
         }
@@ -447,6 +450,7 @@ impl Server {
                 | Command::AgentResume { .. }
                 | Command::AgentBrief { .. }
                 | Command::UsageReset { .. }
+                | Command::SetupSignIn { .. }
                 | Command::AgentThread { .. }
         ) && self.client_in_pane(client)
         {
@@ -489,6 +493,24 @@ impl Server {
                 } else {
                     self.spawn(&preset, cwd, rows, cols)?
                 };
+                let wi = self.add_workspace(pane, None, area);
+                self.own(client, pane);
+                self.spawned(pane, wi, true, false);
+            }
+            Command::SetupSignIn { target, area } => {
+                let preset = self.sign_in_preset(&target)?;
+                let area = Rect::from(area);
+                let r = inner(area);
+                let home = dirs::home_dir();
+                let pane = self.spawn_preset(
+                    preset,
+                    home,
+                    r.height.max(10),
+                    r.width.max(20),
+                    None,
+                    None,
+                    None,
+                )?;
                 let wi = self.add_workspace(pane, None, area);
                 self.own(client, pane);
                 self.spawned(pane, wi, true, false);

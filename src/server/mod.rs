@@ -24,6 +24,7 @@ mod rooms;
 mod schedules;
 mod search;
 mod session;
+mod setup;
 mod state;
 mod store;
 mod tailscale;
@@ -90,6 +91,8 @@ enum ServerEvent {
     ConnectorRevoked(String),
     /// A search finished for a client's `request{id}`.
     SearchDone(ClientId, u64, Value),
+    /// The setup checks of a client's request finished (#35).
+    SetupDone(ClientId, u64, serde_json::Value),
 }
 
 /// `local` is the auto-started daemon, which never opens TCP.
@@ -378,6 +381,10 @@ fn run(
                 }
                 ClientMsg::Request {
                     id: request,
+                    req: Request::SetupStatus,
+                } => server.setup_status(id, request),
+                ClientMsg::Request {
+                    id: request,
                     req: Request::Memory(req),
                 } => {
                     let result = server.memory_request(id, req);
@@ -450,7 +457,10 @@ fn run(
                     let _ = reply.send(response);
                 }
             }
-            Ok(ServerEvent::SearchDone(client, request, response)) => {
+            Ok(
+                ServerEvent::SearchDone(client, request, response)
+                | ServerEvent::SetupDone(client, request, response),
+            ) => {
                 if server.has_client(client) {
                     server.send_to(
                         client,

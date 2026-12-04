@@ -5,7 +5,7 @@
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -63,54 +63,15 @@ impl Tailscale {
     }
 
     fn run(&self, args: &[&str]) -> Result<String> {
-        let mut child = Command::new(&self.bin)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .with_context(|| format!("running {}", self.bin.display()))?;
-        let stdout = child.stdout.take().context("no stdout")?;
-        let stderr = child.stderr.take().context("no stderr")?;
-        // Readers on their own threads: a process left holding the pipes
-        // can't block the reply past the deadline.
-        let read = |mut pipe: Box<dyn Read + Send>| {
-            let (done, output) = mpsc::channel();
-            thread::spawn(move || {
-                let mut buffer = Vec::new();
-                let _ = (&mut pipe).take(MAX_OUTPUT).read_to_end(&mut buffer);
-                let _ = done.send(buffer);
-            });
-            output
-        };
-        let (out, err) = (read(Box::new(stdout)), read(Box::new(stderr)));
-        let deadline = Instant::now() + TIMEOUT;
-        // This thread owns the child and reaps it, so a kill can never reach
-        // a reused pid.
-        let status = loop {
-            if let Some(status) = child.try_wait()? {
-                break status;
-            }
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                bail!(
-                    "tailscale {} did not answer within {TIMEOUT:?}",
-                    args.join(" ")
-                );
-            }
-            thread::sleep(Duration::from_millis(10));
-        };
-        let left = deadline
-            .saturating_duration_since(Instant::now())
-            .max(Duration::from_millis(100));
-        let out = out.recv_timeout(left).unwrap_or_default();
-        let err = err.recv_timeout(left).unwrap_or_default();
-        if !status.success() {
-            let message = clean(&String::from_utf8_lossy(&err));
+        let mut command = Command::new(&self.bin);
+        command.args(args);
+        let what = format!("tailscale {}", args.join(" "));
+        let output = run_bounded(command, &what, TIMEOUT)?;
+        if !output.status.success() {
+            let message = clean(&output.stderr);
             bail!(
-                "tailscale {} failed ({status}){}",
-                args.join(" "),
+                "{what} failed ({}){}",
+                output.status,
                 if message.is_empty() {
                     String::new()
                 } else {
@@ -118,7 +79,23 @@ impl Tailscale {
                 }
             );
         }
-        Ok(String::from_utf8_lossy(&out).into_owned())
+        Ok(output.stdout)
+    }
+
+    /// The version and the backend state ("Running", "NeedsLogin", ...),
+    /// logged in or not.
+    pub fn state(&self) -> Result<(String, String)> {
+        let text = self.run(&["status", "--json"])?;
+        let status: Value = serde_json::from_str(&text).context("tailscale status: bad JSON")?;
+        Ok((
+            clean(status["Version"].as_str().unwrap_or_default()),
+            clean(status["BackendState"].as_str().unwrap_or("unknown")),
+        ))
+    }
+
+    /// The binary perch runs.
+    pub fn bin(&self) -> &Path {
+        &self.bin
     }
 
     /// The version and this machine's MagicDNS name, once logged in.
@@ -171,6 +148,63 @@ impl Tailscale {
     }
 }
 
+/// What a bounded run printed.
+pub(super) struct Output {
+    pub status: ExitStatus,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Run `command` without input, with a time limit and bounded output. `what`
+/// names it in errors.
+pub(super) fn run_bounded(mut command: Command, what: &str, timeout: Duration) -> Result<Output> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("running {what}"))?;
+    let stdout = child.stdout.take().context("no stdout")?;
+    let stderr = child.stderr.take().context("no stderr")?;
+    // Readers on their own threads: a process left holding the pipes can't
+    // block the reply past the deadline.
+    let read = |mut pipe: Box<dyn Read + Send>| {
+        let (done, output) = mpsc::channel();
+        thread::spawn(move || {
+            let mut buffer = Vec::new();
+            let _ = (&mut pipe).take(MAX_OUTPUT).read_to_end(&mut buffer);
+            let _ = done.send(buffer);
+        });
+        output
+    };
+    let (out, err) = (read(Box::new(stdout)), read(Box::new(stderr)));
+    let deadline = Instant::now() + timeout;
+    // This thread owns the child and reaps it, so a kill can never reach a
+    // reused pid.
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("{what} did not answer within {timeout:?}");
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let left = deadline
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_millis(100));
+    let text = |pipe: mpsc::Receiver<Vec<u8>>| {
+        String::from_utf8_lossy(&pipe.recv_timeout(left).unwrap_or_default()).into_owned()
+    };
+    Ok(Output {
+        status,
+        stdout: text(out),
+        stderr: text(err),
+    })
+}
+
 /// Read one port out of a `tailscale serve status --json` config.
 fn port_use(config: &Value, port: u16) -> Port {
     let suffix = format!(":{port}");
@@ -208,13 +242,13 @@ fn port_use(config: &Value, port: u16) -> Port {
     }
 }
 
-fn executable(path: &Path) -> bool {
+pub(super) fn executable(path: &Path) -> bool {
     path.metadata()
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
 /// A line of tool output fit for a reply: printable, one line, short.
-fn clean(text: &str) -> String {
+pub(super) fn clean(text: &str) -> String {
     let text: String = text
         .split_whitespace()
         .collect::<Vec<_>>()

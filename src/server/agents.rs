@@ -50,6 +50,7 @@ impl Server {
             | Request::WorktreeInfo { .. }
             | Request::CloseWorkspace { .. }
             | Request::Search(_)
+            | Request::SetupStatus
             | Request::ProfileMention { .. }
             | Request::Memory(_)
             | Request::RoomSay { .. }
@@ -159,6 +160,7 @@ impl Server {
                 Err(error) => err(error),
             },
             Request::Profiles => json!({ "ok": true, "profiles": self.profile_list() }),
+            Request::SetupStatus => err("setup requires an attached client"),
             Request::Presets => {
                 let presets: Vec<Value> = self
                     .cfg

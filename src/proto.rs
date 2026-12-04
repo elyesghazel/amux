@@ -154,6 +154,13 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         continue_from: Option<PaneId>,
     },
+    /// Open a terminal pane running the sign-in of `target` ("claude",
+    /// "codex" or "tailscale") in a new workspace (#35). The command is the
+    /// daemon's own; refused inside a pane.
+    SetupSignIn {
+        target: String,
+        area: Area,
+    },
     /// Spend one free limit reset of `provider`'s `account` (#65), as named
     /// in `ProviderUsage`. `expect`: the count the person saw when
     /// confirming. Full scope, outside panes.
@@ -1107,6 +1114,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         force: bool,
     },
+    /// What setup finds on this machine (#35): the agent CLIs, whether they
+    /// are installed and signed in, and Tailscale. Attached clients only;
+    /// refused inside a pane.
+    SetupStatus,
     /// Full-text search over the stored agent history (#29), newest first.
     /// Full scope like every request; history holds tool output.
     Search(SearchReq),
@@ -1138,6 +1149,7 @@ impl Request {
             self,
             Request::AgentsPurge { .. }
                 | Request::Search(_)
+                | Request::SetupStatus
                 | Request::ProfileMention { .. }
                 | Request::RoomSay { .. }
                 | Request::Profiles
