@@ -34,7 +34,7 @@ The daemon keeps a `vt100::Parser` per pane: `agents.rs` Read (`screen_text`), S
 
 **Config:** one `Config` struct and file format; each machine reads its own file.
 
-- The daemon owns `[agents]`, `[rings]`, `presets`, `scrollback`, `close_on_clean_exit`, `notify.command`, `inherit_cwd`.
+- The daemon owns `[agents]`, `[rings]`, `presets`, `scrollback`, `close_on_clean_exit`, `notify.command`, `inherit_cwd`, and `notify.ntfy_url/ntfy_token` (written by `ntfy_set`, not taken from `config_set`).
 - Clients own `keys`, `prefix`, `theme`, `sidebar`, `mouse`, `keyboard_enhancement`, `show_keys`, `notify.terminal/only_unfocused`.
 - The settings overlay sends `config_set` for daemon-owned keys.
 
@@ -1035,6 +1035,24 @@ Claude web or ChatGPT hand tasks to perch and ask how they are doing through an 
   the consent page shows the return address to make that visible. `perch connector link` relies on the same
   pane check as `perch pair`: a process an agent detaches from its pane through systemd or cron is not seen. The final reply of a task goes back to the
   client that handed it over.
+### Phone notifications (#35)
+
+`fire()` sends every ring, next to `notify.command`, to each Web Push subscription and to an
+optional ntfy topic. Web Push follows RFC 8030/8291/8292: one aes128gcm record (ECDH P-256, HKDF-SHA256,
+AES-128-GCM) carrying `{title, body, pane, kind}`, and a 12-hour ES256 VAPID token. The VAPID key
+(`push-<env>.key`) and up to 20 subscriptions (`push-<env>.json`, oldest dropped, a 404/410 reply drops
+one) live in the state directory as 0600 files. ntfy gets a plain POST with `Title` and `Tags`
+to `[notify] ntfy_url`, with `ntfy_token` as bearer. The token is never sent to clients, and
+`config.toml` goes 0600 once one is set. Each send runs on its own thread (10 s timeouts, at most
+64 in flight), over rustls with the webpki roots.
+
+The daemon posts only where nobody but the user chose. A subscription endpoint must be https on port
+443 without user info at one of the browsers' push services: `fcm.googleapis.com`,
+`updates.push.services.mozilla.com`, `*.push.apple.com` or `*.notify.windows.com`. Anything else is
+refused, so `push_subscribe` can't be used to make the daemon reach internal addresses. The ntfy URL must
+be https, name a host (no IP literal, not `localhost`) and end in a topic. `notify_status`,
+`push_subscribe`, `push_unsubscribe`, `ntfy_set` and `notify_test` need full scope and are refused inside
+a pane. Paired phones may subscribe themselves.
 
 ## 4. CLI, hooks, MCP
 
