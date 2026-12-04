@@ -349,12 +349,12 @@ pub struct Query {
     pub limit: usize,
 }
 
-/// Where an open agent lives now: its pane and workspace.
+/// Where an open agent lives now: its pane, and its workspace unless the
+/// thread is archived (#32).
 #[derive(Debug, Clone)]
 pub struct Place {
     pub pane: PaneId,
-    pub workspace: WorkspaceId,
-    pub workspace_name: String,
+    pub workspace: Option<(WorkspaceId, String)>,
 }
 
 pub fn limit(requested: Option<usize>) -> usize {
@@ -499,7 +499,10 @@ fn hits(
             "cwd": row.cwd,
             "closed": row.closed.is_some(),
             "pane": place.map(|p| p.pane),
-            "workspace": place.map(|p| json!({ "id": p.workspace, "name": p.workspace_name })),
+            "workspace": place
+                .and_then(|p| p.workspace.as_ref())
+                .map(|(id, name)| json!({ "id": id, "name": name })),
+            "archived": place.is_some_and(|p| p.workspace.is_none()),
             "snippet": text,
             "marks": marks,
         }));
@@ -699,11 +702,21 @@ impl super::state::Server {
                         agent.id.clone(),
                         Place {
                             pane,
-                            workspace: ws.id,
-                            workspace_name: self.ws_name(index),
+                            workspace: Some((ws.id, self.ws_name(index))),
                         },
                     );
                 }
+            }
+        }
+        for (&pane, p) in &self.panes {
+            if let Some(agent) = p.agent.as_deref().filter(|a| a.links.archived) {
+                places.insert(
+                    agent.id.clone(),
+                    Place {
+                        pane,
+                        workspace: None,
+                    },
+                );
             }
         }
         let mut agents: Option<Vec<String>> = None;
@@ -734,7 +747,12 @@ impl super::state::Server {
                 .ok_or_else(|| format!("no workspace {name:?}"))?;
             let ids = places
                 .iter()
-                .filter(|(_, place)| place.workspace == self.workspaces[index].id)
+                .filter(|(_, place)| {
+                    place
+                        .workspace
+                        .as_ref()
+                        .is_some_and(|(id, _)| *id == self.workspaces[index].id)
+                })
                 .map(|(id, _)| id.clone())
                 .collect();
             narrow(ids);
@@ -1029,8 +1047,7 @@ mod tests {
                 "a1".to_string(),
                 Place {
                     pane: 7,
-                    workspace: 2,
-                    workspace_name: "web".into(),
+                    workspace: Some((2, "web".into())),
                 },
             )]),
         );

@@ -98,6 +98,7 @@ pub struct StoredAgent {
     pub meters: Option<String>,
     /// Continued in / from another thread (#57, `agent::Links`), as JSON.
     pub links: Option<String>,
+    pub last_activity_ms: u64,
 }
 
 pub struct Store {
@@ -300,12 +301,12 @@ impl Store {
     /// The usage limit `agent` is parked at (#31), or None once it goes on.
     /// The permission mode a client switched `agent` to (#62). A restored
     /// agent takes its preset's mode; this only lets it say what changed.
-    pub fn set_links(&mut self, agent: &str, links: &str) {
+    pub fn set_links(&mut self, agent: &str, links: &str) -> bool {
         let result = self.db.execute(
             "UPDATE agents SET links = ?2 WHERE id = ?1",
             params![agent, links],
         );
-        self.check("saving thread links", result);
+        self.check("saving thread state", result) == Some(1)
     }
 
     pub fn set_mode(&mut self, agent: &str, mode: &str) {
@@ -545,7 +546,9 @@ impl Store {
             let mut query = self.db.prepare(
                 "SELECT id, label, provider, program, cwd, model, permission_mode, session_id,
                         (SELECT MAX(id) FROM events WHERE agent = agents.id), legs, parked_limit, meters,
-                        links
+                        links, COALESCE(
+                            (SELECT ts FROM events WHERE agent = agents.id AND kind IN ('user', 'turn_end')
+                             ORDER BY id DESC LIMIT 1), created_ms)
                  FROM agents WHERE closed_ms IS NULL ORDER BY created_ms, id",
             )?;
             let agents = query
@@ -571,6 +574,7 @@ impl Store {
                         limit: row.get(10)?,
                         meters: row.get(11)?,
                         links: row.get(12)?,
+                        last_activity_ms: row.get::<_, i64>(13)?.max(0) as u64,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

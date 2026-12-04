@@ -175,6 +175,12 @@ pub enum Command {
         pane: PaneId,
         text: String,
     },
+    /// Change the lifecycle of the named agent thread (#32).
+    AgentThread {
+        pane: PaneId,
+        agent: String,
+        action: ThreadAction,
+    },
     /// Stop the agent's current turn.
     AgentInterrupt {
         pane: PaneId,
@@ -457,6 +463,16 @@ pub enum ResetState {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadAction {
+    Settle,
+    Archive,
+    Restore,
+    Pin,
+    Unpin,
+}
+
 /// What a structured agent pane is and what it waits for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentMeta {
@@ -506,10 +522,15 @@ pub struct AgentMeta {
     /// The thread this one continues (#57).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continued_from: Option<AgentLink>,
-    /// Continued in another thread and not prompted since: clients list it
-    /// under Settled.
+    /// Put aside until the next prompt or explicit restore.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub settled: bool,
+    /// Hidden from the active workspace layout until restored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
+    /// Exempt from automatic archival.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
 /// A handoff brief (#57). `waiting`: asked for during a turn, sent when the

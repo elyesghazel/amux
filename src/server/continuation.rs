@@ -23,7 +23,7 @@ impl Server {
     /// Ask agent pane `pane` for a handoff brief. The caller made sure the
     /// client is full scope and outside every pane.
     pub fn agent_brief(&mut self, pane: PaneId) -> Result<(), String> {
-        let agent = self.agent_mut(pane)?;
+        let agent = self.active_agent_mut(pane)?;
         if agent.limit.is_some() {
             return Err(
                 "the agent stopped at a usage limit: continue it on another provider or resume it first"
@@ -164,7 +164,7 @@ impl Server {
     /// Check that agent pane `from` has a brief to continue from, before the
     /// new thread starts.
     pub(super) fn continue_source(&mut self, from: PaneId) -> Result<(), String> {
-        let agent = self.agent_mut(from)?;
+        let agent = self.active_agent_mut(from)?;
         if agent.brief_ready().is_none() {
             return Err(format!(
                 "pane {from} has no handoff brief to continue from: ask for one first"

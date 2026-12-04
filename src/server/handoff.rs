@@ -375,7 +375,7 @@ impl Server {
                 PROVIDERS.join(", ")
             ));
         }
-        let agent = self.agent_mut(pane)?;
+        let agent = self.active_agent_mut(pane)?;
         let from = agent.spec.provider.clone();
         if from == provider {
             return Err(format!("this agent already runs on {provider}"));

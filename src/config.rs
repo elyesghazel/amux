@@ -249,6 +249,9 @@ pub struct AgentsConfig {
     /// new thread" (#57): a short brief the agent writes, to start a fresh
     /// thread from. 0 turns the offer off; values over 100 count as 100.
     pub handoff_at: u8,
+    /// Settle or archive idle agent threads after this many days. Zero disables each rule.
+    pub settle_after_days: u16,
+    pub archive_after_days: u16,
 }
 
 impl AgentsConfig {
@@ -272,6 +275,8 @@ impl Default for AgentsConfig {
             auto_resume: true,
             resume_margin_secs: 60,
             handoff_at: 70,
+            settle_after_days: 0,
+            archive_after_days: 0,
         }
     }
 }

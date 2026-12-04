@@ -49,7 +49,7 @@ pub struct Brief {
     pub since_ms: u64,
 }
 
-/// The links of a thread that was continued, or continues another (#57).
+/// A thread's continuation links (#57) and lifecycle (#32).
 /// Stored as JSON per agent, so they survive a daemon restart.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -60,6 +60,12 @@ pub struct Links {
     pub continued_from: Option<AgentLink>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub settled: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_activity_ms: Option<u64>,
 }
 
 impl AgentPane {

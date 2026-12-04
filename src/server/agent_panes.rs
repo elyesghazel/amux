@@ -169,7 +169,7 @@ impl Server {
         mode: &str,
         confirm_bypass: bool,
     ) -> Result<(), String> {
-        let agent = self.agent_mut(pane)?;
+        let agent = self.active_agent_mut(pane)?;
         let provider = agent.spec.provider.clone();
         let from = agent.spec.permission_mode.clone();
         if from == mode {
@@ -296,13 +296,15 @@ impl Server {
         let id = self.next_pane();
         let token = PaneToken::generate().map_err(|e| format!("pane token: {e}"))?;
         let mut agent = AgentPane::new(agent::new_agent_id()?, spec);
+        let created_ms = self.wall_ms();
+        agent.links.last_activity_ms = Some(created_ms);
         agent.preset = label.to_string();
         agent.continue_at = self.cfg.agents.continue_at();
         let mut env = self.agent_env(id, parent);
         let (allocation, warning) = self.worktree_environment(agent.spec.cwd.as_deref(), &mut env);
         agent.start(id, &env, self.events.clone())?;
         if let Some(store) = self.store.as_mut() {
-            store.add_agent(&agent.id, label, &agent.spec, now_ms());
+            store.add_agent(&agent.id, label, &agent.spec, created_ms);
         }
         let mut session = Session::agent(id, label, agent, rows, cols, self.cfg.scrollback, token);
         session.parent = parent;
@@ -360,6 +362,11 @@ impl Server {
             .as_deref()
             .and_then(|json| serde_json::from_str(json).ok())
             .unwrap_or_default();
+        agent
+            .links
+            .last_activity_ms
+            .get_or_insert(stored.last_activity_ms);
+        let archived = agent.links.archived;
         // Process generations (and so Codex request ids) never repeat those
         // of the daemon before, so a stale answer can't meet a new request.
         agent.generation = now_ms();
@@ -415,9 +422,11 @@ impl Server {
         self.claim_pane_id(id);
         self.panes.insert(id, session);
         let area = ratatui::layout::Rect::new(0, 0, cols + 2, rows + 2);
-        self.add_workspace(id, None, area);
-        if self.focused.is_none() {
-            self.focused = Some(id);
+        if !archived {
+            self.add_workspace(id, None, area);
+            if self.focused.is_none() {
+                self.focused = Some(id);
+            }
         }
         let lost = !stored.pending.is_empty();
         let mut events: Vec<Value> = stored
@@ -425,7 +434,9 @@ impl Server {
             .iter()
             .map(|r| json!({"kind": "decision", "request_id": r, "behavior": "lost"}))
             .collect();
-        let text = if lost {
+        let text = if archived {
+            "This thread stays archived until you restore it."
+        } else if lost {
             "perch restarted while a permission request was open; it is lost. Send a prompt to continue."
         } else if parked {
             "perch restarted; this session stays parked at its usage limit."
@@ -447,6 +458,9 @@ impl Server {
         }
         events.extend(untrusted);
         self.agent_emit(id, events);
+        if archived {
+            return Ok(());
+        }
         if lost {
             let p = self.panes.get_mut(&id).unwrap();
             p.set_ring(
@@ -474,6 +488,7 @@ impl Server {
 
     /// Start the agent again if its process is gone, resuming its session.
     pub(super) fn ensure_running(&mut self, pane: PaneId) -> Result<(), String> {
+        self.active_agent_mut(pane)?;
         let p = &self.panes[&pane];
         let agent = p.agent.as_deref().unwrap();
         if agent.running() {
@@ -524,7 +539,7 @@ impl Server {
     }
 
     pub fn agent_prompt(&mut self, pane: PaneId, text: &str) -> Result<(), String> {
-        self.agent_mut(pane)?;
+        self.active_agent_mut(pane)?;
         if text.trim().is_empty() {
             return Err("empty prompt".into());
         }
@@ -548,7 +563,7 @@ impl Server {
     }
 
     pub fn agent_interrupt(&mut self, pane: PaneId) -> Result<(), String> {
-        self.agent_mut(pane)?.interrupt()?;
+        self.active_agent_mut(pane)?.interrupt()?;
         self.brief_stopped(pane);
         Ok(())
     }
@@ -743,7 +758,7 @@ impl Server {
     /// Keys typed into an agent pane from a terminal client.
     /// `outside`: the client runs outside every pane and may answer.
     pub(super) fn agent_typed(&mut self, pane: PaneId, bytes: &[u8], outside: bool) {
-        let Ok(agent) = self.agent_mut(pane) else {
+        let Ok(agent) = self.active_agent_mut(pane) else {
             return;
         };
         for typed in agent.editor.feed(bytes) {
@@ -769,6 +784,7 @@ impl Server {
 
     /// Number, keep and render events, then redraw the prompt line.
     pub(super) fn agent_emit(&mut self, pane: PaneId, events: Vec<Value>) {
+        let activity_ms = self.wall_ms();
         let Some(p) = self.panes.get_mut(&pane) else {
             return;
         };
@@ -780,6 +796,7 @@ impl Server {
         let mut rows: Vec<(u64, u64, String, Arc<str>)> = Vec::with_capacity(events.len());
         let mut opened: Vec<(String, u64)> = Vec::new();
         let mut closed: Vec<String> = Vec::new();
+        let mut activity = false;
         for mut event in events {
             let id = agent.last_id + 1;
             let ts = now_ms();
@@ -812,7 +829,9 @@ impl Server {
             }
             if event["kind"] == "turn_end" {
                 agent.meters.end_turn(ts);
+                activity = true;
             }
+            activity |= event["kind"] == "user";
             let request = event["request_id"].as_str().unwrap_or("").to_string();
             if event["kind"] == "permission"
                 && let Some(pending) = agent
@@ -857,6 +876,10 @@ impl Server {
             let opened: Vec<(&str, u64)> = opened.iter().map(|(r, e)| (r.as_str(), *e)).collect();
             let closed: Vec<&str> = closed.iter().map(String::as_str).collect();
             store.append(&agent.id, &rows, &opened, &closed);
+        }
+        if activity {
+            agent.links.last_activity_ms = Some(activity_ms);
+            self.save_links(pane);
         }
         self.save_meters(pane);
         self.output(pane, screen.into_bytes());

@@ -411,8 +411,9 @@ pub struct AgentPane {
     pub brief: Option<Brief>,
     /// `[agents] handoff_at` as a percentage, None when off (#57).
     pub continue_at: Option<u8>,
-    /// Continued in / continued from another thread (#57).
     pub links: Links,
+    /// Workspace to rejoin if it still exists in this daemon.
+    pub archived_from: Option<crate::proto::WorkspaceId>,
 }
 
 impl AgentPane {
@@ -449,6 +450,7 @@ impl AgentPane {
             brief: None,
             continue_at: None,
             links: Links::default(),
+            archived_from: None,
         }
     }
 
@@ -493,6 +495,14 @@ impl AgentPane {
             "resets_at": resets_at,
             "offer": offer,
         })
+    }
+
+    pub fn can_put_aside(&self) -> bool {
+        !self.busy
+            && self.pending.is_empty()
+            && self.limit.is_none()
+            && !self.brief_waiting()
+            && !self.brief_writing()
     }
 
     pub fn running(&self) -> bool {
@@ -1240,6 +1250,8 @@ impl AgentPane {
             continued_to: self.links.continued_to.clone(),
             continued_from: self.links.continued_from.clone(),
             settled: self.links.settled,
+            archived: self.links.archived,
+            pinned: self.links.pinned,
         }
     }
 }

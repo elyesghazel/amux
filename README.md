@@ -64,6 +64,7 @@ A sub-agent that finishes doesn't ring, it gets a check mark: its parent collect
 - `auto_resume = true` (default) resumes an agent parked at a usage limit once the limit resets (when the provider says when, plus `resume_margin_secs = 60`), with a short continuation prompt in the same session; off, the pane only offers "Resume now".
 - The **Usage** pill shows each account's 5-hour window and weekly cap as the provider reports them; agents with another program or environment (say another `CODEX_HOME`) are another account with its own row. Where Codex reports free limit resets, "Use 1 of N" spends one after a confirm and resumes the paused agents; perch never spends one by itself. Claude Code offers its free resets only in its own terminal.
 - `handoff_at = 70` (percent of the context window): from there an agent pane offers "Continue in new thread". The agent writes a short brief (goal, what is done, decisions, open items, files, branch, pitfalls) in one turn without tools, and the brief opens in the new-task box to edit; nothing is sent until you press Send. `0` turns the offer off.
+- `settle_after_days = 0`, `archive_after_days = 0`: settle or archive agent threads idle for that many days (0 turns the rule off). Pinned threads are never archived automatically; archived threads stay searchable and can be restored.
 
 The same works from a shell or a script, from inside any pane:
 

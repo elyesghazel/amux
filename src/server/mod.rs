@@ -23,6 +23,7 @@ mod session;
 mod state;
 mod store;
 mod tailscale;
+mod threads;
 mod trust;
 mod usage;
 mod web;

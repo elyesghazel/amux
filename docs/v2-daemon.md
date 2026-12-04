@@ -409,6 +409,17 @@ only that agent.
     stays, linked, and the client is told.
   - The web client opens a ready brief by itself only in the window that asked for it, without focus and
     never over another draft. In the brief, Enter is a new line; Ctrl/Cmd+Enter or the arrow sends.
+- Settle and archive (#32): `cmd{op:"agent_thread", pane, agent, action}` with `action` one of `settle`,
+  `archive`, `restore`, `pin`, `unpin`; `agent` must be the id of the thread in that pane. Full scope and
+  outside every pane. Settle and archive are refused during a turn, with an open request, a handoff brief
+  on its way or at a usage limit. A settled thread keeps its pane and process and is listed under Settled
+  until it is prompted again. An archived thread's process is stopped and its pane leaves the layout; it
+  stays in `State.panes` with `archived`, its history stays searchable (`archived: true`, no `workspace`)
+  and prompts, mode changes, handoffs and continuations are refused until `restore`, which puts it back
+  into its workspace (a new one after a daemon restart or if that workspace was closed). `close` deletes it
+  like any pane. `[agents] settle_after_days` and `archive_after_days` (0 = off, the default) do the same
+  to threads without a prompt or finished turn for that long; threads waiting for you are left alone and
+  pinned threads are never archived automatically. Without a history store the commands fail.
 - Config: a preset with `agent = "claude"` (plus optional `model`, `permission_mode`) starts an agent pane
   wherever a preset is used (`new_workspace`, `split`, `perch spawn --preset`). The default config has
   `claude-agent` and `codex-agent`. A Claude preset's `command` may add arguments, but none that perch sets or that weaken prompting: an
@@ -421,8 +432,8 @@ only that agent.
 - `PaneMeta.agent` (left out for terminal panes): `{id, provider, session_id?, model?, permission_mode,
   last_event, untrusted?, busy, running, pending:[{request_id, number, tool_use_id, tool_name, description, input, blocked_path,
   suggestions, event, truncated?, needs_review?}], limit?:{provider, event, reason, resets_at?, resume_at?},
-  parked?:[provider], meters?, continue_at?, brief?, continued_to?, continued_from?, settled?}` (see Meters and
-  Continue in a new thread). `number` counts the agent's requests from 1 (the
+  parked?:[provider], meters?, continue_at?, brief?, continued_to?, continued_from?, settled?, archived?,
+  pinned?}` (see Meters, Continue in a new thread and Settle and archive). `number` counts the agent's requests from 1 (the
   terminal view answers by it). `truncated`: `input` here is clipped to 16 KiB (the `permission` event has it
   whole). `needs_review`: the input is truncated, longer than 1 KiB, has a string with a line break, or has
   more than the one-line summary shows (only a `description`, and a Codex command's `cwd`, may be left out;

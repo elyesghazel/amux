@@ -72,6 +72,7 @@ pub(super) struct Server {
     pub(super) cfg: Config,
     pub(super) panes: HashMap<PaneId, Session>,
     pub(super) workspaces: Vec<Workspace>,
+    pub(super) archived_workspaces: HashMap<WorkspaceId, Workspace>,
     pub(super) focused: Option<PaneId>,
     claude: ClaudeFiles,
     next_pane: PaneId,
@@ -119,6 +120,7 @@ impl Server {
             cfg,
             panes: HashMap::new(),
             workspaces: Vec::new(),
+            archived_workspaces: HashMap::new(),
             claude,
             next_pane: 1,
             events,
@@ -426,6 +428,7 @@ impl Server {
                 | Command::AgentResume { .. }
                 | Command::AgentBrief { .. }
                 | Command::UsageReset { .. }
+                | Command::AgentThread { .. }
         ) && self.client_in_pane(client)
         {
             return Err(IN_PANE.into());
@@ -586,6 +589,11 @@ impl Server {
                 }
                 self.agent_prompt(pane, &text)?
             }
+            Command::AgentThread {
+                pane,
+                agent,
+                action,
+            } => self.thread_action(pane, &agent, action)?,
             Command::AgentInterrupt { pane } => self.agent_interrupt(pane)?,
             Command::TrustFolder { pane } => self.trust_folder(pane)?,
             Command::AgentSetMode {
@@ -673,6 +681,7 @@ impl Server {
                     "files".into(),
                     "worktrees".into(),
                     "usage".into(),
+                    "threads".into(),
                 ],
             },
         );
@@ -1019,7 +1028,30 @@ impl Server {
     }
 
     pub fn close_pane(&mut self, id: PaneId) {
-        let Some(wi) = self.ws_of(id) else { return };
+        let wi = self.ws_of(id);
+        if wi.is_none() && !self.archived(id) {
+            return;
+        }
+        if let Some(mut p) = self.panes.remove(&id) {
+            if let (Some(agent), Some(store)) = (p.agent.as_deref(), self.store.as_mut()) {
+                store.close_agent(&agent.id, super::agent_panes::now_ms());
+            }
+            p.kill();
+        }
+        let removed = match wi {
+            Some(wi) => self.detach_pane(id, wi),
+            None => self.forget_archived(id),
+        };
+        if removed.is_some_and(|ws| ws.worktree.is_some())
+            && let Err(e) = self.trust.prune_worktrees()
+        {
+            eprintln!("perch: {e}");
+        }
+        self.publish_state();
+    }
+
+    /// Remove a pane from the active layout, keeping the workspace if it still has other panes.
+    pub(super) fn detach_pane(&mut self, id: PaneId, wi: usize) -> Option<Workspace> {
         self.pending_output.remove(&id);
         self.sizing.remove(&id);
         for view in self.views.values_mut() {
@@ -1029,15 +1061,14 @@ impl Server {
             client.unsubscribe(id);
             client.agent_unsubscribe(id);
         }
-        if let Some(mut p) = self.panes.remove(&id) {
-            if let (Some(agent), Some(store)) = (p.agent.as_deref(), self.store.as_mut()) {
-                store.close_agent(&agent.id, super::agent_panes::now_ms());
-            }
-            p.kill();
-        }
         let ws = self.workspaces.remove(wi);
-        let worktree = ws.worktree.is_some();
-        if let Some(root) = ws.root.remove(id) {
+        let removed = if matches!(ws.root, Node::Leaf(_)) {
+            Some(ws)
+        } else {
+            let root = ws
+                .root
+                .remove(id)
+                .expect("a split has at least one other pane");
             let focus = if ws.focus == id {
                 let mut ids = vec![];
                 root.panes(&mut ids);
@@ -1046,17 +1077,13 @@ impl Server {
                 ws.focus
             };
             self.workspaces.insert(wi, Workspace { root, focus, ..ws });
-        } else if worktree {
-            // perch forgets the worktree now: drop its trust if it is gone.
-            if let Err(e) = self.trust.prune_worktrees() {
-                eprintln!("perch: {e}");
-            }
-        }
+            None
+        };
         if self.focused == Some(id) {
             let next = wi.min(self.workspaces.len().saturating_sub(1));
             self.focused = self.workspaces.get(next).map(|w| w.focus);
         }
-        self.publish_state();
+        removed
     }
 
     pub(super) fn ws_of(&self, id: PaneId) -> Option<usize> {
@@ -1329,6 +1356,7 @@ impl Server {
         let mut changed = false;
         if self.last_info.elapsed() >= Duration::from_secs(1) {
             self.last_info = Instant::now();
+            self.threads_due();
             for p in self.panes.values_mut() {
                 p.refresh_info();
             }
