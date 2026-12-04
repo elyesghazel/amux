@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -70,33 +70,42 @@ impl Tailscale {
             .stderr(Stdio::piped())
             .spawn()
             .with_context(|| format!("running {}", self.bin.display()))?;
-        let pid = child.id();
-        let mut stdout = child.stdout.take().context("no stdout")?;
-        let mut stderr = child.stderr.take().context("no stderr")?;
-        let (done, wait) = mpsc::channel();
-        thread::spawn(move || {
-            let mut out = Vec::new();
-            let mut err = Vec::new();
-            let reader = thread::spawn(move || {
-                let _ = (&mut stderr).take(MAX_OUTPUT).read_to_end(&mut err);
-                err
+        let stdout = child.stdout.take().context("no stdout")?;
+        let stderr = child.stderr.take().context("no stderr")?;
+        // Readers on their own threads: a process left holding the pipes
+        // can't block the reply past the deadline.
+        let read = |mut pipe: Box<dyn Read + Send>| {
+            let (done, output) = mpsc::channel();
+            thread::spawn(move || {
+                let mut buffer = Vec::new();
+                let _ = (&mut pipe).take(MAX_OUTPUT).read_to_end(&mut buffer);
+                let _ = done.send(buffer);
             });
-            let _ = (&mut stdout).take(MAX_OUTPUT).read_to_end(&mut out);
-            let err = reader.join().unwrap_or_default();
-            let _ = done.send((child.wait(), out, err));
-        });
-        let (status, out, err) = match wait.recv_timeout(TIMEOUT) {
-            Ok(result) => result,
-            Err(_) => {
-                // The waiting thread still owns the child and reaps it.
-                unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+            output
+        };
+        let (out, err) = (read(Box::new(stdout)), read(Box::new(stderr)));
+        let deadline = Instant::now() + TIMEOUT;
+        // This thread owns the child and reaps it, so a kill can never reach
+        // a reused pid.
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
                 bail!(
                     "tailscale {} did not answer within {TIMEOUT:?}",
                     args.join(" ")
                 );
             }
+            thread::sleep(Duration::from_millis(10));
         };
-        let status = status?;
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .max(Duration::from_millis(100));
+        let out = out.recv_timeout(left).unwrap_or_default();
+        let err = err.recv_timeout(left).unwrap_or_default();
         if !status.success() {
             let message = clean(&String::from_utf8_lossy(&err));
             bail!(
