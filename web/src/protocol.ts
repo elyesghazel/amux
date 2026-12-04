@@ -219,7 +219,8 @@ export type ServerMsg =
   | { t: "agent_events"; pane: PaneId; agent: string; reset: boolean; events: AgentEvent[] }
   /** `agent_subscribe` was refused for these panes: not subscribed. */
   | { t: "agent_refused"; panes: PaneId[]; message: string }
-  | { t: "schedules"; schedules: ScheduleMeta[] };
+  | { t: "schedules"; schedules: ScheduleMeta[] }
+  | { t: "watchers"; watchers: WatcherMeta[] };
 
 /** `proto::ProviderUsage`: where one account's plan stands, by its provider's own report (#65). */
 export interface ProviderUsage {
@@ -310,6 +311,13 @@ export type Request =
   | { op: "schedule_run"; id: number; rev?: number }
   | { op: "schedule_get"; id: number }
   | { op: "schedule_enable"; id: number; enabled: boolean; rev: number }
+  | { op: "watcher_list" }
+  | { op: "watcher_save"; watcher: WatcherSpec; new_secret?: boolean }
+  | { op: "watcher_enable"; id: number; enabled: boolean; rev: number }
+  | { op: "watcher_delete"; id: number; rev: number }
+  | { op: "watcher_poll"; id: number }
+  | { op: "watcher_decide"; item: number; status: "pending" | "review"; approve: boolean }
+  | { op: "watcher_draft"; text: string; cwd?: string }
   | { op: "worktree_info"; pane: PaneId }
   | { op: "remote_status" }
   | { op: "remote_set"; enabled: boolean; method?: RemoteMethod }
@@ -317,6 +325,54 @@ export type Request =
   | { op: "revoke"; device: string }
   | ({ op: "search" } & SearchQuery)
   | ({ op: "memory" } & MemoryAction);
+
+export type WatcherSource =
+  | { type: "github_issues" | "github_review_comments" | "github_ci"; repo: string }
+  | { type: "mail"; dir: string }
+  | { type: "webhook" }
+  | { type: "schedule"; cron: string }
+  | { type: "files"; dir: string; pattern?: string };
+
+export interface WatcherSpec {
+  id?: number;
+  rev: number;
+  name: string;
+  source: WatcherSource;
+  filter: { authors: string[]; labels: string[]; contains?: string };
+  action: { preset: string; cwd: string; prompt: string; worktree: boolean };
+  gate: "ask" | "auto";
+  limits: { max_concurrent: number; max_minutes: number; max_subagents: number; max_cost_cents?: number };
+  result: { kind: "none" | "notify" | "comment" | "pr"; review: boolean };
+  enabled: boolean;
+  interval_secs?: number;
+}
+
+export interface WatcherItem {
+  id: number;
+  status: "pending" | "queued" | "starting" | "running" | "needs_you" | "finishing" |
+    "review" | "publishing" | "done" | "failed" | "rejected";
+  title: string;
+  author?: string;
+  url?: string;
+  prompt: string;
+  created_ms: number;
+  reason?: string;
+  pane?: PaneId;
+  branch?: string;
+  summary?: string;
+  commit?: string;
+  result_url?: string;
+}
+
+export interface WatcherMeta extends WatcherSpec {
+  id: number;
+  prompt_clipped?: boolean;
+  last_poll?: number;
+  error?: string;
+  ignored: number;
+  last_ignored?: string;
+  items: WatcherItem[];
+}
 
 /** A schedule as created or edited (#26): an agent preset, a prompt and a
  * folder, on a five-field cron expression in the daemon's local time. */
@@ -446,7 +502,8 @@ export type ClientMsg =
   | { t: "request"; id: number; req: Request }
   | { t: "agent_subscribe"; panes: { id: PaneId; agent?: string; after?: number }[] }
   | { t: "agent_unsubscribe"; panes: PaneId[] }
-  | { t: "schedule_subscribe" };
+  | { t: "schedule_subscribe" }
+  | { t: "watcher_subscribe" };
 
 export interface Frame {
   kind: number;

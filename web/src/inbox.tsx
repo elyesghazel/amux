@@ -4,7 +4,7 @@
 // the keys a Claude Code prompt expects.
 
 import { Avatar } from "./sidebar";
-import { type FormEvent, useEffect, useState } from "react";
+import { Children, type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { type Answer, PermissionAnswer, PermissionCard, pendingEvent, providerName, resetsAt, visible } from "./agent";
 import { type InboxItem } from "./model";
 import type { PaneId, ReplyResult, Request } from "./protocol";
@@ -28,10 +28,11 @@ interface InboxProps {
   items: InboxItem[];
   live: boolean;
   actions: InboxActions;
+  children?: ReactNode;
 }
 
-export function Inbox({ items, live, actions }: InboxProps) {
-  if (!items.length) {
+export function Inbox({ items, live, actions, children }: InboxProps) {
+  if (!items.length && Children.count(children) === 0) {
     return (
       <div className="inbox">
         <p className="empty muted">Nothing needs you right now.</p>
@@ -41,6 +42,7 @@ export function Inbox({ items, live, actions }: InboxProps) {
   return (
     <div className="inbox">
       <ul>
+        {children}
         {items.map((item) => (
           <Ask key={item.pane.id} item={item} live={live} actions={actions} />
         ))}

@@ -1,7 +1,7 @@
 // Scheduled agents (#26): the list with next run and enable toggle, a form to
 // create or edit one, and each schedule's run history. A run opens its pane.
 
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 
 import { visible } from "./agent";
 import { Icon } from "./icons";
@@ -31,6 +31,7 @@ interface Props {
   actions: ScheduleActions;
   /** Bumped to open an empty form (palette "New schedule"). */
   create: number;
+  children?: ReactNode;
 }
 
 const statusLabel: Record<RunStatus, string> = {
@@ -92,7 +93,7 @@ function dateTime(ms: number): string {
   return new Date(ms).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
-export function Schedules({ schedules, presets, modes, live, actions, create }: Props) {
+export function Schedules({ schedules, presets, modes, live, actions, create, children }: Props) {
   const [editing, setEditing] = useState<ScheduleSpec | null>(null);
   const blank = (): ScheduleSpec => ({
     name: "",
@@ -146,6 +147,7 @@ export function Schedules({ schedules, presets, modes, live, actions, create }: 
           <ScheduleCard key={s.id} schedule={s} live={live} actions={actions} onEdit={setEditing} />
         ))}
       </ul>
+      {children}
     </div>
   );
 }

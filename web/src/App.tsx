@@ -5,6 +5,7 @@ import { type AgentHost, AgentLogs, PermissionAnswer, visible } from "./agent";
 import { Connection, type Status } from "./connection";
 import { type ContinueDraft, continueDraft } from "./continuation";
 import { Inbox, type InboxActions } from "./inbox";
+import { WatcherApproval, Watchers, waitingWatcherItems } from "./watchers";
 import { Usage, resetTime, useNow } from "./usage-view";
 import { usageRows } from "./usage";
 import { desktopNotify } from "./tray";
@@ -31,6 +32,7 @@ import {
   type ScheduleSpec,
   type SearchHit,
   type WorkspaceMeta,
+  type WatcherMeta,
   type WorktreeInfo,
   type WorktreeSpec,
   inputFrame,
@@ -167,6 +169,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
   const [deskView, setDeskView] = useState<DeskView>("panes");
   const [schedules, setSchedules] = useState<ScheduleMeta[] | null>(null);
   const [newSchedule, setNewSchedule] = useState(0);
+  const [watchers, setWatchers] = useState<WatcherMeta[] | null>(null);
   const [dialog, setDialog] = useState<
     "palette" | "settings" | "remote-setup" | "worktree" | "close-ws" | "pause-all" | null
   >(null);
@@ -348,9 +351,14 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
             // Older daemons don't know the message; they would drop us.
             if (message.features?.includes("schedules")) conn.current?.send({ t: "schedule_subscribe" });
             else setSchedules(null);
+            if (message.features?.includes("watchers")) conn.current?.send({ t: "watcher_subscribe" });
+            else setWatchers(null);
             break;
           case "schedules":
             setSchedules(message.schedules);
+            break;
+          case "watchers":
+            setWatchers(message.watchers);
             break;
           case "state":
             setWorkspaces(message.workspaces);
@@ -580,7 +588,15 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
     }),
     [request, command],
   );
-  const inbox = <Inbox items={items} live={live} actions={inboxActions} />;
+  const approvals = useMemo(() => waitingWatcherItems(watchers), [watchers]);
+  const inboxCount = items.length + approvals.length;
+  const inbox = (
+    <Inbox items={items} live={live} actions={inboxActions}>
+      {approvals.map((approval) => (
+        <WatcherApproval key={approval.item.id} {...approval} live={live} request={request} open={inboxActions.open} />
+      ))}
+    </Inbox>
+  );
 
   const now = useNow();
   const rows = useMemo(() => usageRows(usage, [...panes.values()], now), [usage, panes, now]);
@@ -1047,7 +1063,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
           })),
         ]
       : []),
-    { id: "inbox", icon: "inbox" as const, group: "View", label: "Inbox", hint: `${items.length} waiting`, run: () => show("inbox") },
+    { id: "inbox", icon: "inbox" as const, group: "View", label: "Inbox", hint: `${inboxCount} waiting`, run: () => show("inbox") },
     { id: "panes", icon: "split" as const, group: "View", label: "Terminals", run: () => show("panes") },
     {
       id: "search", icon: "search" as const,
@@ -1156,7 +1172,14 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
       live={live}
       actions={scheduleActions}
       create={newSchedule}
-    />
+    >
+      {watchers && (
+        <Watchers watchers={watchers} presets={(presets?.presets ?? [])
+          .filter((p) => p.agent && !["bypass", "bypassPermissions", "danger-full-access"].includes(p.permission_mode ?? ""))
+          .map((p) => p.name)}
+          live={live} request={request} open={inboxActions.open} />
+      )}
+    </Schedules>
   );
   const search = <SearchView projects={projects} live={live} request={request} onJump={jump} />;
 
@@ -1205,7 +1228,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
           env={machine}
           machines={envs.list.length ? <Machines envs={envs} live={status.kind === "live"} /> : undefined}
           projects={projects}
-          items={items}
+          inboxCount={inboxCount}
           wsId={wsId}
           focused={focused}
           current={current}
@@ -1289,7 +1312,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
             >
               <Icon name="grid" />
               Overview
-              {items.length > 0 && <span className="count">{items.length}</span>}
+              {inboxCount > 0 && <span className="count">{inboxCount}</span>}
             </button>
           </div>
           <div className="top-right">
@@ -1314,7 +1337,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
             >
               <Icon name="inbox" />
               Inbox
-              {items.length > 0 && <span className="count">{items.length}</span>}
+              {inboxCount > 0 && <span className="count">{inboxCount}</span>}
             </button>
           </div>
         </header>
@@ -1376,7 +1399,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
             {deskView === "inbox" && (
               <div className="view-head">
                 <span className="view-title">Inbox</span>
-                <span className="faint">Agents waiting on you, newest first</span>
+                <span className="faint">Agent and watcher requests</span>
               </div>
             )}
             {deskView === "inbox" && inbox}
@@ -1384,7 +1407,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
             {deskView === "schedules" && (
               <div className="view-head">
                 <span className="view-title">Schedules</span>
-                <span className="faint">Agents started on a schedule, with their runs</span>
+                <span className="faint">Scheduled agents and watchers</span>
               </div>
             )}
             {deskView === "schedules" && schedulesView}

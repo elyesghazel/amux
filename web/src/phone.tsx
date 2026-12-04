@@ -3,7 +3,7 @@
 
 import { type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
 import { Icon, type IconName, Logo } from "./icons";
-import { type InboxItem, type ProjectView, activity, activityLabel } from "./model";
+import { type ProjectView, activity, activityLabel } from "./model";
 import { PaneBox, type PaneHost } from "./panes";
 import type { PaneId, PaneMeta } from "./protocol";
 import { AgentTree } from "./sidebar";
@@ -18,7 +18,7 @@ interface PhoneProps {
   /** The desktop app's environments, on top of the agent tree. */
   machines?: ReactNode;
   projects: ProjectView[];
-  items: InboxItem[];
+  inboxCount: number;
   wsId: number | null;
   focused: PaneId | null;
   current: PaneMeta | undefined;
@@ -63,7 +63,7 @@ const keepFocus = (event: ReactPointerEvent) => event.preventDefault();
 export function Phone(props: PhoneProps) {
   const { view, current } = props;
   const tabs: { id: PhoneView; label: string; icon: IconName; count?: number }[] = [
-    { id: "inbox", label: "Inbox", icon: "inbox", count: props.items.length },
+    { id: "inbox", label: "Inbox", icon: "inbox", count: props.inboxCount },
     { id: "home", label: "New", icon: "plus" },
     { id: "overview", label: "Overview", icon: "grid" },
     { id: "schedules", label: "Schedules", icon: "clock" },
@@ -105,7 +105,7 @@ export function Phone(props: PhoneProps) {
       ) : (
         <header className="ph-head">
           <span className="ph-title">{titles[view]}</span>
-          {view === "inbox" && props.items.length > 0 && <span className="count">{props.items.length}</span>}
+          {view === "inbox" && props.inboxCount > 0 && <span className="count">{props.inboxCount}</span>}
           <span className="spacer" />
           {props.usage}
           <span className="ph-env">
