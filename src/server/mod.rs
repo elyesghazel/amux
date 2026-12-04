@@ -16,6 +16,7 @@ mod listen;
 mod memory;
 mod peer;
 mod profiles;
+mod push;
 mod reaper;
 mod remote;
 mod remote_access;
@@ -268,6 +269,7 @@ fn serve_at(
     match ipc::private_state_dir() {
         Ok(dir) => {
             server.trust = trust::TrustedFolders::open(trust::TrustedFolders::path(&dir));
+            server.push = push::Push::open(&dir, &server.env);
             match memory::Memory::open(dir.join(format!("memory-{}", server.env))) {
                 Ok(memory) => server.memory = memory,
                 Err(error) => eprintln!("perch: agent memory unavailable: {error}"),

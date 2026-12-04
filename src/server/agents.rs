@@ -52,6 +52,11 @@ impl Server {
             | Request::Search(_)
             | Request::SetupStatus
             | Request::SetupDefaults { .. }
+            | Request::NotifyStatus
+            | Request::PushSubscribe { .. }
+            | Request::PushUnsubscribe { .. }
+            | Request::NtfySet { .. }
+            | Request::NotifyTest
             | Request::ProfileMention { .. }
             | Request::Memory(_)
             | Request::RoomSay { .. }
@@ -170,6 +175,11 @@ impl Server {
                 Ok(()) => json!({ "ok": true, "default": preset }),
                 Err(e) => err(format!("{e:#}")),
             },
+            req @ (Request::NotifyStatus
+            | Request::PushSubscribe { .. }
+            | Request::PushUnsubscribe { .. }
+            | Request::NtfySet { .. }
+            | Request::NotifyTest) => self.notify_request(req),
             Request::Presets => {
                 let presets: Vec<Value> = self
                     .cfg

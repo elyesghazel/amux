@@ -251,6 +251,12 @@ pub struct NotifyConfig {
     /// Optional shell command run by the daemon on every ring, even when detached.
     /// Gets PERCH_TITLE, PERCH_MESSAGE, PERCH_RING_KIND, PERCH_PANE and PERCH_WORKSPACE.
     pub command: String,
+    /// An ntfy topic URL (https) the daemon posts every ring to (#35).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ntfy_url: Option<String>,
+    /// A bearer token for `ntfy_url`. Never sent to clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ntfy_token: Option<String>,
 }
 
 /// Agents driving perch themselves (the `perch mcp` tools and `perch spawn`).
@@ -556,6 +562,8 @@ impl Default for NotifyConfig {
             terminal: "osc9".into(),
             only_unfocused: true,
             command: String::new(),
+            ntfy_url: None,
+            ntfy_token: None,
         }
     }
 }

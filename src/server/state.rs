@@ -118,6 +118,8 @@ pub(super) struct Server {
     pub(super) rooms: std::collections::HashMap<String, u8>,
     /// The config.toml setup writes (#35).
     pub(super) config_file: PathBuf,
+    /// Web Push subscriptions and the sender for them and ntfy (#35).
+    pub(super) push: super::push::Push,
 }
 
 impl Server {
@@ -175,6 +177,7 @@ impl Server {
             profile_dir: crate::config::config_dir().join("profiles"),
             rooms: Default::default(),
             config_file,
+            push: Default::default(),
         }
     }
 
@@ -1376,12 +1379,12 @@ impl Server {
         let workspace = self.ws_name(wi);
         let title = format!("perch · {workspace}");
         let message = ring.message.clone();
+        let kind = match ring.kind {
+            RingKind::Attention => "attention",
+            RingKind::Done => "done",
+        };
         let cmd = self.cfg.notify.command.trim();
         if !cmd.is_empty() {
-            let kind = match ring.kind {
-                RingKind::Attention => "attention",
-                RingKind::Done => "done",
-            };
             let mut command = ProcessCommand::new("sh");
             command
                 .arg("-c")
@@ -1397,6 +1400,9 @@ impl Server {
             let _ = thread::Builder::new()
                 .spawn(move || run_notification(command, Duration::from_secs(10)));
         }
+        // Phones get it too, through Web Push and ntfy (#35).
+        self.push
+            .ring(&self.cfg.notify, &title, &message, Some(id), kind);
         self.send(ServerMsg::Ring {
             pane: id,
             kind: ring.kind,

@@ -1131,6 +1131,31 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<String>,
     },
+    /// The Web Push key, how many phones are subscribed and the ntfy topic
+    /// (#35). The ntfy token itself is never sent back.
+    NotifyStatus,
+    /// Send rings to a browser's push subscription (#35). The endpoint must
+    /// be one of the browsers' push services.
+    PushSubscribe {
+        endpoint: String,
+        /// The subscription's P-256 key, base64url (65 bytes).
+        p256dh: String,
+        /// The subscription's auth secret, base64url (16 bytes).
+        auth: String,
+    },
+    PushUnsubscribe {
+        endpoint: String,
+    },
+    /// Set the ntfy topic URL and token in config.toml (#35); a null URL
+    /// turns ntfy off. A null token keeps the one set, "" removes it.
+    NtfySet {
+        #[serde(default)]
+        url: Option<String>,
+        #[serde(default)]
+        token: Option<String>,
+    },
+    /// Send a test notification to every phone and ntfy (#35).
+    NotifyTest,
     /// Full-text search over the stored agent history (#29), newest first.
     /// Full scope like every request; history holds tool output.
     Search(SearchReq),
@@ -1164,6 +1189,11 @@ impl Request {
                 | Request::Search(_)
                 | Request::SetupStatus
                 | Request::SetupDefaults { .. }
+                | Request::NotifyStatus
+                | Request::PushSubscribe { .. }
+                | Request::PushUnsubscribe { .. }
+                | Request::NtfySet { .. }
+                | Request::NotifyTest
                 | Request::ProfileMention { .. }
                 | Request::RoomSay { .. }
                 | Request::Profiles
