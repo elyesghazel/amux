@@ -907,7 +907,7 @@ fn draw_home(f: &mut Frame, app: &App, area: Rect) {
         Some(from) => (
             "Continue in a new thread".to_string(),
             format!(
-                "Brief from {}, written by the agent: check it, edit anything, then Enter. The old thread stays as it is until then.",
+                "Brief from {}, written by the agent: check it, edit anything, then ctrl+s. The old thread stays as it is until then.{}",
                 app.views
                     .get(&from)
                     .map(|p| chat_clean(p.title()))
@@ -1036,8 +1036,13 @@ fn draw_home(f: &mut Frame, app: &App, area: Rect) {
     put(f, y, 1, Paragraph::new(Line::from(chips)));
     y += 2;
     let k = |s: &str| Span::styled(s.to_string(), Style::default().fg(pal.accent));
+    let start = if h.continue_from.is_some() {
+        "ctrl+s"
+    } else {
+        "enter"
+    };
     let mut hint = vec![
-        k("enter"),
+        k(start),
         Span::styled(" start  ", muted),
         k("tab"),
         Span::styled(" next field  ", muted),
@@ -1324,6 +1329,10 @@ fn draw_overlay(f: &mut Frame, app: &App) {
             for (k, what) in [
                 ("tab", "next field: task, folder, provider, mode"),
                 ("enter", "start the agent (on mode: open the picker)"),
+                (
+                    "ctrl+s",
+                    "start a continued thread (Enter is a new line there)",
+                ),
                 ("esc", "close"),
             ] {
                 lines.push(Line::from(vec![

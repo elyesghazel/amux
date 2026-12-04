@@ -520,6 +520,10 @@ impl App {
             }
             KeyCode::BackTab => h.field = (h.field + 3) % 4,
             _ if newline(&k) && h.field == 0 => h.prompt.push('\n'),
+            // A brief is untrusted text to check: Enter is a new line and
+            // ctrl+s starts it (web: Ctrl+Enter).
+            KeyCode::Char('s') if k.modifiers.contains(KeyModifiers::CONTROL) => self.start_home(),
+            KeyCode::Enter if h.field == 0 && h.continue_from.is_some() => h.prompt.push('\n'),
             KeyCode::Enter if h.field == 3 => self.open_mode_picker(),
             KeyCode::Enter if h.field != 2 => self.start_home(),
             KeyCode::Enter | KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')
