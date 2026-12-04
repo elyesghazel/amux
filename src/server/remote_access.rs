@@ -120,8 +120,47 @@ impl RemoteAccess {
 
     /// Serve paired devices on `listener` (bound to a loopback address).
     pub fn start(self: &Arc<Self>, listener: TcpListener, public_url: Option<&str>) -> Result<()> {
+        let addr = listener.local_addr()?;
         let mut inner = self.inner();
-        self.start_locked(&mut inner, listener, public_url)
+        self.start_locked(&mut inner, listener, public_url)?;
+        let paused = inner
+            .setup
+            .serve
+            .as_ref()
+            .is_some_and(|serve| serve.target == format!("http://{addr}"));
+        if inner.method == Some(RemoteMethod::Tailscale) && paused {
+            // The daemon turned its `tailscale serve` off when it last exited;
+            // turn it back on without holding up the start.
+            let access = Arc::clone(self);
+            std::thread::spawn(move || access.resume_serve());
+        }
+        Ok(())
+    }
+
+    /// Turn the recorded `tailscale serve` back on after a restart, unless the
+    /// port now serves something else.
+    fn resume_serve(&self) {
+        let mut inner = self.inner();
+        let Some(serve) = inner.setup.serve.clone() else {
+            return;
+        };
+        let result =
+            Tailscale::find(inner.base.server.tailscale.as_deref()).and_then(|tailscale| {
+                match tailscale.port(serve.port)? {
+                    Port::Free => tailscale.serve(serve.port, &serve.target),
+                    Port::Proxies(target) if target == serve.target => Ok(()),
+                    _ => {
+                        inner.setup.serve = None;
+                        bail!("HTTPS port {} now serves something else", serve.port)
+                    }
+                }
+            });
+        if let Err(error) = result {
+            eprintln!("perch: tailscale serve not turned back on: {error:#}");
+        }
+        if let Err(error) = self.save_state(&inner.setup) {
+            eprintln!("perch: {error:#}");
+        }
     }
 
     fn start_locked(
@@ -152,10 +191,32 @@ impl RemoteAccess {
         }
     }
 
-    /// Stop the listener when the daemon exits.
+    /// Stop the listener when the daemon exits, and turn off the `tailscale
+    /// serve` perch set up, so nothing else that binds the freed port gets the
+    /// tailnet's requests and device tokens. The record stays, and the next
+    /// start turns it back on.
     pub fn shutdown(&self) {
-        if let Some(mut tcp) = self.inner().listener.take() {
+        let mut inner = self.inner();
+        if let Some(mut tcp) = inner.listener.take() {
             tcp.stop();
+        }
+        let Some(serve) = inner.setup.serve.clone() else {
+            return;
+        };
+        let result =
+            Tailscale::find(inner.base.server.tailscale.as_deref()).and_then(|tailscale| {
+                match tailscale.port(serve.port)? {
+                    Port::Proxies(target) if target == serve.target => {
+                        tailscale.serve_off(serve.port)
+                    }
+                    _ => Ok(()),
+                }
+            });
+        if let Err(error) = result {
+            eprintln!(
+                "perch: tailscale serve on HTTPS port {} may still point at {}: {error:#}",
+                serve.port, serve.target
+            );
         }
     }
 
