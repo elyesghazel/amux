@@ -3,6 +3,8 @@
 // lists come from the agent and its folder, so they are checked again here
 // and only ever shown and inserted as text.
 
+import { hasInvisible } from "./visible.ts";
+
 export interface SlashCommand {
   name: string;
   description: string;
@@ -30,7 +32,9 @@ export function pathAt(text: string, caret: number): { start: number; query: str
 /** The commands that fit `query`: name starts first, then name contains. */
 export function commandSuggestions(commands: SlashCommand[], query: string): SlashCommand[] {
   const q = query.toLowerCase();
-  const starts = commands.filter((c) => c.name.toLowerCase().startsWith(q));
+  // The exact name first, so Enter on a typed-out name never picks a longer one.
+  const exact = commands.filter((c) => c.name.toLowerCase() === q);
+  const starts = [...exact, ...commands.filter((c) => !exact.includes(c) && c.name.toLowerCase().startsWith(q))];
   const contains = commands.filter((c) => !starts.includes(c) && c.name.toLowerCase().includes(q));
   return [...starts, ...contains].slice(0, MENU_SIZE);
 }
@@ -70,6 +74,7 @@ export function filesOf(value: unknown): string[] {
         p.length <= 4096 &&
         !p.startsWith("/") &&
         !/\s|[\u0000-\u001f\u007f]/.test(p) &&
+        !hasInvisible(p) &&
         !p.split("/").includes(".."),
     )
     .slice(0, 30);

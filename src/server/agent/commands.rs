@@ -44,13 +44,9 @@ fn name_of(value: &Value) -> Option<String> {
 }
 
 fn text(value: &Value, max: usize) -> String {
-    let one_line = visible(
-        &value
-            .as_str()
-            .unwrap_or("")
-            .replace(['\n', '\r', '\t'], " "),
-    );
-    one_line.trim().chars().take(max).collect()
+    // Clipped before marking, so a marker is never cut in half.
+    let raw: String = value.as_str().unwrap_or("").chars().take(max).collect();
+    visible(raw.replace(['\n', '\r', '\t'], " ").trim())
 }
 
 fn push(list: &mut Vec<SlashCommand>, command: SlashCommand) {
@@ -137,5 +133,6 @@ mod tests {
         let long = "d".repeat(5000);
         add_described(&mut list, &json!([{"name": "c0", "description": long}]));
         assert_eq!(list[0].description.chars().count(), MAX_DESCRIPTION);
+        assert!(list[0].description.starts_with("ddd"));
     }
 }

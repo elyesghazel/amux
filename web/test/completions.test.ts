@@ -65,3 +65,9 @@ test("file replies keep plain relative paths only", () => {
   );
   assert.deepEqual(filesOf(null), []);
 });
+
+test("an exact name comes first, invisible paths are dropped", () => {
+  const list = commandsOf({ commands: [{ name: "compact-now" }, { name: "compact" }] });
+  assert.deepEqual(commandSuggestions(list, "compact").map((c) => c.name), ["compact", "compact-now"]);
+  assert.deepEqual(filesOf({ files: ["a‮b.rs", "ok.rs"] }), ["ok.rs"]);
+});

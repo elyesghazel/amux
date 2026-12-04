@@ -951,11 +951,17 @@ impl Server {
                 draft,
             } => self.start_workspace_pr_create(ws, title, body, base, draft, reply),
             // The walk reads the disk, so it runs off the daemon's loop.
-            Request::AgentFiles { pane, query } => match self.agent_files_root(pane, &query) {
-                Ok(root) => self.worktree_job(reply, move || {
-                    let files = super::composer::search(&root, &query);
-                    Step::Diff(Ok(json!({ "ok": true, "files": files })))
-                }),
+            Request::AgentFiles { pane, query } => match self.agent_files_root(pane) {
+                Ok(root) => match super::composer::Walk::take() {
+                    Some(slot) => self.worktree_job(reply, move || {
+                        let files = super::composer::search(&root, &query);
+                        drop(slot);
+                        Step::Diff(files.map(|files| json!({ "ok": true, "files": files })))
+                    }),
+                    None => {
+                        self.deliver(reply, Err(Refused::other("too many file searches running")))
+                    }
+                },
                 Err(e) => self.deliver(reply, Err(Refused::other(&e))),
             },
             req => {

@@ -105,6 +105,9 @@ fn slash_compact_reaches_claude_as_typed() {
 
 #[test]
 fn files_are_searched_in_the_agents_folder() {
+    let _serial = super::composer::SLOTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let mut h = Harness::new("composer-files");
     std::fs::create_dir_all(h.dir.join("src")).unwrap();
     std::fs::write(h.dir.join("src/x.rs"), "fn main() {}").unwrap();
