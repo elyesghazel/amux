@@ -5,13 +5,17 @@
 // anything else stays a plain code block. A widget only ever sends text the
 // person can see, to the same agent, after a click.
 
+import { hasInvisible } from "./visible.ts";
+
 export const WIDGET_LANG = "perch-widget";
 
 const MAX_SOURCE = 8_000;
 const MAX_LABEL = 200;
 const MAX_PROMPT = 500;
 const MAX_NUMBER = 1e12;
-export const MAX_ANSWER = 2_000;
+export const MAX_ANSWER = 8_000;
+/** Longest value a text field takes. */
+export const MAX_TEXT = 500;
 
 export type Field =
   | { kind: "text"; name: string; placeholder: string }
@@ -42,6 +46,9 @@ function record(v: unknown, what: string): Record<string, unknown> {
 function label(v: unknown, what: string, max = MAX_LABEL, optional = false): string {
   if (v === undefined && optional) return "";
   if (typeof v !== "string") fail(`${what} is not text`);
+  // `visible()` marked the reply's own invisible characters before parsing,
+  // but a JSON escape (`\u202e`) only becomes one here: refuse it.
+  if (hasInvisible(v)) fail(`${what} holds an invisible character`);
   const text = v.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim();
   if (!text && !optional) fail(`${what} is empty`);
   if (text.length > max) fail(`${what} is longer than ${max} characters`);
@@ -204,16 +211,18 @@ function clean(f: Field, value: FieldValue): string {
       return String(Math.min(max, Math.max(min, n)));
     }
     case "text":
-      return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+      // A typed value is the person's own; only its line breaks go.
+      return typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, MAX_TEXT) : "";
   }
 }
 
-/** The text a form sends: one `Name: value` line per field. */
-export function formAnswer(fields: Field[], values: FieldValue[]): string {
-  return fields
+/** The text a form sends: one `Name: value` line per field, or null when it
+ * would be too long (never cut: a cut answer could drop a field). */
+export function formAnswer(fields: Field[], values: FieldValue[]): string | null {
+  const text = fields
     .map((f, i) => `${f.name}: ${clean(f, values[i] ?? initialValue(f)) || "(empty)"}`)
-    .join("\n")
-    .slice(0, MAX_ANSWER);
+    .join("\n");
+  return text.length > MAX_ANSWER ? null : text;
 }
 
 /** The text a checklist sends: the items ticked, as a list. */

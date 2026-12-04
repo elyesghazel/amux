@@ -47,6 +47,13 @@ test("anything outside the allowlist is refused, not rendered", () => {
   assert.match(refused([1, 2]), /not an object/);
 });
 
+test("invisible characters hidden in JSON escapes are refused", () => {
+  for (const c of ["\\u202e", "\\u200b", "\\u2066", "\\ufeff", "\\udb40\\udc41"]) {
+    assert.match(refused(`{"type":"choice","options":["${c}on","no"]}`), /invisible/, c);
+    assert.match(refused(`{"type":"form","fields":[{"name":"Confirm${c}","kind":"toggle"}]}`), /invisible/, c);
+  }
+});
+
 test("labels lose control characters", () => {
   const w = ok({ type: "choice", options: ["a\nb\u0007c"] });
   assert.deepEqual(w.type === "choice" && w.options, ["a b c"]);
@@ -65,7 +72,11 @@ test("answers hold only values the widget allows", () => {
     "Title: hi there\nN: 5\nSize: 0\nColor: red\nDark: yes",
   );
   assert.equal(formAnswer(fields, ["", "x", "4", "blue", false]), "Title: (empty)\nN: (empty)\nSize: 4\nColor: blue\nDark: no");
-  assert.ok(formAnswer([{ kind: "text", name: "T", placeholder: "" }], ["y".repeat(5000)]).length <= 2000);
+  assert.equal(formAnswer([{ kind: "text", name: "T", placeholder: "" }], ["y".repeat(5000)]), "T: " + "y".repeat(500));
+  const ten: Field[] = Array.from({ length: 10 }, (_, i) => ({ kind: "text", name: `${"n".repeat(199)}${i}`, placeholder: "" }));
+  assert.ok(formAnswer(ten, ten.map(() => "v".repeat(500)))!.length <= 8000, "the largest form still fits");
+  const select: Field = { kind: "select", name: "s", options: ["o"] };
+  assert.equal(formAnswer(Array(10).fill(select), []), Array(10).fill("s: o").join("\n"));
   assert.equal(checklistAnswer(["a", "b", "c"], [true, false, true]), "- a\n- c");
   assert.equal(checklistAnswer(["a"], [false]), "None of these.");
 });
