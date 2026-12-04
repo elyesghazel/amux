@@ -73,6 +73,8 @@ export interface AgentMeta {
   provider: string;
   session_id?: string;
   model?: string;
+  /** Reasoning effort picked for it (#77); absent: the default. */
+  effort?: string;
   permission_mode: string;
   last_event: number;
   /** Runs without its folder's project settings: the folder is not trusted in perch. */
@@ -296,11 +298,15 @@ export type Command =
       confirm_bypass?: boolean;
       /** Model for the new agent (checked by the daemon). */
       model?: string;
+      /** Reasoning effort, one of the provider's levels (#77). */
+      effort?: string;
       /** Continue this agent pane's thread with its ready brief (#57). */
       continue_from?: PaneId;
     }
   | { op: "agent_brief"; pane: PaneId }
   | { op: "agent_set_mode"; pane: PaneId; mode: string; confirm_bypass?: boolean }
+  /** Switch model and effort from the next turn on (#77); null: the default. */
+  | { op: "agent_set_model"; pane: PaneId; model: string | null; effort: string | null }
   | { op: "agent_prompt"; pane: PaneId; text: string }
   | { op: "agent_interrupt"; pane: PaneId }
   | { op: "trust_folder"; pane: PaneId }

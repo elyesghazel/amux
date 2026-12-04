@@ -6365,4 +6365,28 @@ input[type="radio"] {
 }
 .prov-add .remote-error {
   flex-basis: 100%;
+
+/* Model and effort picker (#77). */
+.effort-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  padding: 0.25rem 0.5rem 0.5rem;
+}
+.effort-o {
+  height: 1.5rem;
+  padding: 0 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  color: var(--text-2);
+  font-size: 0.75rem;
+}
+.effort-o:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.effort-o[aria-pressed="true"] {
+  border-color: var(--text-3);
+  background: var(--hover);
+  color: var(--text);
 }

@@ -11,6 +11,8 @@ import { appended, dictationPrefs } from "./dictation";
 import { DictationPanel, MicButton, useDictation, useDictationKeys } from "./dictate";
 import { type ProjectView, activity, basename } from "./model";
 import { BYPASS, ModePicker, modeLabel } from "./modes";
+import { ModelPicker } from "./model-picker";
+import { type ModelChoice, lastChoice, rememberChoice } from "./model-choice";
 import type { ContinueDraft } from "./continuation";
 import type { PaneId, PaneMeta } from "./protocol";
 import { Avatar, shortPath } from "./sidebar";
@@ -22,8 +24,10 @@ export interface HomeStart {
   mode?: string | null;
   cwd: string;
   prompt: string;
-  /** A model for the new agent, carried over from the continued thread. */
+  /** A model for the new agent: picked, remembered, or carried over. */
   model?: string | null;
+  /** A reasoning effort for it (#77). */
+  effort?: string | null;
   /** Continue this pane's thread (#57). */
   continueFrom?: PaneId;
 }
@@ -44,8 +48,8 @@ interface HomeProps {
 }
 
 const providers = [
-  { id: "claude", name: "Claude", note: "default model" },
-  { id: "codex", name: "Codex", note: "default model" },
+  { id: "claude", name: "Claude", note: "Anthropic" },
+  { id: "codex", name: "Codex", note: "OpenAI" },
 ] as const;
 
 /** Folders agents and terminals already run in, most recent workspace first. */
@@ -76,7 +80,17 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
   );
   const cwd = folder?.path ?? null;
   const mode = modeForHome(modeChoice, provider, cwd);
-  const model = draft && provider === draft.provider ? draft.model : null;
+  // The last model and effort per provider (#77); a continued thread keeps
+  // its own model.
+  const [choices, setChoices] = useState<Record<string, ModelChoice>>(() => ({
+    claude: lastChoice("claude"),
+    codex: lastChoice("codex"),
+  }));
+  const choice: ModelChoice =
+    draft && provider === draft.provider && draft.model
+      ? { model: draft.model, effort: choices[provider].effort }
+      : choices[provider];
+  const model = choice.model;
   const [open, setOpen] = useState<"folder" | "model" | null>(null);
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
@@ -126,6 +140,7 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
       cwd: sendAction.cwd,
       prompt: sendAction.prompt,
       model,
+      effort: choice.effort,
       continueFrom: draft?.from,
     });
     setBusy(false);
@@ -231,9 +246,18 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
             >
               <ProviderMark provider={provider} />
               {provider === "claude" ? "Claude" : "Codex"}
-              {model && <span className="mono faint">{model}</span>}
               <Icon name="chevDown" className="cv" />
             </button>
+            <ModelPicker
+              provider={provider}
+              choice={choice}
+              below
+              onPick={async (picked) => {
+                setChoices((now) => ({ ...now, [provider]: picked }));
+                rememberChoice(provider, picked);
+                return null;
+              }}
+            />
             <ModePicker
               key={`${provider}:${cwd ?? ""}`}
               provider={provider}

@@ -725,6 +725,10 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
         const result = await command({ op: "agent_set_mode", pane, mode, confirm_bypass: confirmBypass || undefined });
         return "Err" in result ? result.Err : null;
       },
+      setModel: async (pane, choice) => {
+        const result = await command({ op: "agent_set_model", pane, model: choice.model, effort: choice.effort });
+        return "Err" in result ? result.Err : null;
+      },
       brief: async (pane) => {
         const result = await command({ op: "agent_brief", pane });
         if (!("Err" in result)) askedBrief.current.add(pane);
@@ -884,6 +888,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
       permission_mode: start.mode ?? undefined,
       confirm_bypass: start.mode === "bypassPermissions" || undefined,
       model: start.model ?? undefined,
+      effort: start.effort ?? undefined,
       continue_from: start.continueFrom,
     });
     if ("Err" in result) {

@@ -26,6 +26,8 @@ import { MemoryCard } from "./memory";
 import { mentionedHandles, type Profile, profileOf } from "./mentions";
 import { MentionMenu, RoomAsk, type RoomHost, RoomReply, RoomStatus, useMentionMenu } from "./rooms";
 import { BYPASS, ModePicker, modeLabel, nextSafeMode } from "./modes";
+import { ModelPicker } from "./model-picker";
+import { type ModelChoice, choiceLabel, rememberChoice } from "./model-choice";
 import type { AgentDecision, AgentEvent, AgentLimit, MemoryAction, PaneId, PaneMeta, PendingPermission, ReplyResult, ThreadAction } from "./protocol";
 import { PlanPanel } from "./plan-panel";
 import { compactedHow, compactionSizes, contextPercent, useNow } from "./meters";
@@ -202,6 +204,8 @@ export interface AgentHost {
   resume(pane: PaneId): Promise<ReplyResult>;
   /** Switch the permission mode (#62); resolves to an error to show, or null. */
   setMode(pane: PaneId, mode: string, confirmBypass: boolean): Promise<string | null>;
+  /** Switch model and effort from the next turn on (#77). */
+  setModel(pane: PaneId, choice: ModelChoice): Promise<string | null>;
   /** Ask for a handoff brief (#57): written after the running turn, never
    * interrupting it. */
   brief(pane: PaneId): Promise<ReplyResult>;
@@ -358,6 +362,7 @@ type Item =
   | { type: "limit"; id: number; event: AgentEvent }
   | { type: "handoff"; id: number; event: AgentEvent }
   | { type: "mode"; id: number; event: AgentEvent }
+  | { type: "model"; id: number; event: AgentEvent }
   | { type: "compaction"; id: number; event: AgentEvent }
   | { type: "brief"; id: number; event: AgentEvent }
   | { type: "link"; id: number; event: AgentEvent }
@@ -465,6 +470,9 @@ function toItems(events: AgentEvent[]): Item[] {
         break;
       case "mode":
         items.push({ type: "mode", id: e.id, event: e });
+        break;
+      case "model":
+        items.push({ type: "model", id: e.id, event: e });
         break;
       case "brief":
         // Waiting and writing show in the bar above the composer.
@@ -965,6 +973,16 @@ export function ChatView({
           cwd={meta.cwd}
           onPick={(mode, confirm) => host.setMode(pane, mode, confirm)}
         />
+        <ModelPicker
+          provider={agent.provider}
+          choice={{ model: agent.model ?? null, effort: agent.effort ?? null }}
+          disabled={!host.live}
+          onPick={async (choice) => {
+            const error = await host.setModel(pane, choice);
+            if (!error) rememberChoice(agent.provider, choice);
+            return error;
+          }}
+        />
         {agent.busy && (
           <button type="button" className="button" disabled={!host.live} onClick={() => void host.interrupt(pane)}>
             Stop
@@ -1248,6 +1266,18 @@ function ChatItem({
             {compactedHow(e.trigger)}
             {sizes && <span className="muted"> · {sizes}</span>}
           </span>
+        </div>
+      );
+    }
+    case "model": {
+      // Model ids and efforts are text, checked by the daemon; shown as text.
+      const e = item.event;
+      const label = choiceLabel({ model: str(e.to) || null, effort: str(e.effort) || null });
+      return (
+        <div className="mode-mark" data-event={item.id} role="separator">
+          <Icon name="sliders" />
+          Model: {label}
+          <span className="faint">from the next turn on</span>
         </div>
       );
     }
