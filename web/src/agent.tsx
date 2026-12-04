@@ -695,12 +695,21 @@ export function ChatView({
     }
     return null;
   }, [items]);
-  const widgetAnswer = useMemo<WidgetAnswer | null>(() => (host.live && !agent.busy ? {
-    async send(text) {
-      hostRef.current.logs.release(pane);
-      return failure(await hostRef.current.prompt(pane, text));
-    },
-  } : null), [host.live, agent.busy, pane]);
+  const [answered, setAnswered] = useState<number | null>(null);
+  const answering = useRef<number | null>(null);
+  const widgetAnswer = useMemo<WidgetAnswer | null>(() => (
+    host.live && !agent.busy && latestReply !== null && answered !== latestReply ? {
+      async send(text) {
+        // One answer per reply, even with two quick clicks on two widgets.
+        if (answering.current === latestReply) return "This reply is already being answered.";
+        answering.current = latestReply;
+        hostRef.current.logs.release(pane);
+        const failed = failure(await hostRef.current.prompt(pane, text));
+        if (failed) answering.current = null;
+        else setAnswered(latestReply);
+        return failed;
+      },
+    } : null), [host.live, agent.busy, pane, latestReply, answered]);
   // A finished tool or turn may have changed the file in the preview (#37).
   const lastStep = useMemo(() => {
     const events = log?.events ?? [];

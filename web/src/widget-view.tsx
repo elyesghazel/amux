@@ -3,14 +3,15 @@
 // after a click, and only while this is the latest reply of the thread.
 
 import { createContext, useContext, useState } from "react";
-import { type FieldValue, type Widget, checklistAnswer, formAnswer, initialValue } from "./widgets";
+import { type FieldValue, MAX_TEXT, type Widget, checklistAnswer, formAnswer, initialValue } from "./widgets";
 
 export interface WidgetAnswer {
   /** Sends text as the person's next prompt; resolves to an error, or null. */
   send(text: string): Promise<string | null>;
 }
 
-/** Set around the latest reply while the agent can take an answer. */
+/** Set around the latest reply while the agent can take an answer; one
+ * widget of that reply answers, then all of them stop. */
 export const WidgetContext = createContext<WidgetAnswer | null>(null);
 
 export function WidgetView({ widget }: { widget: Widget }) {
@@ -20,8 +21,12 @@ export function WidgetView({ widget }: { widget: Widget }) {
   const [error, setError] = useState<string | null>(null);
   const off = !answer || sending || sent !== null;
 
-  async function send(text: string) {
+  async function send(text: string | null) {
     if (off) return;
+    if (text === null) {
+      setError("This answer is too long to send.");
+      return;
+    }
     setSending(true);
     setError(null);
     const failed = await answer.send(text);
@@ -32,6 +37,7 @@ export function WidgetView({ widget }: { widget: Widget }) {
 
   return (
     <div className={`widget widget-${widget.type}`} role="group" aria-label={prompt(widget) || "Agent widget"}>
+      <p className="widget-from faint">From the agent</p>
       {prompt(widget) && <p className="widget-prompt">{prompt(widget)}</p>}
       <Body widget={widget} off={off} send={(text) => void send(text)} />
       {sent !== null ? (
@@ -39,7 +45,7 @@ export function WidgetView({ widget }: { widget: Widget }) {
       ) : error ? (
         <p className="widget-note error" role="status">{error}</p>
       ) : (
-        !answer && interactive(widget) && <p className="widget-note faint">Answer the latest reply to use this.</p>
+        !answer && interactive(widget) && <p className="widget-note faint">Only the latest reply's widgets answer, while the agent waits.</p>
       )}
     </div>
   );
@@ -60,7 +66,7 @@ function interactive(widget: Widget): boolean {
   return widget.type === "choice" || widget.type === "checklist" || widget.type === "form";
 }
 
-function Body({ widget, off, send }: { widget: Widget; off: boolean; send(text: string): void }) {
+function Body({ widget, off, send }: { widget: Widget; off: boolean; send(text: string | null): void }) {
   switch (widget.type) {
     case "choice":
       return (
@@ -123,7 +129,7 @@ function Checklist({ items, off, send }: { items: string[]; off: boolean; send(t
   );
 }
 
-function Form({ widget, off, send }: { widget: Extract<Widget, { type: "form" }>; off: boolean; send(text: string): void }) {
+function Form({ widget, off, send }: { widget: Extract<Widget, { type: "form" }>; off: boolean; send(text: string | null): void }) {
   const [values, setValues] = useState<FieldValue[]>(() => widget.fields.map(initialValue));
   const set = (i: number, value: FieldValue) => setValues((v) => v.map((old, j) => (j === i ? value : old)));
   return (
@@ -150,7 +156,7 @@ function Form({ widget, off, send }: { widget: Extract<Widget, { type: "form" }>
                 </span>
               ) : (
                 <span className="dlg-in">
-                  <input type={f.kind} value={String(values[i])} disabled={off} maxLength={500}
+                  <input type={f.kind} value={String(values[i])} disabled={off} maxLength={MAX_TEXT}
                     placeholder={f.kind === "text" ? f.placeholder : undefined}
                     min={f.kind === "number" ? f.min : undefined} max={f.kind === "number" ? f.max : undefined}
                     step={f.kind === "number" ? (f.step ?? "any") : undefined}

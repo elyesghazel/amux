@@ -5536,3 +5536,8 @@ button.mode-chip[aria-expanded="true"] {
   padding: 4px 10px 6px;
   font-size: 12px;
 }
+.widget-from {
+  margin: 0 0 -4px;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
