@@ -794,6 +794,39 @@ The daemon is a remote shell. One auth or Origin bug means remote code execution
 - **Remote via tailscale serve, how-to:**
   - Server: `[server] listen = "127.0.0.1:7878"` and `public_url = "https://<machine>.<tailnet>.ts.net"` in `config.toml` (the public URL's host joins the `Host` allowlist and its origin the `Origin` allowlist), then `tailscale serve --bg --https=443 http://127.0.0.1:7878` and `perch pair --label laptop`.
   - Client: `perch pair --redeem CODE -e vps --url https://<machine>.<tailnet>.ts.net`, then `perch -e vps`.
+- **Remote access from Settings (#64):** Settings, Remote access in the app and `perch remote [status | on
+  [--method tailscale|local] | off]` do the how-to above at runtime, without a restart.
+  - Requests: `remote_status` (anyone with a session; says whether this caller may change it) and
+    `remote_set{enabled, method?}`, plus `pair`, `devices` and `revoke` over the WebSocket. `remote_set`,
+    `pair` and `revoke` need a control caller: the local socket (uid check) outside panes, or a TCP
+    session that is all of: full scope, a direct loopback request (no `x-forwarded-*`, `forwarded`,
+    `x-real-ip`, `via`, `tailscale-*`, `cf-connecting-ip` or `true-client-ip` header, `Host` is the
+    listener's loopback authority), a peer socket owned by our uid in `/proc/net/tcp`, and every process
+    holding that socket outside panes (the same descendant walk as `perch pair`). The answer is decided on the
+    first such request and kept for the connection; it fails closed, and only Linux can say yes over TCP.
+    A remote device, a view device or a pane is refused with a message saying why; `devices` (list) stays
+    open to full devices.
+  - Enabling: binds `[server] listen` (default `127.0.0.1:7878`; when that is taken and `listen` was unset,
+    a free loopback port), and only ever a loopback address: a non-loopback `listen` is refused at start and
+    on enable. For `tailscale`: `tailscale status --json` must say `Running` with a MagicDNS name, then
+    `tailscale serve status --json` is read for `[server] tailscale_https_port` (default 443). A free port gets
+    `tailscale serve --bg --https=PORT http://127.0.0.1:P`; a port that already proxies exactly that target is
+    reused; anything else (another handler or target, a TCP forward, Funnel) is refused with a hint to pick
+    another port. `public_url` is set from the MagicDNS name only when it was empty. A failure rolls back what
+    this call did.
+  - `tailscale` runs as an argument list with a 20 s limit (killed after), found on `PATH` or at
+    `[server] tailscale`; missing, logged out or failing gives a clear message and changes nothing. Its
+    output reaches clients only as one cleaned line of at most 300 characters.
+  - What perch set up is recorded in `remote-<env>.json` (0600, next to `devices.toml`): the `listen` and
+    `public_url` it wrote and the serve port and target. Disabling undoes only those, and only while they still
+    hold: `serve --https=PORT off` runs only when the port still proxies perch's own target, and a `listen` or
+    `public_url` that was there before (or was changed since) stays. Disabling stops the listener unless
+    `listen` is still configured, and detaches every paired device's session.
+  - `config.toml` is rewritten the way prefix + s saves it (comments are not kept), and only when it
+    parses: a broken file is refused, not overwritten.
+  - The auto-started local daemon never opens TCP: there `remote_set` says to run `perch serve`.
+  - Pairing from Settings issues the same 5-minute, single-use code as `perch pair` (the design's "10
+    minutes" is not used), with the QR matrix built by the daemon and drawn as SVG by the client.
 - **Pairing:**
   - `perch pair` prints a one-time code and a QR code for `https://host/#pair=CODE` (5 minutes, single use, invalidated after 5 wrong guesses; misses are also rate-limited overall).
   - The client exchanges it for a 256-bit device token, stored hashed in `~/.local/state/perch/devices.toml`, managed with `perch devices ls|revoke`.
