@@ -155,3 +155,10 @@ test("thread steps wrap around and start at an end", () => {
   assert.equal(stepThread([1, 2, 3], null, -1), 3);
   assert.equal(stepThread([], null, 1), null);
 });
+
+test("find matches every case-insensitive occurrence without overlap", async () => {
+  const { matchOffsets } = await import("../src/keymap.ts");
+  assert.deepEqual(matchOffsets("Foo foo FOO", "foo"), [0, 4, 8]);
+  assert.deepEqual(matchOffsets("aaaa", "aa"), [0, 2]);
+  assert.deepEqual(matchOffsets("abc", ""), []);
+});

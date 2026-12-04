@@ -2,6 +2,7 @@
 // and the project > workspace > agent tree for the sidebar.
 
 import { type PaneId, type PaneMeta, type WorkspaceMeta, leaves } from "./protocol";
+import { CHATS_KEY, isChatFolder } from "./chats";
 
 export type Activity = "needs" | "parked" | "working" | "done" | "idle" | "exited";
 
@@ -96,22 +97,29 @@ function treeOrder(ids: PaneId[], panes: Map<PaneId, PaneMeta>): AgentNode[] {
   return out;
 }
 
-export function buildTree(workspaces: WorkspaceMeta[], panes: Map<PaneId, PaneMeta>): ProjectView[] {
+export function buildTree(
+  workspaces: WorkspaceMeta[],
+  panes: Map<PaneId, PaneMeta>,
+  chatsDir: string | null = null,
+): ProjectView[] {
   const projects = new Map<string, ProjectView>();
   workspaces.forEach((ws, index) => {
     const ids = leaves(ws.root).filter((id) => panes.has(id));
     const agents = treeOrder(ids, panes);
     const lead = agents.find((a) => a.pane.id === ws.focus && a.depth === 0)?.pane ?? agents[0]?.pane;
+    const chat = !lead?.project && isChatFolder(lead?.cwd, chatsDir);
     const root = lead?.project ?? null;
-    const key = root ?? "";
+    const key = chat ? CHATS_KEY : (root ?? "");
     let project = projects.get(key);
     if (!project) {
-      project = {
-        key,
-        label: root ? basename(root) : "other",
-        title: root ?? "Workspaces outside a git repository",
-        workspaces: [],
-      };
+      project = chat
+        ? { key, label: "Chats", title: `Chats without a folder, in ${chatsDir}`, workspaces: [] }
+        : {
+            key,
+            label: root ? basename(root) : "other",
+            title: root ?? "Workspaces outside a git repository",
+            workspaces: [],
+          };
       projects.set(key, project);
     }
     project.workspaces.push({
@@ -121,8 +129,9 @@ export function buildTree(workspaces: WorkspaceMeta[], panes: Map<PaneId, PaneMe
       agents,
     });
   });
-  // Projects keep the daemon's workspace order; "other" goes last.
-  return [...projects.values()].sort((a, b) => Number(a.key === "") - Number(b.key === ""));
+  // Projects keep the daemon's workspace order; "other", then Chats, go last.
+  const rank = (p: ProjectView) => (p.key === CHATS_KEY ? 2 : p.key === "" ? 1 : 0);
+  return [...projects.values()].sort((a, b) => rank(a) - rank(b));
 }
 
 /** The workspace that holds `pane`. */

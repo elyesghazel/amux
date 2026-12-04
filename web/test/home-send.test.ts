@@ -56,3 +56,29 @@ test("only a pick made before any folder survives picking one (#105 review)", ()
   assert.equal(away, null);
   assert.equal(modeForHome(choiceAfterFolder(away, "/srv/production", "/srv/staging"), "claude", "/srv/staging"), null);
 });
+
+test("No folder sends without a folder and lets the daemon make one (#111)", () => {
+  assert.deepEqual(homeSendAction("fix it", null, false, true), { kind: "send", cwd: null, prompt: "fix it" });
+  assert.deepEqual(homeSendAction("  ", null, false, true), { kind: "disabled" });
+  // Without the explicit pick it still asks for a folder: never a silent default.
+  assert.deepEqual(homeSendAction("fix it", null, false), { kind: "pick-folder" });
+});
+
+test("the folder list starts with No folder and filters as you type (#111)", async () => {
+  const { folderChoices } = await import("../src/home-send.ts");
+  const recent = [
+    { path: "/srv/app", branch: "main" },
+    { path: "/home/u/notes", branch: null },
+  ];
+  assert.deepEqual(folderChoices(recent, "").map((c) => c.kind), ["chat", "recent", "recent"]);
+  assert.deepEqual(folderChoices(recent, "app"), [{ kind: "recent", path: "/srv/app", branch: "main" }]);
+  assert.deepEqual(folderChoices(recent, "no f"), [{ kind: "chat" }]);
+  assert.deepEqual(folderChoices(recent, "/srv/new"), [{ kind: "path", path: "/srv/new" }]);
+  assert.deepEqual(folderChoices(recent, "/srv/app").map((c) => c.kind), ["recent"]);
+  assert.deepEqual(folderChoices(recent, "/srv").map((c) => c.kind), ["path", "recent"]);
+});
+
+test("an older daemon without chats gets no No folder entry", async () => {
+  const { folderChoices } = await import("../src/home-send.ts");
+  assert.deepEqual(folderChoices([{ path: "/srv/app", branch: null }], "", false).map((c) => c.kind), ["recent"]);
+});

@@ -4,8 +4,8 @@
 // it with the agent's handoff brief as an editable draft: text only, and
 // sent only when the person presses Send.
 
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
-import { type HomeModeChoice, choiceAfterFolder, homeSendAction, homeStartError, modeForHome } from "./home-send";
+import { Fragment, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type HomeModeChoice, choiceAfterFolder, folderChoices, homeSendAction, homeStartError, modeForHome } from "./home-send";
 import { Icon, Logo, ProviderMark } from "./icons";
 import { appended, dictationPrefs } from "./dictation";
 import { DictationPanel, InstallOffer, MicButton, useDictation, useDictationKeys } from "./dictate";
@@ -24,7 +24,9 @@ export interface HomeStart {
   provider: HomeProvider;
   /** A mode picked on the home prompt; null keeps the preset's. */
   mode?: string | null;
-  cwd: string;
+  /** null with `chat`: No folder, the daemon makes an empty one (#111). */
+  cwd: string | null;
+  chat?: boolean;
   prompt: string;
   /** A model for the new agent: picked, remembered, or carried over. */
   model?: string | null;
@@ -37,7 +39,11 @@ export interface HomeStart {
 interface Folder {
   path: string;
   branch: string | null;
+  /** No folder (#111): a new empty chat folder on the server. */
+  chat?: boolean;
 }
+
+const NO_FOLDER: Folder = { path: "", branch: null, chat: true };
 
 interface HomeProps {
   projects: ProjectView[];
@@ -47,6 +53,10 @@ interface HomeProps {
   /** Continue a thread from its brief; the parent remounts Home per draft. */
   draft?: ContinueDraft | null;
   onDiscard?(): void;
+  /** Bumped by Ctrl+N (open the folder list) and Ctrl+Shift+N (No folder). */
+  pickFolder?: { n: number; chat: boolean };
+  /** The daemon makes No folder chats (feature "chats"); older ones can't. */
+  noFolder?: boolean;
 }
 
 const providers = [
@@ -69,7 +79,7 @@ function recentFolders(projects: ProjectView[]): Folder[] {
   return [...seen.values()].slice(0, 8);
 }
 
-export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeProps) {
+export function Home({ projects, env, onStart, onOpen, draft, onDiscard, pickFolder: keyPick, noFolder = false }: HomeProps) {
   const folders = useMemo(() => recentFolders(projects), [projects]);
   // The brief goes in as the value of a textarea: text, never markup, with
   // invisible characters shown.
@@ -82,7 +92,8 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
   const [modeChoice, setModeChoice] = useState<HomeModeChoice | null>(() =>
     draft?.mode ? { mode: draft.mode, provider: draft.provider, cwd: draft.cwd } : null,
   );
-  const cwd = folder?.path ?? null;
+  const chat = !!folder?.chat;
+  const cwd = folder && !folder.chat ? folder.path : null;
   const mode = modeForHome(modeChoice, provider, cwd);
   // The last model and effort per provider (#77); a continued thread keeps
   // its own model.
@@ -121,7 +132,24 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
     autoSend.current = dictationPrefs.get().send && !draft && mode !== "auto" && mode !== BYPASS;
   });
   const dictationKey = useDictationKeys(dictation);
-  const sendAction = homeSendAction(text, cwd, busy || dictation.active);
+  const sendAction = homeSendAction(text, cwd, busy || dictation.active, chat);
+  const [active, setActive] = useState(0);
+  const folderList = folderChoices(folders, typed, noFolder);
+  const lastKey = useRef(keyPick?.n ?? 0);
+  // Ctrl+N opens the folder list; Ctrl+Shift+N picks No folder (#111).
+  useEffect(() => {
+    if (!keyPick || keyPick.n === lastKey.current) return;
+    lastKey.current = keyPick.n;
+    if (keyPick.chat && noFolder) {
+      pickFolder(NO_FOLDER);
+      setOpen(null);
+      box.current?.focus();
+    } else {
+      setTyped("");
+      setActive(0);
+      setOpen("folder");
+    }
+  });
   useEffect(() => {
     if (!dictated || !autoSend.current) return;
     autoSend.current = false;
@@ -146,6 +174,7 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
       provider,
       mode,
       cwd: sendAction.cwd,
+      chat: sendAction.cwd === null,
       prompt: sendAction.prompt,
       // ACP agents take their model from their own config (#79).
       model: provider === "acp" ? null : model,
@@ -167,6 +196,14 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
     setBypassWaits(false);
     setModeChoice((now) => choiceAfterFolder(now, folder?.path ?? null, next.path));
     setFolder(next);
+  }
+
+  function choose(c: ReturnType<typeof folderChoices>[number]) {
+    pickFolder(c.kind === "chat" ? NO_FOLDER : { path: c.path, branch: c.kind === "recent" ? c.branch : null });
+    setTyped("");
+    setActive(0);
+    setOpen(null);
+    box.current?.focus();
   }
 
   function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
@@ -215,6 +252,7 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
           <textarea
             hidden={dictation.active}
             ref={box}
+            data-k="composer"
             className="cmp-t"
             value={text}
             rows={draft ? 14 : 4}
@@ -235,10 +273,10 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
               className="chip"
               aria-expanded={open === "folder"}
               onClick={() => setOpen(open === "folder" ? null : "folder")}
-              title={folder?.path ?? "Pick a folder for the agent"}
+              title={chat ? "No folder: a new empty folder for this chat" : folder?.path ?? "Pick a folder for the agent"}
             >
-              <Icon name="folder" />
-              <b>{folder ? basename(folder.path) : "Pick a folder"}</b>
+              <Icon name={chat ? "chat" : "folder"} />
+              <b>{chat ? "No folder" : folder ? basename(folder.path) : "Pick a folder"}</b>
               {folder?.branch && (
                 <span className="mono faint chip-branch">
                   <Icon name="branch" />
@@ -307,53 +345,65 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
                 className="pop-in"
                 onSubmit={(e) => {
                   e.preventDefault();
+                  const pick = folderList[Math.min(active, folderList.length - 1)];
                   const path = typed.trim();
-                  if (!path) return;
-                  // The daemon resolves relative paths against its own folder
-                  // and does not expand ~, so only full paths are accepted.
-                  if (!path.startsWith("/")) {
-                    setError(`Use a full path on ${env}, starting with /`);
+                  if (!pick) {
+                    // The daemon resolves relative paths against its own folder
+                    // and does not expand ~, so only full paths are accepted.
+                    if (path) setError(`Use a full path on ${env}, starting with /`);
                     return;
                   }
-                  pickFolder({ path, branch: null });
-                  setTyped("");
-                  setOpen(null);
+                  choose(pick);
                 }}
               >
                 <Icon name="search" />
                 <input
                   value={typed}
-                  onChange={(e) => setTyped(e.target.value)}
-                  placeholder={`A folder on ${env}, e.g. /srv/app`}
+                  onChange={(e) => {
+                    setTyped(e.target.value);
+                    setActive(0);
+                  }}
+                  placeholder={`Filter, or a full path on ${env}`}
                   aria-label="Folder path"
+                  aria-activedescendant={folderList.length ? `home-folder-${Math.min(active, folderList.length - 1)}` : undefined}
                   onKeyDown={(e) => {
                     if (e.key === "Escape") {
                       setOpen(null);
                       box.current?.focus();
+                    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                      e.preventDefault();
+                      const step = e.key === "ArrowDown" ? 1 : -1;
+                      setActive((i) => (folderList.length ? (i + step + folderList.length) % folderList.length : 0));
                     }
                   }}
                   autoFocus
                 />
               </form>
-              {folders.length > 0 && <div className="pop-h">Recent</div>}
-              {folders.map((f) => (
-                <button
-                  key={f.path}
-                  type="button"
-                  role="option"
-                  aria-selected={f.path === folder?.path}
-                  className="pop-o"
-                  onClick={() => {
-                    pickFolder(f);
-                    setOpen(null);
-                  }}
-                >
-                  <Icon name="folder" />
-                  {basename(f.path)}
-                  <span className="r mono faint">{shortPath(f.path)}</span>
-                  {f.path === folder?.path && <Icon name="check" className="ok" />}
-                </button>
-              ))}
+              {folderList.map((c, i) => {
+                const picked = c.kind === "chat" ? chat : !chat && c.path === folder?.path;
+                const first = c.kind === "recent" && (i === 0 || folderList[i - 1].kind !== "recent");
+                return (
+                  <Fragment key={c.kind === "chat" ? "chat" : `${c.kind}:${c.path}`}>
+                    {first && <div className="pop-h">Recent</div>}
+                    <button
+                      id={`home-folder-${i}`}
+                      type="button"
+                      role="option"
+                      aria-selected={picked}
+                      className={`pop-o${i === Math.min(active, folderList.length - 1) ? " active" : ""}`}
+                      onPointerMove={() => i !== active && setActive(i)}
+                      onClick={() => choose(c)}
+                    >
+                      <Icon name={c.kind === "chat" ? "chat" : "folder"} />
+                      {c.kind === "chat" ? "No folder" : c.kind === "path" ? `Use ${basename(c.path)}` : basename(c.path)}
+                      <span className="r mono faint">
+                        {c.kind === "chat" ? "a new empty folder for this chat" : shortPath(c.path)}
+                      </span>
+                      {picked && <Icon name="check" className="ok" />}
+                    </button>
+                  </Fragment>
+                );
+              })}
             </div>
           )}
           {open === "model" && (

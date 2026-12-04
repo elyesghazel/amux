@@ -28,13 +28,39 @@ export function choiceAfterFolder(
 type HomeSendAction =
   | { kind: "disabled" }
   | { kind: "pick-folder" }
-  | { kind: "send"; cwd: string; prompt: string };
+  | { kind: "send"; cwd: string | null; prompt: string };
 
-export function homeSendAction(text: string, folder: string | null, blocked: boolean): HomeSendAction {
+/** `chat`: the user picked No folder (#111), so the daemon makes one. */
+export function homeSendAction(text: string, folder: string | null, blocked: boolean, chat = false): HomeSendAction {
   const prompt = text.trim();
   if (!prompt || blocked) return { kind: "disabled" };
+  if (chat) return { kind: "send", cwd: null, prompt };
   if (!folder) return { kind: "pick-folder" };
   return { kind: "send", cwd: folder, prompt };
+}
+
+export type FolderChoice =
+  | { kind: "chat" }
+  | { kind: "path"; path: string }
+  | { kind: "recent"; path: string; branch: string | null };
+
+/** The folder list (#111): No folder first, then a typed full path, then the
+ * recent folders that match what is typed. Enter picks the first. */
+export function folderChoices(
+  recent: { path: string; branch: string | null }[],
+  typed: string,
+  noFolder = true,
+): FolderChoice[] {
+  const query = typed.trim().toLowerCase();
+  const out: FolderChoice[] = [];
+  if (noFolder && (!query || "no folder".includes(query) || "chat".includes(query))) out.push({ kind: "chat" });
+  if (query.startsWith("/") && !recent.some((f) => f.path.toLowerCase() === query)) {
+    out.push({ kind: "path", path: typed.trim() });
+  }
+  for (const f of recent) {
+    if (!query || f.path.toLowerCase().includes(query)) out.push({ kind: "recent", path: f.path, branch: f.branch });
+  }
+  return out;
 }
 
 export function homeStartError(error: string): string {
