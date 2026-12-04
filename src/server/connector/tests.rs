@@ -342,7 +342,7 @@ fn the_full_sign_in_flow_and_its_refusals() {
 #[test]
 fn a_device_token_is_no_connector_token() {
     let dir = tempfile::tempdir().unwrap();
-    let mut devices = PairingStore::open(&dir.path().join("devices-x.toml")).unwrap();
+    let mut devices = PairingStore::open(dir.path().join("devices-x.toml")).unwrap();
     let (device_token, _) = devices.mint("phone", Scope::Full).unwrap();
     let cfg = ConnectorConfig {
         listen: None,
