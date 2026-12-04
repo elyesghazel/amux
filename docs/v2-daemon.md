@@ -918,19 +918,23 @@ A development server a pane's processes listen on opens through the daemon as a 
 
 - **Which ports.** `pane_ports{pane}` (full scope, refused inside panes) lists the TCP ports that the
   pane's first process, its descendants or members of its session listen on, bound to loopback or any
-  address, read from `/proc/net/tcp{,6}` and the processes' sockets like `ss -p`. A listener bound to
+  address, read from `/proc/net/tcp{,6}` (bounded: 32,768 processes, 256 in the pane, 1,024 sockets
+  each) and the processes' sockets like `ss -p`. A listener bound to
   another specific address, of another user, or outside the pane is never offered and never proxied,
-  so a link can't reach other services of the machine. The client polls every 3 s while the pane is
+  so a link can't reach other services of the machine. A listener on a specific loopback address
+  (`127.0.0.2`) is reached there, not at `127.0.0.1`; an exited pane has no ports. The client polls every 3 s while the pane is
   visible.
 - **Isolation.** Agents write the page, so it must not run as the client's origin: every proxied
   response gets `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups allow-modals
   allow-downloads` (an opaque origin: no cookies, storage or same-origin access to the daemon, even when
   opened in its own tab), and the client frames it with the same `sandbox` attribute. The app's CSP
-  allows frames from `/port/` only. `Set-Cookie`, `Clear-Site-Data`, `Strict-Transport-Security`,
-  `Alt-Svc`, `Refresh`, `X-Frame-Options`, `Service-Worker-Allowed` and CORS credentials are dropped,
-  `Access-Control-Allow-Origin: *` (module scripts load from the opaque origin) and
-  `Referrer-Policy: no-referrer` added. Header lines are split at bare LFs and lines with control
-  characters or folding are dropped, so no header can hide behind another.
+  allows frames from `/port/` only. Only an allowlist of response headers passes (content type, length,
+  encoding, range, disposition, caching, `Vary`, `Location`, `Date`, CSP, `nosniff`, WebSocket
+  handshake): anything else, like `Set-Cookie`, `Clear-Site-Data`, `NEL`/`Report-To`,
+  `Service-Worker-Allowed` or HSTS, would act on the daemon's whole origin. `Access-Control-Allow-Origin: *`
+  (module scripts load from the opaque origin) and `Referrer-Policy: no-referrer` are added. Interim
+  `1xx` heads (but `101`) are dropped so the final head is the one rewritten; a head may end in bare
+  LFs, header lines are split at bare LFs, and lines with control characters or folding are dropped.
 - **Credential.** An opaque origin sends no cookies, so the path's `<cap>` (256 random bits per pane,
   in memory only) is the only credential. Full-scope clients get it from `pane_ports`; the pane gets it
   as `PERCH_PREVIEW_BASE` (`/port/<cap>/`), so a dev server can serve under its public path, e.g.
@@ -939,7 +943,8 @@ A development server a pane's processes listen on opens through the daemon as a 
   restart in a new pane. Only the Host allowlist is checked besides; Origin is `null` from the sandbox.
 - **Request.** The upstream gets `Host: localhost:<port>`, `Connection: close` (one request per
   connection, so every response is rewritten), and no `Cookie`, `Authorization`, `Origin`, `Referer`,
-  forwarding or `Tailscale-*` headers. A WebSocket upgrade (HMR) is tunnelled with
+  forwarding or `Tailscale-*` headers. A request with control characters in its method, target or
+  headers, or with both `Content-Length` and `Transfer-Encoding`, is refused. A WebSocket upgrade (HMR) is tunnelled with
   `Origin: http://localhost:<port>`. The path goes without the prefix; when that answers 404 or a
   redirect into the prefix (a server started with the base), a bodyless `GET`/`HEAD` is asked again
   with the full path and the port is remembered as such. Redirects to the dev server's own origin or
@@ -950,7 +955,10 @@ A development server a pane's processes listen on opens through the daemon as a 
   cached is reached (same user, inside or outside the pane). The page can send its own URL (with the
   capability) anywhere it likes; whoever gets it can reach that pane's ports through the daemon's
   listener until the pane closes or a device is revoked. A server that builds absolute URLs from
-  `Host` sees `localhost:<port>`.
+  `Host` sees `localhost:<port>`. Rotating capabilities doesn't close tunnels already open (an HMR
+  WebSocket). The 64 connections are shared by all panes. A request body that arrives after the
+  head is only sent on once the response head came, so a server that waits for the whole body times
+  out after 60 s. The listing runs on the event loop (bounded above).
 
 ### Live previews and inline widgets (#37)
 
