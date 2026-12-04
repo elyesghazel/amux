@@ -230,7 +230,7 @@ fn append_dotenv(
 /// Variables that pick which code runs, where an agent sends its requests or
 /// what the terminal is. Whoever can write a worktree's .env must not set them,
 /// even when `env_keys` lists them.
-fn reserved_key(key: &str) -> bool {
+pub(super) fn reserved_key(key: &str) -> bool {
     const NAMES: &[&str] = &[
         "PATH",
         "HOME",

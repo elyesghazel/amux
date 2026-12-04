@@ -1660,6 +1660,11 @@ impl App {
                 }
             }
             KeyCode::Char('s') | KeyCode::Char('w') => {
+                // The presets on disk win: the Providers tab (#76) may have
+                // changed them since this client read config.toml.
+                if let Ok((disk, None)) = Config::load_from(&crate::config::config_path()) {
+                    self.cfg.presets = disk.presets;
+                }
                 match self.cfg.save() {
                     Ok(p) => self.flash(format!("saved {}", shorten_path(&p)), false),
                     Err(e) => self.flash(format!("save failed: {e:#}"), true),

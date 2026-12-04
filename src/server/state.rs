@@ -920,6 +920,11 @@ impl Server {
             );
             return;
         }
+        // Presets belong to the daemon since the Providers tab (#76): a
+        // client's copy may be stale (an env value removed, a preset switched
+        // off or added since), so only the settings it edits are taken.
+        let mut cfg = cfg;
+        cfg.presets = self.cfg.presets.clone();
         self.update_config(cfg);
     }
 

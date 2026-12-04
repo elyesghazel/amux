@@ -249,18 +249,23 @@ impl Server {
                 }
                 found.clone()
             }
-            None => self
-                .cfg
-                .presets
-                .iter()
-                .find(|p| p.agent.as_deref() == Some(provider.as_str()))
-                .cloned()
-                .unwrap_or_else(|| Preset {
-                    name: format!("{provider}-agent"),
-                    command: vec![provider.clone()],
-                    agent: Some(provider.clone()),
-                    ..Preset::default()
-                }),
+            None => {
+                let ours = |p: &&Preset| p.agent.as_deref() == Some(provider.as_str());
+                match self.cfg.presets.iter().filter(ours).find(|p| !p.disabled) {
+                    Some(found) => found.clone(),
+                    // Every preset of it switched off in Providers (#76):
+                    // no made-up default either.
+                    None if self.cfg.presets.iter().any(|p| ours(&p)) => {
+                        return Err(format!("every {provider} preset is switched off"));
+                    }
+                    None => Preset {
+                        name: format!("{provider}-agent"),
+                        command: vec![provider.clone()],
+                        agent: Some(provider.clone()),
+                        ..Preset::default()
+                    },
+                }
+            }
         };
         let spec = self.agent_spec(&chosen, provider, cwd, model);
         Ok((chosen.name, spec))

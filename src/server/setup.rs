@@ -53,7 +53,8 @@ pub(super) const PROVIDERS: [Provider; 2] = [
 /// The agent preset setup checks for `provider`: `<provider>-agent`, else the
 /// first one of that provider. Only a configured one: nothing is guessed.
 fn preset_of<'a>(cfg: &'a Config, provider: &str) -> Option<&'a Preset> {
-    let ours = |p: &&Preset| p.agent.as_deref() == Some(provider) && !p.command.is_empty();
+    let ours =
+        |p: &&Preset| p.agent.as_deref() == Some(provider) && !p.command.is_empty() && !p.disabled;
     cfg.presets
         .iter()
         .filter(ours)
@@ -81,10 +82,20 @@ pub(super) fn program(preset: &Preset) -> Option<PathBuf> {
         .find(|p| p.is_absolute() && tailscale::executable(p))
 }
 
+/// The preset variables a probe or a sign-in gets: where the CLI keeps its
+/// account and where it finds its programs. Not the rest (API keys and the
+/// like, #76), so a probe's printed output can't carry their values back.
+const PROBE_ENV: &[&str] = &["PATH", "HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"];
+
 fn command(preset: &Preset, program: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(program);
     command.args(&preset.command[1..]).args(args);
-    command.envs(&preset.env);
+    command.envs(
+        preset
+            .env
+            .iter()
+            .filter(|(key, _)| PROBE_ENV.contains(&key.as_str())),
+    );
     if let Some(home) = dirs::home_dir() {
         command.current_dir(home);
     }
@@ -266,6 +277,7 @@ impl Server {
         let Some(found) = cfg.presets.iter_mut().find(|p| p.name == preset) else {
             bail!("no preset '{}' in config.toml", tailscale::clean(preset));
         };
+        ensure!(!found.disabled, "{preset} is switched off in Providers");
         let agent = found.agent.clone();
         if (model.is_some() || mode.is_some()) && agent.is_none() {
             bail!("a model and a mode are for agent presets only");
@@ -328,7 +340,13 @@ impl Server {
             let mut command = vec![bin.display().to_string()];
             command.extend_from_slice(&preset.command[1..]);
             command.extend(provider.sign_in.iter().map(|a| a.to_string()));
-            (command, preset.env.clone())
+            let env = preset
+                .env
+                .iter()
+                .filter(|(key, _)| PROBE_ENV.contains(&key.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            (command, env)
         };
         Ok(Preset {
             name: format!("{target}-sign-in"),
@@ -364,7 +382,7 @@ mod tests {
         fs::write(
             &path,
             format!(
-                "#!/bin/sh\necho \"$* $FAKE_HOME\" >> '{}'\n{body}\n",
+                "#!/bin/sh\necho \"$* $CLAUDE_CONFIG_DIR $SECRET_KEY\" >> '{}'\n{body}\n",
                 log.display()
             ),
         )
@@ -393,7 +411,8 @@ esac"#,
             match preset.agent.as_deref() {
                 Some("claude") => {
                     preset.command = vec![claude.clone()];
-                    preset.env.insert("FAKE_HOME".into(), "here".into());
+                    preset.env.insert("CLAUDE_CONFIG_DIR".into(), "here".into());
+                    preset.env.insert("SECRET_KEY".into(), "kept-out".into());
                 }
                 Some("codex") => preset.command = vec![h.dir.join("missing").display().to_string()],
                 _ => {}
@@ -418,6 +437,10 @@ esac"#,
         assert!(!out.to_string().contains("example.com"), "{out}");
         let log = fs::read_to_string(h.dir.join("claude.log")).unwrap();
         assert!(log.contains("auth status here"), "{log}");
+        assert!(
+            !log.contains("kept-out"),
+            "the probe got every variable: {log}"
+        );
     }
 
     #[test]
@@ -440,7 +463,7 @@ esac"#,
         let claude = h.server.sign_in_preset("claude").unwrap();
         assert_eq!(claude.command[1..], ["auth", "login"]);
         assert!(claude.command[0].ends_with("/claude"));
-        assert_eq!(claude.env["FAKE_HOME"], "here");
+        assert_eq!(claude.env["CLAUDE_CONFIG_DIR"], "here");
         assert!(claude.agent.is_none() && !claude.claude_hooks);
         let tailscale = h.server.sign_in_preset("tailscale").unwrap();
         assert_eq!(tailscale.command[1..], ["login"]);

@@ -229,6 +229,7 @@ impl Server {
                     .cfg
                     .presets
                     .iter()
+                    .filter(|p| !p.disabled)
                     .map(|p| {
                         json!({
                             "name": p.name,

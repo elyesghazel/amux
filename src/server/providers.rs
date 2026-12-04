@@ -19,9 +19,13 @@ use super::agent::forbidden_arg;
 use super::setup::{PROVIDERS, check, model_token, program};
 use super::state::{IN_PANE, Server};
 use super::tailscale::clean;
+use super::worktree_env::reserved_key;
 use super::{ClientId, ServerEvent};
 
 const MAX_ARGS: usize = 32;
+/// Besides the forbidden flags: arguments that bring hooks, MCP servers or
+/// other agents along, which profiles refuse too.
+const EXTRA_FLAGS: &[&str] = &["--plugin-dir", "--plugin-url", "--agents", "--agent"];
 const MAX_MODELS: usize = 32;
 const MAX_ENV_VALUE: usize = 8 * 1024;
 
@@ -44,9 +48,19 @@ fn name_ok(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+/// A variable a provider account may set: a well-formed name, and none that
+/// picks which code runs (`PATH`, `LD_*`, `NODE_OPTIONS`, ...), perch's own,
+/// or the account folders, which only "add another account" sets.
 fn env_name_ok(name: &str) -> bool {
+    let provider = ["ANTHROPIC_", "OPENAI_", "CLAUDE_", "CODEX_"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix));
     let mut bytes = name.bytes();
-    (1..=64).contains(&name.len())
+    (provider || !reserved_key(name))
+        && !matches!(name, "CLAUDE_CONFIG_DIR" | "CODEX_HOME")
+        && !name.starts_with("PERCH_")
+        && !name.starts_with("AMUX_")
+        && (1..=64).contains(&name.len())
         && bytes
             .next()
             .is_some_and(|b| b.is_ascii_uppercase() || b == b'_')
@@ -166,10 +180,20 @@ impl Server {
         }
         if let Some(args) = change.args {
             ensure!(args.len() <= MAX_ARGS, "at most {MAX_ARGS} arguments");
+            ensure!(
+                args.is_empty() || preset.agent.as_deref() != Some("codex"),
+                "perch starts codex as `<program> app-server`: no extra arguments"
+            );
             for arg in &args {
                 ensure!(
                     arg.len() <= 1024 && !arg.contains('\0'),
                     "an argument is too long"
+                );
+                let flag = arg.split_once('=').map_or(arg.as_str(), |(flag, _)| flag);
+                ensure!(
+                    !EXTRA_FLAGS.contains(&flag),
+                    "'{}' is not allowed: it loads plugins or agents perch didn't choose",
+                    clean(arg)
                 );
                 ensure!(
                     !forbidden_arg(arg),
@@ -251,6 +275,11 @@ impl Server {
             "there is already a preset '{new_name}'"
         );
         let folder = self.config_file.with_file_name("accounts").join(&new_name);
+        ensure!(
+            !folder.exists(),
+            "{} already exists: remove it first, it may hold an old sign-in",
+            folder.display()
+        );
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -258,6 +287,10 @@ impl Server {
         let mut preset = source.clone();
         preset.name = new_name.clone();
         preset.disabled = false;
+        // A separate account: none of the source's keys or tokens.
+        preset
+            .env
+            .retain(|key, _| !key.starts_with("ANTHROPIC_") && !key.starts_with("OPENAI_"));
         preset.env.insert(var.into(), folder.display().to_string());
         cfg.presets.push(preset);
         cfg.save_to_mode(&self.config_file, true)?;
@@ -271,7 +304,9 @@ impl Server {
             .presets
             .iter()
             .find(|p| {
-                p.name == target && PROVIDERS.iter().any(|v| Some(v.id) == p.agent.as_deref())
+                p.name == target
+                    && !p.disabled
+                    && PROVIDERS.iter().any(|v| Some(v.id) == p.agent.as_deref())
             })
             .filter(|p| program(p).is_some())
     }
@@ -398,12 +433,21 @@ mod tests {
             json!({"program": "-c"}),
             json!({"env_set": {"lower": "x"}}),
             json!({"env_set": {"A=B": "x"}}),
+            json!({"env_set": {"LD_PRELOAD": "/tmp/x.so"}}),
+            json!({"env_set": {"NODE_OPTIONS": "--require /tmp/x.js"}}),
+            json!({"env_set": {"PATH": "/tmp"}}),
+            json!({"env_set": {"CLAUDE_CONFIG_DIR": "/tmp/work"}}),
+            json!({"env_set": {"PERCH_SOCKET": "/tmp/s"}}),
+            json!({"args": ["--plugin-dir", "/tmp/p"]}),
+            json!({"args": ["--agents={}"]}),
         ];
         for change in refused {
             let reply = set(&mut h, "fake-agent", change.clone());
             assert_eq!(reply["ok"], false, "{change} {reply}");
         }
         assert!(set(&mut h, "shell", json!({"model": "x"}))["ok"] == false);
+        let codex = set(&mut h, "fake-codex", json!({"args": ["--foo"]}));
+        assert_eq!(codex["ok"], false, "{codex}");
         assert!(!h.server.config_file.exists());
     }
 
@@ -498,5 +542,83 @@ mod tests {
         ] {
             assert!(req.refused_in_pane(), "{req:?}");
         }
+    }
+
+    #[test]
+    fn with_every_preset_of_a_provider_off_none_starts_without_a_name() {
+        let mut h = Harness::new("providers-all-off");
+        assert_eq!(
+            set(&mut h, "fake-agent", json!({"enabled": false})),
+            json!({"ok": true})
+        );
+        let refused = h
+            .server
+            .resolve_agent(None, None, Some(h.dir.clone()), None);
+        let error = refused.map(|(name, _)| name).unwrap_err();
+        assert!(error.contains("switched off"), "{error}");
+        assert!(h.server.sign_in_preset("fake-agent").is_err());
+        let listed = h.server.request(Request::Presets).to_string();
+        assert!(!listed.contains("fake-agent"), "{listed}");
+        assert!(h.server.setup_defaults("fake-agent", None, None).is_err());
+    }
+
+    #[test]
+    fn a_client_config_keeps_the_daemons_presets() {
+        let mut h = Harness::new("providers-config-set");
+        let stale = h.server.cfg.clone();
+        set(
+            &mut h,
+            "fake-agent",
+            json!({"env_set": {"ANTHROPIC_API_KEY": "k"}}),
+        );
+        set(&mut h, "fake-codex", json!({"enabled": false}));
+        let mut from_tui = stale;
+        from_tui.scrollback = 777;
+        h.server.config_set(0, from_tui);
+        assert_eq!(h.server.cfg.scrollback, 777);
+        assert!(
+            h.server
+                .cfg
+                .presets
+                .iter()
+                .any(|p| p.name == "fake-codex" && p.disabled)
+        );
+        assert!(
+            h.server
+                .cfg
+                .preset("fake-agent")
+                .unwrap()
+                .env
+                .contains_key("ANTHROPIC_API_KEY")
+        );
+    }
+
+    #[test]
+    fn a_new_account_takes_no_keys_and_no_old_folder() {
+        let mut h = Harness::new("providers-account-clean");
+        set(
+            &mut h,
+            "fake-agent",
+            json!({"env_set": {"ANTHROPIC_API_KEY": "k"}}),
+        );
+        let add = |h: &mut Harness| {
+            h.server.request(Request::ProviderAccountAdd {
+                from: "fake-agent".into(),
+                name: "two".into(),
+            })
+        };
+        assert_eq!(add(&mut h)["ok"], true);
+        let env = &h.server.cfg.preset("claude-two").unwrap().env;
+        assert!(!env.contains_key("ANTHROPIC_API_KEY"), "{env:?}");
+        // Gone from config.toml, its folder left behind: not reused.
+        let mut cfg = h.server.cfg.clone();
+        cfg.presets.retain(|p| p.name != "claude-two");
+        cfg.save_to(&h.server.config_file).unwrap();
+        h.server.update_config(cfg);
+        let again = add(&mut h);
+        assert!(
+            again["error"].as_str().unwrap().contains("already exists"),
+            "{again}"
+        );
     }
 }
