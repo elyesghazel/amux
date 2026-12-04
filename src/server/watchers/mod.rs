@@ -1418,8 +1418,8 @@ impl Server {
                 self.trust.reload();
                 if !self.trust.contains(&wt.repo) {
                     let why = format!(
-                        "perch only pushes from a trusted repository (perch trust {}); the work \
-                         is on branch {}",
+                        "perch only pushes from a trusted repository: open an agent in {} and \
+                         press Trust folder; the work is on branch {}",
                         wt.repo.display(),
                         wt.branch
                     );
