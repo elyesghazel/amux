@@ -500,8 +500,8 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::Scope;
     use crate::proto::{ClientMsg, Command};
-    use crate::transport::Scope;
 
     use super::super::agent_panes::tests::Harness;
 
