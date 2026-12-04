@@ -1,6 +1,8 @@
 //! TUI state, input handling, layout and terminal notifications.
 
-use std::collections::{HashMap, VecDeque};
+mod agent;
+
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{
@@ -18,6 +20,8 @@ use crate::proto::{
 };
 use crate::settings;
 use crate::view::PaneView;
+
+pub use agent::{Activity, HomeDraft, ModeTarget, activity};
 
 /// Agent rows shown under one workspace in the sidebar.
 pub const MAX_AGENT_ROWS: usize = 8;
@@ -42,6 +46,9 @@ pub enum Action {
     ScrollMode,
     ToggleSidebar,
     Help,
+    ModePicker,
+    ContinueThread,
+    Home,
     Detach,
     Quit,
 }
@@ -73,6 +80,9 @@ impl Action {
             "scroll_mode" => ScrollMode,
             "toggle_sidebar" => ToggleSidebar,
             "help" => Help,
+            "mode_picker" => ModePicker,
+            "continue_thread" => ContinueThread,
+            "home" => Home,
             "detach" => Detach,
             "quit" => Quit,
             n => Workspace(
@@ -106,6 +116,9 @@ impl Action {
             ScrollMode => "scroll back".into(),
             ToggleSidebar => "toggle sidebar".into(),
             Help => "help".into(),
+            ModePicker => "permission mode".into(),
+            ContinueThread => "continue in a new thread".into(),
+            Home => "new agent prompt".into(),
             Detach | Quit => "detach".into(),
         }
     }
@@ -129,6 +142,9 @@ impl Action {
             "scroll_mode" => "scroll back",
             "toggle_sidebar" => "toggle sidebar",
             "help" => "this help",
+            "mode_picker" => "permission mode of the agent",
+            "continue_thread" => "continue the agent in a new thread",
+            "home" => "new agent prompt (folder, provider, mode)",
             "detach" | "quit" => "detach from perch",
             _ => "switch to workspace",
         }
@@ -168,6 +184,33 @@ pub enum Overlay {
         sel: usize,
     },
     Confirm(Confirm),
+    /// The permission mode picker (screen 21).
+    Mode {
+        target: ModeTarget,
+        sel: usize,
+    },
+    /// Turning Bypass on asks every time (screen 22).
+    Bypass {
+        target: ModeTarget,
+    },
+}
+
+/// One sidebar row (see `App::sidebar_rows`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SideRow {
+    Group(String),
+    Project(String),
+    Ws(usize),
+    Message(usize),
+    Pane { ws: usize, id: PaneId, depth: usize },
+    Gap,
+}
+
+/// What a click on a sidebar row selects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SideHit {
+    Ws(usize),
+    Pane(PaneId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -213,10 +256,26 @@ pub struct App {
     pub status_area: Rect,
     /// Outer rects of the active workspace's panes.
     pub pane_rects: Vec<(PaneId, Rect)>,
-    pub sidebar_hits: Vec<(Rect, usize)>,
+    pub sidebar_hits: Vec<(Rect, SideHit)>,
     /// Bytes for the outer terminal (notifications, mode switches).
     pub out: Vec<u8>,
     pub started: Instant,
+    /// Agent pane event logs and what the person does in each chat.
+    pub logs: HashMap<PaneId, crate::chat::AgentLog>,
+    pub chats: HashMap<PaneId, crate::chat::ChatUi>,
+    agent_subs: HashSet<PaneId>,
+    /// The daemon's environment name, from its welcome.
+    pub env: String,
+    pub home: HomeDraft,
+    /// The home prompt was opened over the open workspaces.
+    pub home_shown: bool,
+    /// Narrow terminal: the sidebar is hidden unless peeked at.
+    pub narrow: bool,
+    pub sidebar_peek: bool,
+    pub top_area: Rect,
+    /// Fixed time and clock for snapshot tests.
+    pub now_ms: Option<u64>,
+    pub clock: Option<String>,
 }
 
 impl App {
@@ -254,6 +313,17 @@ impl App {
             sidebar_hits: vec![],
             out: vec![],
             started: Instant::now(),
+            logs: HashMap::new(),
+            chats: HashMap::new(),
+            agent_subs: HashSet::new(),
+            env: String::new(),
+            home: HomeDraft::default(),
+            home_shown: false,
+            narrow: false,
+            sidebar_peek: false,
+            top_area: Rect::default(),
+            now_ms: None,
+            clock: None,
         };
         app.rebuild_keys();
         app
@@ -284,6 +354,17 @@ impl App {
             }
             out
         };
+        // Actions newer than a saved config get their default keys.
+        let defaults = crate::config::Keys::default();
+        for (name, specs) in &defaults.prefix {
+            if matches!(name.as_str(), "mode_picker" | "continue_thread" | "home") {
+                self.cfg
+                    .keys
+                    .prefix
+                    .entry(name.clone())
+                    .or_insert_with(|| specs.clone());
+            }
+        }
         let mut bad = vec![];
         self.prefix_binds = build(&self.cfg.keys.prefix, &mut bad);
         self.direct_binds = build(&self.cfg.keys.direct, &mut bad);
@@ -386,11 +467,119 @@ impl App {
             .collect()
     }
 
-    pub fn ws_agents(&self, i: usize) -> Vec<PaneId> {
-        let mut agents = self.ws_panes(i);
-        agents.retain(|id| self.views.get(id).is_some_and(|p| p.meta.parent.is_some()));
-        agents.sort_unstable();
-        agents
+    /// The sidebar, row by row: "Needs you", then project folders with their
+    /// workspaces and panes (helpers below their parent), then Settled.
+    pub fn sidebar_rows(&self) -> Vec<SideRow> {
+        let mut rows = vec![];
+        let live = |id: &PaneId| {
+            self.views
+                .get(id)
+                .is_some_and(|p| !p.meta.agent.as_ref().is_some_and(|a| a.settled))
+        };
+        let mut needs = vec![];
+        for i in 0..self.workspaces.len() {
+            for id in self.ws_panes(i) {
+                if live(&id)
+                    && self.views.get(&id).is_some_and(|p| {
+                        matches!(activity(&p.meta), Activity::Needs | Activity::Parked)
+                    })
+                {
+                    needs.push(SideRow::Pane {
+                        ws: i,
+                        id,
+                        depth: 0,
+                    });
+                }
+            }
+        }
+        if !needs.is_empty() {
+            rows.push(SideRow::Group("Needs you".into()));
+            rows.extend(needs);
+            rows.push(SideRow::Gap);
+        }
+        let mut projects: Vec<(String, Vec<usize>)> = vec![];
+        for i in 0..self.workspaces.len() {
+            let key = self
+                .views
+                .get(&self.workspaces[i].focus)
+                .and_then(|p| p.meta.project.as_ref())
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            match projects.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, list)) => list.push(i),
+                None => projects.push((key, vec![i])),
+            }
+        }
+        projects.sort_by_key(|(k, _)| k.is_empty());
+        for (key, list) in projects {
+            rows.push(SideRow::Project(if key.is_empty() {
+                "other".into()
+            } else {
+                crate::markdown::clean(&key)
+            }));
+            for i in list {
+                rows.push(SideRow::Ws(i));
+                if self.cfg.sidebar.show_message && self.ws_message(i).is_some() {
+                    rows.push(SideRow::Message(i));
+                }
+                let panes: Vec<PaneId> = self.ws_panes(i).into_iter().filter(live).collect();
+                if panes.len() > 1 {
+                    for (id, depth) in self.tree(&panes).into_iter().take(MAX_AGENT_ROWS) {
+                        rows.push(SideRow::Pane {
+                            ws: i,
+                            id,
+                            depth: depth + 1,
+                        });
+                    }
+                }
+            }
+        }
+        let settled: Vec<SideRow> = (0..self.workspaces.len())
+            .flat_map(|i| self.ws_panes(i).into_iter().map(move |id| (i, id)))
+            .filter(|(_, id)| !live(id))
+            .map(|(ws, id)| SideRow::Pane { ws, id, depth: 0 })
+            .collect();
+        if !settled.is_empty() {
+            rows.push(SideRow::Gap);
+            rows.push(SideRow::Group("Settled".into()));
+            rows.extend(settled);
+        }
+        rows
+    }
+
+    /// Panes in layout order, each helper right below its parent.
+    fn tree(&self, ids: &[PaneId]) -> Vec<(PaneId, usize)> {
+        let parent = |id: PaneId| {
+            self.views
+                .get(&id)
+                .and_then(|p| p.meta.parent)
+                .filter(|p| ids.contains(p) && *p != id)
+        };
+        let mut out = vec![];
+        fn visit(
+            id: PaneId,
+            depth: usize,
+            ids: &[PaneId],
+            parent: &dyn Fn(PaneId) -> Option<PaneId>,
+            out: &mut Vec<(PaneId, usize)>,
+        ) {
+            if out.iter().any(|(o, _)| *o == id) || depth > 8 {
+                return;
+            }
+            out.push((id, depth));
+            for &c in ids.iter().filter(|c| parent(**c) == Some(id)) {
+                visit(c, depth + 1, ids, parent, out);
+            }
+        }
+        for &id in ids.iter().filter(|id| parent(**id).is_none()) {
+            visit(id, 0, ids, &parent, &mut out);
+        }
+        // A parent cycle would leave panes out; show them flat.
+        for &id in ids {
+            visit(id, 0, ids, &parent, &mut out);
+        }
+        out
     }
 
     pub fn child_count(&self, id: PaneId) -> usize {
@@ -508,17 +697,31 @@ impl App {
     pub fn layout(&mut self, area: Rect) {
         self.area = area;
         let status_h = if area.height > 3 { 1 } else { 0 };
+        let top_h = if area.height > 8 { 1 } else { 0 };
         self.status_area = Rect {
             y: area.y + area.height - status_h,
             height: status_h,
             ..area
         };
-        let body = Rect {
-            height: area.height - status_h,
+        self.top_area = Rect {
+            height: top_h,
             ..area
         };
-        let sw = self.cfg.sidebar.width.min(body.width / 2);
-        let show_sidebar = self.cfg.sidebar.visible && body.width >= sw + 20;
+        let body = Rect {
+            y: area.y + top_h,
+            height: area.height - status_h - top_h,
+            ..area
+        };
+        // Below 100 columns the sidebar collapses; the toggle peeks at it
+        // over the panes instead of squeezing them.
+        self.narrow = area.width < 100;
+        let sw = self.cfg.sidebar.width.min(body.width.saturating_sub(10));
+        let show_sidebar = if self.narrow {
+            self.sidebar_peek && body.width >= 30
+        } else {
+            self.cfg.sidebar.visible
+        };
+        self.sidebar_hits.clear();
         if show_sidebar {
             let left = self.cfg.sidebar.position != "right";
             let sb = Rect {
@@ -530,35 +733,35 @@ impl App {
                 width: sw,
                 ..body
             };
-            self.main_area = Rect {
-                x: if left { body.x + sw } else { body.x },
-                width: body.width - sw,
-                ..body
+            self.main_area = if self.narrow {
+                body
+            } else {
+                Rect {
+                    x: if left { body.x + sw } else { body.x },
+                    width: body.width - sw,
+                    ..body
+                }
             };
             self.sidebar_area = Some(sb);
-            // Hit boxes for clicking workspaces (must match ui::draw_sidebar).
-            self.sidebar_hits.clear();
+            // Hit boxes for clicks (must match ui::draw_sidebar's rows).
             let mut y = sb.y + 2;
-            for i in 0..self.workspaces.len() {
-                let per = self.ws_block_height(i);
-                if y + 1 > sb.y + sb.height {
+            for row in self.sidebar_rows() {
+                if y >= sb.y + sb.height.saturating_sub(1) {
                     break;
                 }
-                self.sidebar_hits.push((
-                    Rect {
-                        x: sb.x,
-                        y,
-                        width: sb.width,
-                        height: per.min(sb.y + sb.height - y),
-                    },
-                    i,
-                ));
-                y += per + 1;
+                let hit = match row {
+                    SideRow::Ws(i) => Some(SideHit::Ws(i)),
+                    SideRow::Pane { id, .. } => Some(SideHit::Pane(id)),
+                    _ => None,
+                };
+                if let Some(hit) = hit {
+                    self.sidebar_hits.push((Rect { y, height: 1, ..sb }, hit));
+                }
+                y += 1;
             }
         } else {
             self.main_area = body;
             self.sidebar_area = None;
-            self.sidebar_hits.clear();
         }
 
         // Size every workspace so background agents keep rendering at the
@@ -611,16 +814,6 @@ impl App {
             p.parser.screen_mut().set_scrollback(0);
         }
         result
-    }
-
-    fn sidebar_block_height(&self) -> u16 {
-        let sb = &self.cfg.sidebar;
-        1 + u16::from(sb.show_cwd || sb.show_branch) + u16::from(sb.show_message)
-    }
-
-    /// Sidebar rows for workspace i: its block plus one row per agent (capped).
-    pub fn ws_block_height(&self, i: usize) -> u16 {
-        self.sidebar_block_height() + self.ws_agents(i).len().min(MAX_AGENT_ROWS) as u16
     }
 
     // ----- events ----------------------------------------------------------
@@ -725,10 +918,20 @@ impl App {
                     p.resize(epoch, rows, cols);
                 }
             }
-            ServerMsg::Welcome { .. }
-            | ServerMsg::AgentEvents { .. }
-            | ServerMsg::AgentRefused { .. }
-            | ServerMsg::Schedules { .. } => {}
+            ServerMsg::Welcome { env, .. } => self.env = env,
+            ServerMsg::AgentEvents {
+                pane,
+                agent,
+                reset,
+                events,
+            } => self.agent_events(pane, &agent, reset, events),
+            ServerMsg::AgentRefused { panes, message } => {
+                for p in panes {
+                    self.agent_subs.remove(&p);
+                }
+                self.flash(message, true);
+            }
+            ServerMsg::Schedules { .. } => {}
             ServerMsg::Error { message } => self.flash(message, true),
             ServerMsg::Ring {
                 pane,
@@ -821,6 +1024,7 @@ impl App {
                 panes: subscriptions,
             });
         }
+        self.subscribe_agents(resubscribe);
         // Keep local focus through a state message that was already queued
         // when focus moved. Spawned explicitly carries activation from IPC.
         for ws in &mut workspaces {
@@ -932,6 +1136,14 @@ impl App {
                     }
                     return;
                 }
+                if self.home_open() {
+                    self.home_paste(&text);
+                    return;
+                }
+                if let Some(id) = self.focused().filter(|id| self.agent_meta(*id).is_some()) {
+                    self.chat_paste(id, &text);
+                    return;
+                }
                 if let Some(p) = self.focused().and_then(|id| self.views.get_mut(&id)) {
                     p.scroll = 0;
                     let bytes = if p.parser.screen().bracketed_paste() {
@@ -976,6 +1188,8 @@ impl App {
             (Overlay::Inbox { .. }, Char('x')) => "dismiss",
             (Overlay::Inbox { .. }, Char('c')) => "clear all",
             (Overlay::Confirm(_), Char('y') | Enter) => "confirm",
+            (Overlay::Mode { .. }, Enter) => "set the mode",
+            (Overlay::Bypass { .. }, Char('B')) => "turn on Bypass",
             (Overlay::Rename { .. }, Enter) => "rename",
             (Overlay::Rename { .. }, _) => return None,
             (_, Up | Down | Char('j') | Char('k') | Tab | BackTab) => "",
@@ -1030,6 +1244,14 @@ impl App {
         {
             self.show_key(vec![keys::caps(&k)], a.label());
             self.run(a);
+            return;
+        }
+        if self.home_open() {
+            self.home_key(k);
+            return;
+        }
+        if let Some(id) = self.focused().filter(|id| self.agent_meta(*id).is_some()) {
+            self.chat_key(id, k);
             return;
         }
         self.send_key(&k);
@@ -1164,8 +1386,18 @@ impl App {
                 }
             }
             Action::ScrollMode => self.scroll_mode = !self.scroll_mode,
-            Action::ToggleSidebar => self.cfg.sidebar.visible = !self.cfg.sidebar.visible,
+            Action::ToggleSidebar if self.narrow => {
+                self.sidebar_peek = !self.sidebar_peek;
+                self.layout(self.area);
+            }
+            Action::ToggleSidebar => {
+                self.cfg.sidebar.visible = !self.cfg.sidebar.visible;
+                self.layout(self.area);
+            }
             Action::Help => self.overlay = Overlay::Help { scroll: 0 },
+            Action::ModePicker => self.open_mode_picker(),
+            Action::ContinueThread => self.continue_thread(),
+            Action::Home => self.home_shown = !self.home_shown || self.workspaces.is_empty(),
             Action::Detach => self.quit = true,
             Action::Quit => {
                 if self.cfg.confirm_close {
@@ -1315,6 +1547,8 @@ impl App {
                 }
             }
             Overlay::Settings { sel, edit, dirty } => self.settings_key(k, sel, edit, dirty),
+            Overlay::Mode { target, sel } => self.mode_key(k, target, sel),
+            Overlay::Bypass { target } => self.bypass_key(k, target),
         };
     }
 
@@ -1488,13 +1722,35 @@ impl App {
         let contains = |r: &Rect| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
 
         if let MouseEventKind::Down(MouseButton::Left) = m.kind
-            && let Some(i) = self
+            && let Some(hit) = self
                 .sidebar_hits
                 .iter()
                 .find(|(r, _)| contains(r))
-                .map(|(_, i)| *i)
+                .map(|(_, h)| *h)
         {
-            self.set_active(i);
+            match hit {
+                SideHit::Ws(i) => self.set_active(i),
+                SideHit::Pane(id) => self.focus_pane(id),
+            }
+            return;
+        }
+        if let Some(id) = self
+            .pane_rects
+            .iter()
+            .find(|(_, r)| contains(r))
+            .map(|(id, _)| *id)
+            .filter(|id| self.agent_meta(*id).is_some())
+        {
+            // Agent panes: click focuses, the wheel scrolls the chat.
+            match m.kind {
+                MouseEventKind::Down(_) if self.focused() != Some(id) => self.focus_pane(id),
+                MouseEventKind::ScrollUp => self.chats.entry(id).or_default().scroll += 3,
+                MouseEventKind::ScrollDown => {
+                    let ui = self.chats.entry(id).or_default();
+                    ui.scroll = ui.scroll.saturating_sub(3);
+                }
+                _ => {}
+            }
             return;
         }
         let hit = self.pane_rects.iter().find(|(_, r)| contains(r)).copied();
