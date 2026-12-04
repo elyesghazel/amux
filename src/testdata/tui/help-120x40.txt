@@ -1,0 +1,40 @@
+ ◯ perch           ^K search │▌● parser fix · Claude · 1 agent ─ Bash wa… │ ○ ↳ Ada · Claude ─ ctx 21% · $0.31 · 4m 12s
+                    ╭ help · ↑↓ scroll ────────────────────────────────────────────────────────────╮
+ + New task         │prefix C-b, then (twice sends it, esc cancels):                               │
+                    │  x                              close pane                                   │
+ Needs you          │  N                              continue the agent in a new thread           │
+ ● parser fix       │  d q                            detach from perch                            │
+ ● review comments  │  down j left h right l up k     move focus                                   │
+                    │  tab w                          walk the sidebar with the keys               │
+ Workspaces         │  ?                              this help                                    │
+ ▾ app              │  o                              new agent prompt (folder, provider, mode)    │
+▌  ● app           f│  i                              notification inbox                           │
+     Bash wants to r│  a                              launch a preset (agent picker)               │
+   ● parser fix     │  m                              permission mode of the agent                 │
+     ↳ ○ Ada        │  c                              new workspace (default preset)               │
+                    │  u                              jump to latest ring                          │
+ Rooms              │  n                              next workspace                               │
+   ● parser fix     │  C-k                            command palette (search everything)          │
+                    │  p                              previous workspace                           │
+                    │  r ,                            rename workspace                             │to start.
+                    │  J S-down H S-left L S-right K S-up resize pane                              │
+                    │  [                              scroll back                                  │
+                    │  s                              settings                                     │
+                    │  - "                            split down                                   │
+                    │  | %                            split right                                  │
+                    │  b                              show / hide the sidebar                      │
+                    │  z                              zoom pane                                    │
+                    │  1-9                            switch to workspace                          │
+                    │                                                                              │
+                    │without prefix:                                                               │
+                    │  M-down M-left M-right M-up     move focus                                   │
+                    │  M-u                            jump to latest ring                          │
+                    │  C-k                            command palette (search everything)          │
+                    │  f2                             show / hide the sidebar                      │
+                    │  M-1..M-9                       switch to workspace                          │
+                    │                                 (^k goes to the program in a terminal pane)  │
+ Watchers           │                                                                              │
+ ● review comments  │in the sidebar (prefix tab, or the narrow overlay):                           │
+ ○ morning digest ne│  up / down, j / k               walk the rows                                │
+ ✓ nightly te… ran 0╰──────────────────────────────────────────────────────────────────────────────╯ode  / commands
+ ● devbox          connected │    C-k palette  C-b ? keys                     ○ 0  ● 1 need you  ✓ 0  C-b u jump  12:00

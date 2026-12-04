@@ -15,6 +15,7 @@ use crate::proto::RingKind;
 use crate::settings;
 use crate::view::PaneView;
 
+mod help;
 mod palette;
 mod sidebar;
 use sidebar::draw_sidebar;
@@ -1078,113 +1079,14 @@ fn draw_overlay(f: &mut Frame, app: &App) {
     match &app.overlay {
         Overlay::None => {}
         Overlay::Help { scroll } => {
-            let r = popup(area, 66, 34);
+            let r = popup(area, 80, 40);
             f.render_widget(Clear, r);
-            let mut lines = vec![
-                Line::from(vec![
-                    dim("prefix "),
-                    key(&describe(&app.cfg.prefix)),
-                    dim(", then:"),
-                ]),
-                Line::from(""),
-            ];
-            let mut seen = std::collections::BTreeMap::<&str, Vec<String>>::new();
-            let mut order = vec![];
-            for (name, specs) in &app.cfg.keys.prefix {
-                let d = crate::app::Action::describe(name);
-                if d == "switch to workspace" {
-                    continue;
-                }
-                if !seen.contains_key(d) {
-                    order.push(d);
-                }
-                seen.entry(d)
-                    .or_default()
-                    .extend(specs.iter().map(|s| describe(s)));
-            }
-            for d in order {
-                let ks = seen[d].join(" ");
-                lines.push(Line::from(vec![
-                    key(&format!("  {ks:<18}")),
-                    Span::raw(d.to_string()),
-                ]));
-            }
-            lines.push(Line::from(vec![
-                key("  1-9               "),
-                Span::raw("switch to workspace"),
-            ]));
-            lines.push(Line::from(""));
-            lines.push(Line::from(dim("without prefix:")));
-            let mut direct: Vec<String> = vec![];
-            for (name, specs) in &app.cfg.keys.direct {
-                if name.starts_with("workspace_") {
-                    continue;
-                }
-                direct.push(format!(
-                    "  {:<18}{}",
-                    specs
-                        .iter()
-                        .map(|s| describe(s))
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                    crate::app::Action::describe(name)
-                ));
-            }
-            for d in direct {
-                lines.push(Line::from(d));
-            }
-            lines.push(Line::from("  M-1..M-9          switch to workspace"));
-            lines.push(Line::from(""));
-            lines.push(Line::from(dim("in an agent pane:")));
-            for (k, what) in [
-                ("enter", "send the message"),
-                ("shift+enter", "new line"),
-                ("shift+tab", "next safe permission mode"),
-                ("up / down", "select a tool row"),
-                ("enter (row)", "expand or collapse the tool row"),
-                ("pgup / pgdn", "scroll the chat"),
-                ("y / a / n", "allow / always allow / deny the request"),
-                ("v", "show the request's whole input"),
-                ("tab", "switch between the request and writing"),
-                ("ctrl+c", "clear the draft, or stop the turn"),
-                ("ctrl+r", "resume a session parked at its limit"),
-                ("ctrl+o", "continue on the other provider"),
-            ] {
-                lines.push(Line::from(vec![
-                    key(&format!("  {k:<18}")),
-                    Span::raw(what),
-                ]));
-            }
-            lines.push(Line::from(""));
-            lines.push(Line::from(dim("new agent prompt (prefix o):")));
-            for (k, what) in [
-                ("tab", "next field: task, folder, provider, mode"),
-                ("enter", "start the agent (on mode: open the picker)"),
-                (
-                    "ctrl+s",
-                    "start a continued thread (Enter is a new line there)",
-                ),
-                ("esc", "close"),
-            ] {
-                lines.push(Line::from(vec![
-                    key(&format!("  {k:<18}")),
-                    Span::raw(what),
-                ]));
-            }
-            lines.push(Line::from(""));
-            lines.push(Line::from(dim(
-                "rings: amber = agent needs you, green = agent finished.",
-            )));
-            lines.push(Line::from(dim(
-                "agents can ring a pane with `perch notify \"msg\"`.",
-            )));
-            lines.push(Line::from(dim(&format!(
-                "keys live in {}",
-                shorten_path(&crate::config::config_path())
-            ))));
+            let lines = help::lines(app);
+            // The last page stays full however far the keys went.
+            let max = (lines.len() as u16).saturating_sub(r.height.saturating_sub(2));
             let p = Paragraph::new(lines)
-                .block(frame_block(app, "help"))
-                .scroll((*scroll, 0));
+                .block(frame_block(app, "help · ↑↓ scroll"))
+                .scroll(((*scroll).min(max), 0));
             f.render_widget(p, r);
         }
         Overlay::Palette { query, sel } => palette::draw_palette(f, app, area, query, *sel),

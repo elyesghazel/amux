@@ -918,3 +918,37 @@ fn a_line_naming_a_profile_goes_to_the_room() {
     reply(&mut a, id, json!({"ok": false, "error": "@ada is busy"}));
     assert_eq!(draft(&a), "@ada look at this");
 }
+
+#[test]
+fn the_help_overlay_lists_every_binding() {
+    let (mut a, sent) = full(Depth::True);
+    key(&mut a, &sent, KeyCode::Char('b'), KeyModifiers::CONTROL);
+    key(&mut a, &sent, KeyCode::Char('?'), KeyModifiers::NONE);
+    snapshot("help-120x40", &render(&mut a, 120, 40));
+    let all: String = super::help::lines(&a)
+        .iter()
+        .map(|l| l.to_string() + "\n")
+        .collect();
+    let cfg = Config::default();
+    for (table, prefixed) in [(&cfg.keys.prefix, true), (&cfg.keys.direct, false)] {
+        for (name, specs) in table {
+            if name.starts_with("workspace_") {
+                continue;
+            }
+            for spec in specs {
+                let k = crate::keys::describe(spec);
+                let what = crate::app::Action::describe(name);
+                assert!(
+                    all.lines().any(|l| l.contains(&k) && l.contains(what)),
+                    "{name} {k} (prefix: {prefixed}) is missing:\n{all}"
+                );
+            }
+        }
+    }
+    // Scrolling past the end keeps the last page.
+    for _ in 0..30 {
+        key(&mut a, &sent, KeyCode::PageDown, KeyModifiers::NONE);
+    }
+    let end = text(&render(&mut a, 80, 24));
+    assert!(end.contains("keys live in"), "{end}");
+}
