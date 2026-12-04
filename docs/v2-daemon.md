@@ -1052,7 +1052,13 @@ The daemon posts only where nobody but the user chose. A subscription endpoint m
 refused, so `push_subscribe` can't be used to make the daemon reach internal addresses. The ntfy URL must
 be https, name a host (no IP literal, not `localhost`) and end in a topic. `notify_status`,
 `push_subscribe`, `push_unsubscribe`, `ntfy_set` and `notify_test` need full scope and are refused inside
-a pane. Paired phones may subscribe themselves.
+a pane. Full-scope paired phones may subscribe themselves; a subscription remembers the device, and
+revoking the device drops it. A kept ntfy token only stays with a URL on the same host and port.
+config.toml is written atomically (private temp file, then rename; 0600 before a token is in it), and
+the daemon's writers (setup, ntfy, remote access) take one lock around read-modify-write. A TUI that
+saves settings it loaded earlier can still overwrite them (not fixed). A TCP client counts as on this
+machine only without forwarding headers, with a loopback `Host` and with no `Origin` or a loopback one,
+so a proxy in front of an own domain that rewrites `Host` does not make remote browsers local.
 
 ## 4. CLI, hooks, MCP
 
