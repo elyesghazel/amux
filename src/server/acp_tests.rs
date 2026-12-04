@@ -314,6 +314,7 @@ fn acp_threads_are_searched_and_hand_off() {
 #[test]
 fn an_agent_with_another_protocol_version_is_stopped() {
     let mut h = Harness::new("acp-version");
+    let _ = h.new_acp(None);
     let preset = h
         .server
         .cfg

@@ -1628,7 +1628,6 @@ pub(super) mod tests {
         cfg.presets.retain(|p| p.agent.is_none());
         cfg.presets.push(fake_preset(&dir.join("fake.log")));
         cfg.presets.push(fake_codex_preset(&dir.join("fake.log")));
-        cfg.presets.push(fake_acp_preset(&dir.join("fake.log")));
         cfg
     }
 
@@ -1708,6 +1707,7 @@ pub(super) mod tests {
         /// one on the same store.
         pub fn restart(self) -> Self {
             let dir = self.dir.clone();
+            let had_acp = self.server.cfg.presets.iter().any(|p| p.name == "fake-acp");
             drop(self.server);
             let (events, rx) = mpsc::sync_channel(1024);
             let cfg = fake_config(&dir);
@@ -1729,6 +1729,10 @@ pub(super) mod tests {
             };
             h.trust_dir();
             h.server.profile_dir = h.dir.join("profiles");
+            if had_acp {
+                let log = h.dir.join("fake.log");
+                h.server.cfg.presets.push(fake_acp_preset(&log));
+            }
             h.open_store();
             h
         }
@@ -1753,6 +1757,12 @@ pub(super) mod tests {
         }
 
         pub fn new_acp(&mut self, prompt: Option<&str>) -> PaneId {
+            // Only ACP tests have the fake ACP preset: elsewhere it would be
+            // one more provider to offer at a usage limit.
+            if !self.server.cfg.presets.iter().any(|p| p.name == "fake-acp") {
+                let log = self.dir.join("fake.log");
+                self.server.cfg.presets.push(fake_acp_preset(&log));
+            }
             self.new_agent_of(Some("acp"), "fake-acp", prompt)
         }
 

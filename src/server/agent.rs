@@ -570,7 +570,9 @@ impl AgentPane {
         let offer: Vec<&str> = PROVIDERS
             .iter()
             .copied()
-            .filter(|p| *p != provider)
+            // ACP agents are many behind one provider name: a handoff to
+            // one is asked for by preset, never offered blindly.
+            .filter(|p| *p != provider && *p != "acp")
             .collect();
         json!({
             "kind": "limit",

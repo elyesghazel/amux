@@ -492,8 +492,8 @@ only that agent.
   argument containing `dangerously`, or `--permission-mode`, `--allowedTools`/`--allowed-tools`,
   `--disallowedTools`/`--disallowed-tools`, `--settings`, `--setting-sources`, `--mcp-config` or
   `--permission-prompt-tool` (alone or as `--flag=value`), makes the start fail with an error.
-- Session ids: perch keeps an agent's session id only when it matches `^[A-Za-z0-9-]{1,64}$` (Claude's are
-  UUIDs), when it comes from the agent, when it is stored and when it is read back. Another id gets a
+- Session ids: perch keeps an agent's session id only when it matches `^[A-Za-z0-9_-]{1,64}$` (Claude's are
+  UUIDs, OpenCode's ACP ids have `_`), when it comes from the agent, when it is stored and when it is read back. Another id gets a
   warning notice and is not resumed. It is passed as one argument, `--resume=<id>`.
 - `PaneMeta.agent` (left out for terminal panes): `{id, provider, session_id?, model?, permission_mode,
   last_event, profile?, untrusted?, busy, running, pending:[{request_id, number, tool_use_id, tool_name, description, input, blocked_path,
@@ -1105,6 +1105,33 @@ Claude web or ChatGPT hand tasks to perch and ask how they are doing through an 
   the consent page shows the return address to make that visible. `perch connector link` relies on the same
   pane check as `perch pair`: a process an agent detaches from its pane through systemd or cron is not seen. The final reply of a task goes back to the
   client that handed it over.
+### ACP agent panes (#78)
+
+- A preset with `agent = "acp"` runs its `command` as an Agent Client Protocol agent over stdio (JSON-RPC 2.0, one
+  message per line), e.g. `["opencode", "acp"]` (the default `opencode-agent`) or any ACP adapter (Pi, Gemini
+  CLI, Goose). Arguments containing `dangerously`, `yolo` or `bypass` are refused.
+- perch sends `initialize` (protocol version 1; any other answer stops the agent), then `session/new` with the
+  pane's folder and no MCP servers, or `session/load` with the stored session id when the agent says
+  `loadSession` (its replayed history is dropped, the store already has it; a failed load starts a new session).
+  Prompts go out as `session/prompt` (up to 4 wait while one runs), Ctrl+C sends `session/cancel` and answers
+  open permission requests `cancelled`.
+- `session/update`: message and thought chunks become one `text` / `reasoning` event per run of chunks,
+  `tool_call` / `tool_call_update` become `tool_use` (once per id) and `tool_result` (once, when completed or
+  failed), `plan` becomes the agent's plan (#46). `usage.totalTokens` of a prompt's answer counts into the
+  meters; run time is perch's own. Updates for another session id are ignored.
+- `session/request_permission` becomes the usual inbox item (`tool_name` = the tool kind, input = `rawInput`
+  plus `locations` and `diff`s). Allow / Deny / Always pick the agent's `allow_once` / `reject_once` /
+  `allow_always` option; Always is offered only when the agent offers `allow_always`; a request offering no
+  allow option, or without a tool call, is declined at once. A location outside the folder sets `needs_review`.
+- Modes: `default` (Ask) and `acceptEdits` (an `edit` tool call whose files all lie inside a trusted folder is
+  allowed with `allow_once` without an inbox item). No Bypass, no Auto. When the agent offers a mode with the same
+  id, `session/set_mode` tells it too; perch applies its mode either way.
+- Client methods: `fs/read_text_file` and `fs/write_text_file` only, for the pane's session, on absolute paths
+  without `.`/`..` that resolve (symlinks followed; a new file through its folder) inside the pane's folder, at
+  most 1 MiB; writes also need a folder trusted in perch, never go into `.git`, and open with `O_NOFOLLOW`.
+  `terminal/*` (not offered) and every other method get a JSON-RPC error. Limit: what the agent runs with its
+  own tools is outside perch's reach; perch sees it as tool calls and permission requests.
+
 ### Phone notifications (#35)
 
 `fire()` sends every ring, next to `notify.command`, to each Web Push subscription and to an

@@ -369,9 +369,10 @@ pub struct Preset {
     pub claude_hooks: bool,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// Run as a structured agent pane with this provider ("claude" or
-    /// "codex") instead of a terminal; `command` is then the agent's program
-    /// (for codex only the program, e.g. a full path; perch adds `app-server`).
+    /// Run as a structured agent pane with this provider ("claude", "codex"
+    /// or "acp") instead of a terminal; `command` is then the agent's program
+    /// (for codex only the program, e.g. a full path; perch adds `app-server`;
+    /// for acp the agent's whole ACP command, e.g. `["opencode", "acp"]`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     /// Agent panes: `--model`.
@@ -523,6 +524,13 @@ impl Default for Config {
                     name: "codex-agent".into(),
                     command: vec!["codex".into()],
                     agent: Some("codex".into()),
+                    permission_mode: Some("default".into()),
+                    ..Preset::default()
+                },
+                Preset {
+                    name: "opencode-agent".into(),
+                    command: vec!["opencode".into(), "acp".into()],
+                    agent: Some("acp".into()),
                     permission_mode: Some("default".into()),
                     ..Preset::default()
                 },
