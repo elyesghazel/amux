@@ -67,6 +67,8 @@ export interface PendingPermission {
 }
 
 export interface AgentMeta {
+  /** Set on a mentioned profile's session (#34). */
+  profile?: { handle: string; name: string; avatar?: string | null } | null;
   id: string;
   provider: string;
   session_id?: string;
@@ -325,7 +327,9 @@ export type Request =
   | { op: "pair"; label?: string; scope: "full" | "view" }
   | { op: "revoke"; device: string }
   | ({ op: "search" } & SearchQuery)
-  | ({ op: "memory" } & MemoryAction);
+  | ({ op: "memory" } & MemoryAction)
+  | { op: "profiles" }
+  | { op: "room_say"; thread: PaneId; handles: string[]; text: string };
 
 export type WatcherSource =
   | { type: "github_issues" | "github_review_comments" | "github_ci"; repo: string }

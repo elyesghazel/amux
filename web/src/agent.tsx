@@ -22,6 +22,8 @@ import { carriesFiles, inFolder } from "./files";
 import { Icon } from "./icons";
 import { Markdown } from "./md";
 import { MemoryCard } from "./memory";
+import { mentionedHandles, type Profile, profileOf } from "./mentions";
+import { MentionMenu, RoomAsk, type RoomHost, RoomReply, RoomStatus, useMentionMenu } from "./rooms";
 import { BYPASS, ModePicker, modeLabel, nextSafeMode } from "./modes";
 import type { AgentDecision, AgentEvent, AgentLimit, MemoryAction, PaneId, PaneMeta, PendingPermission, ReplyResult, ThreadAction } from "./protocol";
 import { compactedHow, compactionSizes, contextPercent, useNow } from "./meters";
@@ -208,6 +210,8 @@ export interface AgentHost {
   /** Settle, archive, restore or pin a thread (#32); undefined with a daemon
    * that can't. Failures are shown by the host. */
   thread?: (meta: PaneMeta, action: ThreadAction) => void;
+  /** Mentioning profiles (#36); undefined with a daemon that can't. */
+  room?: RoomHost;
 }
 
 /** A provider's name for people. */
@@ -348,7 +352,9 @@ type Item =
   | { type: "mode"; id: number; event: AgentEvent }
   | { type: "compaction"; id: number; event: AgentEvent }
   | { type: "brief"; id: number; event: AgentEvent }
-  | { type: "link"; id: number; event: AgentEvent };
+  | { type: "link"; id: number; event: AgentEvent }
+  | { type: "ask"; id: number; text: string; to: Profile[] }
+  | { type: "reply"; id: number; from: Profile; agent: string; text: string; failed: boolean };
 
 /** How many files the edit tools changed since the previous turn ended. */
 function editedFiles(items: Item[]): number {
@@ -389,6 +395,16 @@ function toItems(events: AgentEvent[]): Item[] {
       case "text":
         items.push({ type: "text", id: e.id, text: str(e.text) });
         break;
+      case "room_user": {
+        const to = Array.isArray(e.to) ? e.to.flatMap((p) => profileOf(p) ?? []) : [];
+        items.push({ type: "ask", id: e.id, text: str(e.text), to });
+        break;
+      }
+      case "room_reply": {
+        const from = profileOf(e.from);
+        if (from) items.push({ type: "reply", id: e.id, from, agent: str(e.agent), text: str(e.text), failed: e.is_error === true });
+        break;
+      }
       case "reasoning":
         items.push({ type: "reasoning", id: e.id, text: str(e.text) });
         break;
@@ -506,10 +522,21 @@ export function ChatView({
   hostRef.current = host;
   const agent = meta.agent!;
   const attached = useAttachments(pane);
+  // Profiles are mentioned from a thread's own pane, not from a profile's.
+  const room = agent.profile ? undefined : host.room;
+  const [caret, setCaret] = useState(0);
   const picker = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const [dropping, setDropping] = useState(false);
   const canAttach = host.files && host.live;
+  const mentions = useMentionMenu(room, text, caret, (completed, at) => {
+    setText(completed);
+    setCaret(at);
+    requestAnimationFrame(() => {
+      box.current?.focus();
+      box.current?.setSelectionRange(at, at);
+    });
+  });
   const [preview, setPreview] = useState<{ file: PreviewSelection | null; attempt: number } | null>(null);
   const previewTrigger = useRef<HTMLButtonElement | null>(null);
   const shownPreview = host.files ? preview : null;
@@ -599,7 +626,10 @@ export function ChatView({
     setSending(true);
     setError(null);
     host.logs.release(pane);
-    const failed = failure(await host.prompt(pane, withAttachments(text, files)));
+    const message = withAttachments(text, files);
+    // A message naming profiles goes to them; the thread shows their replies.
+    const handles = room && text.includes("@") ? mentionedHandles(text, await room.profiles()) : [];
+    const failed = handles.length ? await room!.say(pane, handles, message) : failure(await host.prompt(pane, message));
     setSending(false);
     if (failed) setError(failed);
     else {
@@ -632,7 +662,7 @@ export function ChatView({
   }
 
   function key(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (dictationKey(event)) return;
+    if (dictationKey(event) || mentions.key(event)) return;
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       void send();
@@ -813,8 +843,10 @@ export function ChatView({
           ))}
         </div>
       )}
+      {room && <RoomStatus members={room.members(pane)} open={(id) => host.openPane(id)} />}
       <ContinueBar meta={meta} host={host} />
       <form className="composer" onSubmit={send}>
+        <MentionMenu menu={mentions} />
         <AttachmentList list={attached.list} onRemove={(key) => attached.remove([key])} />
         {host.files && (
           <>
@@ -851,7 +883,11 @@ export function ChatView({
           value={text}
           onPaste={paste}
           rows={Math.min(6, Math.max(1, text.split("\n").length))}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            setText(e.target.value);
+            setCaret(e.target.selectionStart);
+          }}
+          onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
           onKeyDown={key}
           placeholder={
             briefing
@@ -1046,6 +1082,20 @@ function ChatItem({
           <Markdown text={visible(item.text)} />
         </div>
       );
+    case "ask":
+      return <RoomAsk id={item.id} text={item.text} to={item.to} />;
+    case "reply": {
+      const pane = host.paneOf(item.agent);
+      return (
+        <RoomReply
+          id={item.id}
+          from={item.from}
+          text={item.text}
+          failed={item.failed}
+          open={pane === null ? undefined : () => host.openPane(pane)}
+        />
+      );
+    }
     case "reasoning":
       return <div className="msg reasoning muted" data-event={item.id}>{visible(item.text)}</div>;
     case "tool": {

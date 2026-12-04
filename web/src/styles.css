@@ -5312,4 +5312,114 @@ button.mode-chip[aria-expanded="true"] {
   .watcher-approval .button {
     min-height: 44px;
   }
+/* ------------------------------------------------------------- rooms (#36) */
+
+.composer {
+  position: relative;
+}
+.mention-menu {
+  position: absolute;
+  bottom: calc(100% + 0.375rem);
+  left: 0;
+  z-index: 20;
+  width: min(22rem, 100%);
+  margin: 0;
+  padding: 0.25rem;
+  list-style: none;
+  border-radius: var(--r);
+  background: var(--raised);
+  box-shadow:
+    inset 0 0 0 1px var(--line-2),
+    0 0.5rem 1.5rem rgba(0, 0, 0, 0.28);
+}
+.mention-menu button {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.4rem 0.5rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mention-menu li[aria-selected="true"] button,
+.mention-menu button:hover {
+  background: var(--raised-2);
+}
+.mention-menu .faint,
+.room-member .faint {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.room-av {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  min-width: 1.5rem;
+  height: 1.5rem;
+  padding: 0 0.25rem;
+  border-radius: 999px;
+  background: var(--raised-2);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.room-ask {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.25rem;
+}
+.room-ask .msg.user {
+  align-self: flex-end;
+}
+.room-to {
+  font-size: 0.75rem;
+}
+.room-reply {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--line-2);
+}
+.room-reply.failed {
+  border-left-color: var(--need);
+}
+.room-who {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.room-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  padding: 0 0.75rem 0.375rem;
+}
+.room-member {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  max-width: 100%;
+  padding: 0.25rem 0.625rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: inherit;
+  font: inherit;
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+.room-member .sd {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 999px;
 }

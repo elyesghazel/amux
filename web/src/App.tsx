@@ -1,3 +1,4 @@
+import { profilesOf } from "./mentions";
 import { DictationEnv, DictationShown } from "./dictate";
 import { archivedThreads, threadChoices } from "./threads";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -695,8 +696,23 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
         else openPane(pane);
       },
       thread: threads,
+      room: features.includes("rooms")
+        ? {
+            profiles: async () => {
+              const result = await request({ op: "profiles" });
+              return "Ok" in result ? profilesOf(result.Ok) : [];
+            },
+            say: async (thread, handles, text) => {
+              const result = await request({ op: "room_say", thread, handles, text });
+              if ("Err" in result) return result.Err;
+              const reply = result.Ok as { ok?: boolean; error?: string } | null;
+              return reply?.ok ? null : (reply?.error ?? "not sent");
+            },
+            members: (thread) => [...panesRef.current.values()].filter((p) => p.parent === thread && p.agent?.profile),
+          }
+        : undefined,
     }),
-    [agentLogs, live, files, command, request, continueIn, openPane, threads, restore],
+    [agentLogs, live, files, command, request, continueIn, openPane, threads, restore, features],
   );
 
   const host: PaneHost = useMemo(
