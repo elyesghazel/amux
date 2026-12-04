@@ -85,6 +85,26 @@ pub struct ServerConfig {
     pub max_upload_mb: u64,
     /// Largest file a client may download from an agent pane's folder, in MiB.
     pub max_download_mb: u64,
+    /// How other devices reach the listener, set from Settings or `perch remote`
+    /// (#64). Unset: remote access is off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteMethod>,
+    /// The `tailscale` binary. Unset: looked up on `PATH`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tailscale: Option<PathBuf>,
+    /// The HTTPS port `tailscale serve` uses for perch.
+    pub tailscale_https_port: u16,
+}
+
+/// How other devices reach the loopback listener (#64). perch never binds a
+/// non-loopback address: both methods put something in front of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RemoteMethod {
+    /// perch runs `tailscale serve` with HTTPS to the listener.
+    Tailscale,
+    /// Only the loopback listener, for a reverse proxy the user runs.
+    Loopback,
 }
 
 impl Default for ServerConfig {
@@ -97,6 +117,9 @@ impl Default for ServerConfig {
             allowed_origins: Vec::new(),
             max_upload_mb: 25,
             max_download_mb: 100,
+            remote: None,
+            tailscale: None,
+            tailscale_https_port: 443,
         }
     }
 }

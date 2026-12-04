@@ -672,6 +672,19 @@ impl Server {
         }
     }
 
+    /// Drop every paired device's connection (remote access turned off).
+    pub fn drop_devices(&mut self) {
+        let ids: Vec<ClientId> = self
+            .clients
+            .iter()
+            .filter(|(_, client)| client.device().is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.detach(id);
+        }
+    }
+
     /// Pids of the processes the panes started, exited ones included: their
     /// orphans keep the session.
     pub fn pane_pids(&self) -> Vec<u32> {

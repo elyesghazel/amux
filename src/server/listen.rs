@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -29,6 +29,7 @@ use crate::transport::{self, HANDSHAKE_TIMEOUT, Stream};
 use super::client::{CLIENT_TIMEOUT, Client};
 use super::files::{self, Files, Peer, Refusal};
 use super::remote::{self, Auth, Head, Remote};
+use super::remote_access::{self, Caller, RemoteAccess};
 use super::web::{self, Incoming, Prefixed};
 use super::{ClientId, ServerEvent};
 
@@ -75,7 +76,8 @@ fn stream(socket: &Socket) -> &Stream {
 pub struct Shared {
     pub events: SyncSender<ServerEvent>,
     pub ids: Arc<AtomicU64>,
-    pub remote: Option<Arc<Remote>>,
+    /// Remote access from Settings (#64); None for the auto-started daemon.
+    pub access: Option<Arc<RemoteAccess>>,
     pub files: Arc<Files>,
 }
 
@@ -527,13 +529,22 @@ fn serve_tcp(
         Incoming::Upgrade(prefix) => prefix,
     };
     stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+    let ends = (stream.local_addr()?, stream.peer_addr()?);
     let mut auth = None;
     let mut ticket = Some(ticket);
     let mut slot = None;
+    let mut direct = false;
     let callback = |request: &HttpRequest, response: Response| {
         if let Some(ticket) = &ticket {
             ticket.head_read();
         }
+        direct = !request.headers().keys().any(|name| proxied(name.as_str()))
+            && remote.is_loopback_host(
+                request
+                    .headers()
+                    .get("host")
+                    .and_then(|host| host.to_str().ok()),
+            );
         // The query string is never consulted: tokens in URLs leak into logs.
         let pairs = request
             .headers()
@@ -572,6 +583,11 @@ fn serve_tcp(
         Ok(socket) => socket,
         Err(_) => return Ok(()),
     };
+    let tcp = Some(TcpPeer {
+        local: ends.0,
+        peer: ends.1,
+        direct,
+    });
     let session = match (auth, slot, ticket) {
         (Some(Auth::Device(device)), Some(slot), _) => {
             lift_limits(&mut socket);
@@ -581,6 +597,7 @@ fn serve_tcp(
                 hello_auth: None,
                 slot: Some(slot),
                 in_pane: false,
+                tcp,
             }
         }
         (Some(Auth::Hello), _, Some(ticket)) => Session {
@@ -589,6 +606,7 @@ fn serve_tcp(
             hello_auth: Some(HelloAuth { remote, ticket }),
             slot: None,
             in_pane: false,
+            tcp,
         },
         _ => return Ok(()),
     };
@@ -720,6 +738,57 @@ pub(super) fn descends_from_pane(pid: u32, panes: &[u32], daemon: Option<u32>) -
     true
 }
 
+/// Headers a proxy in front of the listener adds: `tailscale serve`, a
+/// reverse proxy. A request with any of them did not come straight from a
+/// program on this machine.
+fn proxied(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.starts_with("x-forwarded-")
+        || name.starts_with("tailscale-")
+        || matches!(
+            name.as_str(),
+            "forwarded" | "x-real-ip" | "via" | "cf-connecting-ip" | "true-client-ip"
+        )
+}
+
+/// Whether a direct loopback TCP peer is a program of this user on this
+/// machine outside every pane (#64): its socket is found in /proc/net/tcp
+/// under this uid, and every process holding it is outside the panes. Fails
+/// closed.
+#[cfg(target_os = "linux")]
+fn tcp_peer_local(tcp: &TcpPeer, shared: &Shared) -> Result<(), &'static str> {
+    let Some((uid, inode)) = super::peer::tcp_socket(tcp.peer, tcp.local) else {
+        return Err(remote_access::NOT_LOCAL);
+    };
+    if uid != ipc::uid() {
+        return Err(remote_access::NOT_LOCAL);
+    }
+    let pids = super::peer::socket_owners(inode);
+    if pids.is_empty() {
+        return Err(remote_access::NOT_LOCAL);
+    }
+    let (send, reply) = mpsc::channel();
+    if shared.events.send(ServerEvent::PanePids(send)).is_err() {
+        return Err(remote_access::IN_PANE);
+    }
+    let Ok(panes) = reply.recv_timeout(Duration::from_secs(10)) else {
+        return Err(remote_access::IN_PANE);
+    };
+    let daemon = Some(std::process::id());
+    match pids
+        .iter()
+        .any(|pid| descends_from_pane(*pid, &panes, daemon))
+    {
+        true => Err(remote_access::IN_PANE),
+        false => Ok(()),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tcp_peer_local(_tcp: &TcpPeer, _shared: &Shared) -> Result<(), &'static str> {
+    Err(remote_access::NOT_LOCAL)
+}
+
 fn legacy(mut stream: UnixStream, shared: &Shared) -> Result<()> {
     let mut line = String::new();
     if BufReader::new(&stream).read_line(&mut line)? == 0 {
@@ -748,8 +817,30 @@ fn legacy(mut stream: UnixStream, shared: &Shared) -> Result<()> {
         Ok(ref req) if req.refused_in_pane() && peer_in_pane(&stream, shared) => {
             json!({"ok": false, "error": super::worktree::in_pane_error(req)})
         }
-        Ok(req @ (Request::Pair { .. } | Request::Devices | Request::Revoke { .. })) => {
-            devices_request(req, shared)
+        Ok(
+            req @ (Request::Pair { .. }
+            | Request::Devices
+            | Request::Revoke { .. }
+            | Request::RemoteStatus
+            | Request::RemoteSet { .. }),
+        ) => {
+            // Pair and revoke from a pane were refused above.
+            let control = match &req {
+                Request::RemoteSet { .. } | Request::RemoteStatus
+                    if peer_in_pane(&stream, shared) =>
+                {
+                    Err(remote_access::IN_PANE)
+                }
+                _ => Ok(()),
+            };
+            remote_request(
+                req,
+                shared,
+                &Caller {
+                    control,
+                    device: None,
+                },
+            )
         }
         Ok(req) => {
             // git for a worktree runs on a worker and may take a while.
@@ -771,28 +862,19 @@ fn legacy(mut stream: UnixStream, shared: &Shared) -> Result<()> {
     Ok(())
 }
 
-/// Pairing and device management, only on the same-user local socket.
-fn devices_request(req: Request, shared: &Shared) -> Value {
-    let Some(remote) = &shared.remote else {
-        return json!({
-            "ok": false,
-            "error": "this daemon has no TCP listener: set [server] listen = \"127.0.0.1:7878\" \
-                      and run `perch serve`",
-        });
+/// Pairing, devices and remote access (#64), answered on the connection's
+/// own thread: `tailscale` may take a while.
+fn remote_request(req: Request, shared: &Shared, caller: &Caller) -> Value {
+    let Some(access) = &shared.access else {
+        return json!({"ok": false, "error": remote_access::AUTO_STARTED});
     };
-    let result = match req {
-        Request::Pair { label, scope } => remote.issue(scope, label),
-        Request::Devices => Ok(remote.list()),
-        Request::Revoke { device } => remote.revoke(&device).map(|revoked| match revoked {
-            Some(id) => {
-                let _ = shared.events.send(ServerEvent::Revoked(id.clone()));
-                json!({"ok": true, "device": id})
-            }
-            None => json!({"ok": false, "error": format!("no device '{device}'")}),
-        }),
-        _ => unreachable!("only device requests"),
-    };
-    result.unwrap_or_else(|error| json!({"ok": false, "error": format!("{error:#}")}))
+    match req {
+        Request::RemoteStatus => access.status(caller),
+        Request::RemoteSet { enabled, method } => access
+            .set(caller, enabled, method)
+            .unwrap_or_else(|error| json!({"ok": false, "error": format!("{error:#}")})),
+        req => access.devices(caller, req),
+    }
 }
 
 /// The authority of one WebSocket connection.
@@ -806,6 +888,18 @@ struct Session<'a> {
     /// A local peer inside a pane (see `peer_in_pane`). TCP peers can't be
     /// traced to a process and need a device token instead.
     in_pane: bool,
+    /// A TCP peer: whether it may change remote access is found out on its
+    /// first such request (#64).
+    tcp: Option<TcpPeer>,
+}
+
+/// The two ends of a TCP connection, and whether its request came straight
+/// to the loopback listener (no proxy headers, a loopback `Host`).
+#[derive(Clone, Copy)]
+struct TcpPeer {
+    local: SocketAddr,
+    peer: SocketAddr,
+    direct: bool,
 }
 
 /// A browser connection that authenticates with its first `hello`.
@@ -822,6 +916,26 @@ impl Session<'_> {
             hello_auth: None,
             slot: None,
             in_pane,
+            tcp: None,
+        }
+    }
+
+    /// Who this connection is when it asks to change remote access or pair.
+    fn caller(&self, shared: &Shared) -> Caller {
+        let control = if self.scope != Scope::Full {
+            Err(remote_access::NOT_LOCAL)
+        } else if self.in_pane {
+            Err(remote_access::IN_PANE)
+        } else {
+            match &self.tcp {
+                None => Ok(()),
+                Some(tcp) if !tcp.direct => Err(remote_access::NOT_LOCAL),
+                Some(tcp) => tcp_peer_local(tcp, shared),
+            }
+        };
+        Caller {
+            control,
+            device: self.device.clone(),
         }
     }
 }
@@ -884,6 +998,7 @@ fn websocket(
     if events.send(ServerEvent::Attach(id, client)).is_err() {
         return Ok(());
     }
+    let mut cached_caller: Option<Caller> = None;
     let result = (|| -> Result<()> {
         let mut pending_reply = None;
         let mut last_pong = Instant::now();
@@ -927,6 +1042,24 @@ fn websocket(
                     let message = transport::decode_client(frame)?;
                     if session.scope.check(remote::access(&message)).is_err() {
                         reject_view(&mut socket, &message)?;
+                        continue;
+                    }
+                    if let ClientMsg::Request { id: request, req } = &message
+                        && matches!(
+                            req,
+                            Request::Pair { .. }
+                                | Request::Devices
+                                | Request::Revoke { .. }
+                                | Request::RemoteStatus
+                                | Request::RemoteSet { .. }
+                        )
+                    {
+                        let caller = cached_caller.get_or_insert_with(|| session.caller(shared));
+                        let reply = remote_request(req.clone(), shared, caller);
+                        socket.send(transport::text_frame(&ServerMsg::Reply {
+                            id: *request,
+                            result: Ok(reply),
+                        })?)?;
                         continue;
                     }
                     pending_reply = match &message {

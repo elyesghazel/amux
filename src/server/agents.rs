@@ -26,6 +26,8 @@ impl Server {
             | Request::Pair { .. }
             | Request::Devices
             | Request::Revoke { .. }
+            | Request::RemoteStatus
+            | Request::RemoteSet { .. }
             | Request::AgentsPurge { .. }
             | Request::ScheduleList
             | Request::ScheduleSave { .. }
@@ -52,7 +54,11 @@ impl Server {
         }
         match req {
             Request::KillServer => err("use perch kill-server to stop the daemon"),
-            Request::Pair { .. } | Request::Devices | Request::Revoke { .. } => {
+            Request::Pair { .. }
+            | Request::Devices
+            | Request::Revoke { .. }
+            | Request::RemoteStatus
+            | Request::RemoteSet { .. } => {
                 err("pairing and devices are managed over the local control socket")
             }
             Request::Notify(m) => {

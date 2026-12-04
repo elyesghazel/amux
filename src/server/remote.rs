@@ -4,7 +4,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, RwLock};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
@@ -101,21 +101,21 @@ struct Devices {
     label: Option<String>,
 }
 
-pub struct Remote {
+/// Where the listener is and which names reach it. Replaced when remote
+/// access is turned on or off at runtime (#64).
+struct Origins {
     addr: SocketAddr,
     url: String,
     hosts: Vec<String>,
     own_origins: Vec<String>,
-    app_origins: Vec<String>,
-    devices: Mutex<Devices>,
 }
 
-impl Remote {
-    pub fn new(cfg: &ServerConfig, addr: SocketAddr, devices: &Path) -> Result<Self> {
+impl Origins {
+    fn new(addr: SocketAddr, public_url: Option<&str>, extra: &[String]) -> Result<Self> {
         let port = addr.port();
         let mut hosts = vec![addr.to_string(), format!("localhost:{port}")];
         let mut own_origins = vec![format!("http://{addr}"), format!("http://localhost:{port}")];
-        let url = match &cfg.public_url {
+        let url = match public_url {
             Some(url) => {
                 let (origin, authority) = parse_url(url)?;
                 hosts.push(authority);
@@ -124,21 +124,74 @@ impl Remote {
             }
             None => format!("http://{addr}"),
         };
-        hosts.extend(cfg.allowed_hosts.iter().cloned());
-        let store = PairingStore::open(devices)
-            .with_context(|| format!("opening {}", devices.display()))?;
+        hosts.extend(extra.iter().cloned());
         Ok(Self {
             addr,
             url,
             hosts,
             own_origins,
+        })
+    }
+}
+
+pub struct Remote {
+    allowed_hosts: Vec<String>,
+    app_origins: Vec<String>,
+    /// None while no TCP listener runs.
+    origins: RwLock<Option<Origins>>,
+    devices: Mutex<Devices>,
+}
+
+impl Remote {
+    /// The device store, without a listener yet (see `set_listener`).
+    pub fn open(cfg: &ServerConfig, devices: &Path) -> Result<Self> {
+        let store = PairingStore::open(devices)
+            .with_context(|| format!("opening {}", devices.display()))?;
+        Ok(Self {
+            allowed_hosts: cfg.allowed_hosts.clone(),
             app_origins: cfg.allowed_origins.clone(),
+            origins: RwLock::new(None),
             devices: Mutex::new(Devices { store, label: None }),
         })
     }
 
-    pub fn addr(&self) -> SocketAddr {
-        self.addr
+    /// Point the `Host` and `Origin` allowlists and pairing links at a listener
+    /// on `addr` reached at `public_url`, or at none.
+    pub fn set_listener(&self, listener: Option<(SocketAddr, Option<&str>)>) -> Result<()> {
+        let origins = match listener {
+            Some((addr, url)) => Some(Origins::new(addr, url, &self.allowed_hosts)?),
+            None => None,
+        };
+        *self.origins.write().unwrap_or_else(|p| p.into_inner()) = origins;
+        Ok(())
+    }
+
+    fn origins(&self) -> std::sync::RwLockReadGuard<'_, Option<Origins>> {
+        self.origins.read().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn addr(&self) -> Option<SocketAddr> {
+        self.origins().as_ref().map(|o| o.addr)
+    }
+
+    /// The URL devices use: the public URL, else the loopback listener.
+    pub fn url(&self) -> Option<String> {
+        self.origins().as_ref().map(|o| o.url.clone())
+    }
+
+    /// Whether `host` names the loopback listener itself (not a public URL or
+    /// an allowed forwarder name).
+    pub fn is_loopback_host(&self, host: Option<&str>) -> bool {
+        let origins = self.origins();
+        let (Some(origins), Some(host)) = (origins.as_ref(), host) else {
+            return false;
+        };
+        let port = origins.addr.port();
+        let host = host.trim().to_ascii_lowercase();
+        host == origins.addr.to_string()
+            || host == format!("localhost:{port}")
+            || host == format!("127.0.0.1:{port}")
+            || host == format!("[::1]:{port}")
     }
 
     fn devices(&self) -> MutexGuard<'_, Devices> {
@@ -151,7 +204,8 @@ impl Remote {
     /// (the served web app), or `None` for native clients and other app origins.
     fn pairing_cookie(&self, origin: Option<&str>, token: &str) -> Option<String> {
         let origin = origin?;
-        auth::check_origin(Some(origin), &self.own_origins, &[]).ok()?;
+        let own = self.origins().as_ref()?.own_origins.clone();
+        auth::check_origin(Some(origin), &own, &[]).ok()?;
         let (name, secure) = if origin.to_ascii_lowercase().starts_with("https://") {
             (HOST_COOKIE, "Secure; ")
         } else {
@@ -164,9 +218,11 @@ impl Remote {
     }
 
     fn check_host_origin(&self, head: &Head) -> Result<(), Reject> {
-        auth::check_host(head.host, &self.hosts)?;
+        let origins = self.origins();
+        let origins = origins.as_ref().ok_or(Reject::BadHost)?;
+        auth::check_host(head.host, &origins.hosts)?;
         if head.origin.is_some() {
-            auth::check_origin(head.origin, &self.own_origins, &self.app_origins)?;
+            auth::check_origin(head.origin, &origins.own_origins, &self.app_origins)?;
         }
         Ok(())
     }
@@ -224,7 +280,8 @@ impl Remote {
                 return Err(Reject::BadOrigin);
             }
             if writes {
-                auth::check_origin(head.origin, &self.own_origins, &[])?;
+                let own = self.origins().as_ref().map(|o| o.own_origins.clone());
+                auth::check_origin(head.origin, &own.unwrap_or_default(), &[])?;
             }
         }
         let device = self.verify(token).ok_or(Reject::MissingOrInvalidToken)?;
@@ -248,14 +305,17 @@ impl Remote {
         if let Some(label) = &label {
             check_label(label)?;
         }
+        let url = self.url().context(NO_LISTENER)?;
         let mut devices = self.devices();
         let code = devices.store.issue(scope)?;
         devices.label = label;
+        let pair_url = format!("{url}/#pair={code}");
         Ok(json!({
             "ok": true,
             "code": code,
-            "url": self.url,
-            "pair_url": format!("{}/#pair={code}", self.url),
+            "url": url,
+            "qr": qr_modules(&pair_url),
+            "pair_url": pair_url,
             "scope": scope,
             "expires_in": 300,
         }))
@@ -397,6 +457,29 @@ impl Remote {
             ),
             Err(Redeem::Failed) => respond(stream, 500, &json!({"error": "pairing failed"})),
         }
+    }
+}
+
+pub const NO_LISTENER: &str = "this daemon has no TCP listener: turn on remote access in \
+                                Settings or with `perch remote on`, or set [server] listen = \
+                                \"127.0.0.1:7878\" and run `perch serve`";
+
+/// The QR code of `text` for clients that draw it: `size` modules per side and
+/// one `1` (dark) or `0` per module, row by row, without the quiet zone.
+fn qr_modules(text: &str) -> Value {
+    match qrcode::QrCode::new(text.as_bytes()) {
+        Ok(code) => {
+            let modules: String = code
+                .to_colors()
+                .iter()
+                .map(|color| match color {
+                    qrcode::Color::Dark => '1',
+                    qrcode::Color::Light => '0',
+                })
+                .collect();
+            json!({"size": code.width(), "modules": modules})
+        }
+        Err(_) => Value::Null,
     }
 }
 

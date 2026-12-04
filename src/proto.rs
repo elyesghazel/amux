@@ -779,6 +779,15 @@ pub enum Request {
     Revoke {
         device: String,
     },
+    /// Whether other devices can connect, how, and the paired devices (#64).
+    RemoteStatus,
+    /// Turn remote access on or off, or change how devices reach it (#64).
+    /// Only a local, full-scope client outside every pane.
+    RemoteSet {
+        enabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        method: Option<crate::config::RemoteMethod>,
+    },
     /// Delete the stored history of one agent pane, or of all agents (`all`).
     /// Refused from inside a pane.
     AgentsPurge {

@@ -10,13 +10,16 @@ mod files;
 mod handoff;
 mod listen;
 mod reaper;
+mod peer;
 mod remote;
+mod remote_access;
 mod resume;
 mod schedules;
 mod search;
 mod session;
 mod state;
 mod store;
+mod tailscale;
 mod trust;
 mod web;
 mod worktree;
@@ -54,6 +57,8 @@ enum ServerEvent {
     Request(Request, Sender<Value>),
     /// A device was revoked: drop its connections.
     Revoked(String),
+    /// Remote access was turned off: drop every paired device's connection.
+    DropRemote,
     /// The pids of the processes the panes started.
     PanePids(Sender<Vec<u32>>),
     /// The folder files for an agent pane go to and come from.
@@ -97,19 +102,21 @@ pub fn serve(env: String, local: bool) -> Result<()> {
             None
         }
     };
-    serve_at(cfg, env, socket, devices, store)
+    serve_at(cfg, env, socket, devices, store, crate::config::config_path())
 }
 
-/// With `devices`, open `[server] listen` (if set) and keep paired devices there.
+/// With `devices`, open `[server] listen` (if set) and keep paired devices
+/// there; remote access from Settings writes `config` (#64).
 fn serve_at(
     cfg: Config,
     env: String,
     socket: PathBuf,
     devices: Option<PathBuf>,
     store: Option<store::Store>,
+    config: PathBuf,
 ) -> Result<()> {
-    let tcp = match (&cfg.server.listen, devices) {
-        (Some(listen), Some(devices)) => Some((remote::parse_listen(listen)?, devices)),
+    let tcp = match (&cfg.server.listen, &devices) {
+        (Some(listen), Some(_)) => Some(remote::parse_listen(listen)?),
         _ => None,
     };
     ipc::ensure_socket_dir(&socket)?;
@@ -123,34 +130,58 @@ fn serve_at(
         );
     }
     let tcp = match tcp {
-        Some((addr, devices)) => {
-            let listener = TcpListener::bind(addr).with_context(|| format!("binding {addr}"))?;
-            let bound = listener.local_addr()?;
-            let remote = Arc::new(Remote::new(&cfg.server, bound, &devices)?);
-            eprintln!("perch: listening on {} for paired devices", remote.addr());
-            Some((listener, remote))
+        Some(addr) => {
+            Some(TcpListener::bind(addr).with_context(|| format!("binding {addr}"))?)
         }
+        None => None,
+    };
+    let remote = match &devices {
+        Some(devices) => Some(Arc::new(Remote::open(&cfg.server, devices)?)),
         None => None,
     };
     // Bound the PTY-to-actor handoff as well. If the parser falls behind, the
     // reader waits for the actor, whose socket handoffs are all nonblocking.
     let (events, rx) = mpsc::sync_channel(64);
     let files = Arc::new(files::Files::new(&cfg.server));
-    let shared = listen::Shared {
+    let mut shared = listen::Shared {
         files: Arc::clone(&files),
         events: events.clone(),
         ids: Arc::new(AtomicU64::new(1)),
-        remote: tcp.as_ref().map(|(_, remote)| Arc::clone(remote)),
+        access: None,
     };
-    let remote = shared.remote.clone();
-    let mut listener = listen::listen(&socket, shared.clone())?;
-    let mut tcp_listener = match tcp {
-        Some((tcp, remote)) => Some(listen::listen_tcp(tcp, shared, remote)?),
-        None => None,
+    let access = match (&remote, &devices) {
+        (Some(remote), Some(devices)) => {
+            let state = devices.with_file_name(format!("remote-{env}.json"));
+            let access = Arc::new(remote_access::RemoteAccess::new(
+                &cfg,
+                Arc::clone(remote),
+                config,
+                state,
+                &shared,
+            ));
+            if let Some(tcp) = tcp {
+                access.start(tcp, cfg.server.public_url.as_deref())?;
+            }
+            Some(access)
+        }
+        _ => None,
+    };
+    shared.access = access.clone();
+    let mut listener = match listen::listen(&socket, shared) {
+        Ok(listener) => listener,
+        Err(error) => {
+            if let Some(access) = &access {
+                access.shutdown();
+            }
+            return Err(error);
+        }
     };
     let claude = match claude::write_claude_files(&socket, &cfg.agents) {
         Ok(claude) => claude,
         Err(error) => {
+            if let Some(access) = &access {
+                access.shutdown();
+            }
             drop(rx);
             return Err(error).context("writing environment Claude files");
         }
@@ -168,8 +199,8 @@ fn serve_at(
     let final_reply = run(&mut server, rx, remote.as_deref());
     files.stop();
     listener.stop();
-    if let Some(tcp) = &mut tcp_listener {
-        tcp.stop();
+    if let Some(access) = &access {
+        access.shutdown();
     }
     drop(server);
     drop(lifetime_lock);
@@ -214,6 +245,7 @@ fn run(
                 }
             }
             Ok(ServerEvent::Revoked(device)) => server.drop_device(&device),
+            Ok(ServerEvent::DropRemote) => server.drop_devices(),
             Ok(ServerEvent::PanePids(reply)) => {
                 let _ = reply.send(server.pane_pids());
             }
