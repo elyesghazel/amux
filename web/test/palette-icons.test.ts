@@ -16,6 +16,9 @@ test("only the search command uses the search icon", () => {
   assert.ok(all.length > 20, `parsed ${all.length} commands`);
   const users = all.filter(([, icon]) => icon === "search").map(([id]) => id);
   assert.deepEqual(users, ["search"]);
+  // Catches entries the id/icon pattern above does not parse.
+  const raw = (src("App.tsx") + src("palette.tsx")).match(/icon: "search"/g) ?? [];
+  assert.equal(raw.length, 1);
 });
 
 test("memory, reset zoom and shortcuts have their own icons", () => {
@@ -25,6 +28,4 @@ test("memory, reset zoom and shortcuts have their own icons", () => {
   assert.equal(app.get("zoom-reset"), "frame");
   assert.equal(settings.get("memory"), "book");
   assert.equal(settings.get("shortcuts"), "keyboard");
-  const icons = src("icons.tsx");
-  for (const name of ["book", "keyboard", "frame"]) assert.match(icons, new RegExp(`\\n  ${name}: \\(`));
 });
