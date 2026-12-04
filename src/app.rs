@@ -6,6 +6,7 @@ mod palette;
 mod sidebar;
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{
@@ -781,6 +782,24 @@ impl App {
     }
 
     // ----- events ----------------------------------------------------------
+
+    /// Takes the daemon's messages up to its first state, the welcome among
+    /// them. True when nothing is open there.
+    pub fn attach_state(&mut self, messages: &Receiver<AppEvent>) -> anyhow::Result<bool> {
+        loop {
+            match messages.recv()? {
+                AppEvent::Server(welcome @ ServerMsg::Welcome { .. }) => {
+                    self.handle_message(welcome)
+                }
+                AppEvent::Server(state @ ServerMsg::State { .. }) => {
+                    let empty = matches!(&state, ServerMsg::State { workspaces, .. } if workspaces.is_empty());
+                    self.handle_message(state);
+                    return Ok(empty);
+                }
+                _ => anyhow::bail!("expected initial state from the daemon"),
+            }
+        }
+    }
 
     pub fn handle(&mut self, ev: AppEvent) {
         match ev {

@@ -952,3 +952,34 @@ fn the_help_overlay_lists_every_binding() {
     let end = text(&render(&mut a, 80, 24));
     assert!(end.contains("keys live in"), "{end}");
 }
+
+#[test]
+fn attaching_takes_the_welcome_before_the_state() {
+    let sent: Sent = Rc::default();
+    let s = sent.clone();
+    let mut a = App::new(Config::default(), move |m| s.borrow_mut().push(m));
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(AppEvent::Server(ServerMsg::Welcome {
+        proto: 1,
+        version: "test".into(),
+        env: "devbox".into(),
+        client_id: 1,
+        instance: "i".into(),
+        features: vec!["watchers".into()],
+    }))
+    .unwrap();
+    tx.send(AppEvent::Server(ServerMsg::State {
+        rev: 1,
+        workspaces: vec![],
+        panes: vec![],
+        usage: Vec::new(),
+    }))
+    .unwrap();
+    assert!(a.attach_state(&rx).unwrap());
+    assert_eq!(a.env, "devbox");
+    assert!(
+        sent.borrow()
+            .iter()
+            .any(|m| matches!(m, ClientMsg::WatcherSubscribe))
+    );
+}

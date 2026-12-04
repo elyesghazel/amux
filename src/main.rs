@@ -484,13 +484,7 @@ fn run(
 
     let size = terminal.size()?;
     app.layout(Rect::new(0, 0, size.width, size.height));
-    let AppEvent::Server(initial_state @ ServerMsg::State { .. }) = messages.recv()? else {
-        anyhow::bail!("expected initial state from the daemon");
-    };
-    let empty =
-        matches!(&initial_state, ServerMsg::State { workspaces, .. } if workspaces.is_empty());
-    app.handle_message(initial_state);
-    if empty {
+    if app.attach_state(&messages)? {
         let startup_id = app.start_workspace(start_preset, argv);
         loop {
             let event = messages.recv()?;
