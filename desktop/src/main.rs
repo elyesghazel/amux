@@ -3,14 +3,15 @@
 //! The window navigates to the daemon's URL, so the page runs on the daemon's
 //! origin under the daemon's own CSP, pairs into the daemon's HttpOnly cookie
 //! like a browser tab, and passes the daemon's Origin/Host checks unchanged.
-//! The page is remote content: of Tauri it gets one command, drawing the tray
-//! (see `tray`), no downloads and no device permissions beyond the microphone
+//! The page is remote content: of Tauri it gets two commands, drawing the tray
+//! (see `tray`) and showing a notification (see `notify`), no downloads and no device permissions beyond the microphone
 //! for dictation, and it can't leave the daemon's origin. Only a new-window
 //! link opens in the system browser.
 
 // No console window next to the app on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod notify;
 mod target;
 mod tray;
 
@@ -36,25 +37,27 @@ fn main() {
     };
 
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![tray::tray_update])
+        .manage(notify::Notifier::new())
+        .invoke_handler(tauri::generate_handler![
+            notify::desktop_notify,
+            tray::tray_update
+        ])
         .setup(move |app| {
             let daemon = target.url.clone();
             let popup_daemon = target.url.clone();
             let limit = BrowserLimit::new(Duration::from_secs(1));
-            // Without a tray the page is told nothing and granted nothing.
-            let has_tray = match tray::create(app.handle())
-                .and_then(|()| tray::grant(app.handle(), &target.url))
-            {
-                Ok(()) => true,
-                Err(e) => {
-                    eprintln!("perch-desktop: {e:#}");
-                    false
-                }
-            };
+            let has_tray = tray::create(app.handle())
+                .inspect_err(|e| eprintln!("perch-desktop: {e:#}"))
+                .is_ok();
+            // Without the grant the page is told nothing: it then behaves as
+            // it does in a browser.
+            let granted = tray::grant(app.handle(), &target.url, has_tray)
+                .inspect_err(|e| eprintln!("perch-desktop: {e:#}"))
+                .is_ok();
             let mut builder =
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::External(target.url.clone()));
-            if has_tray {
-                builder = builder.initialization_script(tray::MARKER);
+            if granted {
+                builder = builder.initialization_script(tray::marker(has_tray));
             }
             let window = builder
                 .title(format!("perch - {}", target.name))

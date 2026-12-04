@@ -977,15 +977,24 @@ The TUI keeps working after each step.
 8. **Web frontend embedded** (`rust-embed`).
    Check: the iPhone attaches over `tailscale serve`, types into Claude and sees a ring.
 9. **Tauri around the same bundle**, with native notifications on `ring`.
-   The window navigates to the daemon URL (environment or `--url`), so the page runs on the daemon's own origin: cookie pairing, CSP and the Origin/Host allowlists apply unchanged and no Tauri origin is allowed by default (`[server] allowed_origins` stays the explicit opt-in). The page is remote content with one Tauri command and no other capability, no downloads and no webview permission but the microphone (dictation, #63), navigation stays on the daemon origin, only new-window http(s) links go to the system browser (at most one per second).
-   Tray (#65): the app defines one command, `tray_update(model)`, granted at run time to the daemon's exact
+   The window navigates to the daemon URL (environment or `--url`), so the page runs on the daemon's own origin: cookie pairing, CSP and the Origin/Host allowlists apply unchanged and no Tauri origin is allowed by default (`[server] allowed_origins` stays the explicit opt-in). The page is remote content with two Tauri commands (below) and no other capability, no downloads and no webview permission but the microphone (dictation, #63), navigation stays on the daemon origin, only new-window http(s) links go to the system browser (at most one per second).
+   Tray (#65): the app's command `tray_update(model)` is granted at run time to the daemon's exact
    origin in the main window only (`CapabilityBuilder::remote`), and only when a tray could be created
    (without `libayatana-appindicator` on Linux the app runs without one). The model is a bounded list of
    plain-text entries (48 entries, 96 characters, control and direction characters removed, ids
    `[a-z0-9:-]{1,32}`). A click dispatches the entry's id back to the page as a `perch-tray` event; the page
    does the action with its own login, and a reset and "Pause all agents" need a confirm in the window. The shell itself
    only shows the window and quits. A hostile page on the daemon's origin could at worst draw a misleading
-   tray menu.
+   tray menu. The needs-you count is drawn into the icon (`9+` above nine), since many trays show no text.
+   Notifications (#24): the second command, `desktop_notify({pane, title, body})`, same grant. The page
+   calls it where a browser tab would use the Notification API (on `ring`, unless that pane is being
+   looked at). The text may be an agent's: one line each, control and direction characters removed, 96 and
+   240 characters, escaped for a notification service that reads markup (or whose capabilities can't be
+   read), no links, icons or actions from the page. At most 6 at once and then one per 2 s; 8 threads
+   sending and 16 waiting for a click. A pane's next notification replaces its last. On Linux a click shows
+   the window and dispatches `perch-open` with the pane number, only while the window is still on the
+   origin that sent it; on Windows a click is not reported. Approving from the notification is not built.
+   A hostile page on the daemon's origin could at worst show misleading notifications at that rate.
    Check: the Windows laptop pairs and attaches to the VPS.
 
 ## 7. Risks

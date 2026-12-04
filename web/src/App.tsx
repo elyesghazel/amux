@@ -6,6 +6,7 @@ import { type ContinueDraft, continueDraft } from "./continuation";
 import { Inbox, type InboxActions } from "./inbox";
 import { Usage, resetTime, useNow } from "./usage-view";
 import { usageRows } from "./usage";
+import { desktopNotify } from "./tray";
 import { useTray } from "./use-tray";
 import { type Dismissal, activity, activityLabel, buildTree, dismissal, inboxItems, workspaceOf } from "./model";
 import { Overview } from "./overview";
@@ -114,6 +115,8 @@ function windowFocused(): boolean {
 }
 
 function notificationPermission(): NotificationPermission | "unsupported" {
+  // The desktop app notifies natively; there is nothing to ask for.
+  if (desktopNotify()) return "granted";
   return "Notification" in window ? Notification.permission : "unsupported";
 }
 
@@ -394,6 +397,12 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
     function notify(id: PaneId, title: string, body: string) {
       const looking = id === view.current.focused && document.visibilityState === "visible";
       if (looking && document.hasFocus()) return;
+      const native = desktopNotify();
+      if (native) {
+        // Refused when too many arrive at once; the tray count still has them.
+        native({ pane: id, title: title || "perch", body }).catch(() => {});
+        return;
+      }
       if (notificationPermission() !== "granted") return;
       try {
         const n = new Notification(title || "perch", { body, tag: `perch-${id}` });

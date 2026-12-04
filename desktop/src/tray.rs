@@ -1,9 +1,9 @@
 //! The tray (screens 42 and 48): an open ring, an amber dot and a count when
 //! an agent needs you, and a menu the page describes from its settings.
 //!
-//! This is the one thing the page may ask of the shell: `tray_update`, granted
-//! to the daemon's origin in the main window and nothing else. The model is
-//! plain text, bounded and cleaned here. A click sends the entry's id back to
+//! One of the two things the page may ask of the shell (the other is
+//! `notify`), both granted to the daemon's origin in the main window and
+//! nothing else. The model is plain text, bounded and cleaned here. A click sends the entry's id back to
 //! the page as an event; the shell itself acts only on "Show" and "Quit".
 
 use std::f64::consts::PI;
@@ -31,9 +31,12 @@ const RING: [u8; 3] = [0xb3, 0xa7, 0x96];
 const AMBER: [u8; 3] = [0xe0, 0xb0, 0x56];
 const ICON: u32 = 32;
 
-/// Put on `window` before the page's own scripts, when there is a tray.
-pub const MARKER: &str =
-    "Object.defineProperty(window, '__PERCH_DESKTOP__', { value: Object.freeze({ tray: true }) });";
+/// Put on `window` before the page's own scripts: what this shell can do.
+pub fn marker(tray: bool) -> String {
+    format!(
+        "Object.defineProperty(window, '__PERCH_DESKTOP__', {{ value: Object.freeze({{ tray: {tray}, notify: true }}) }});"
+    )
+}
 
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default)]
@@ -55,6 +58,11 @@ pub struct Model {
 
 /// One line without control or direction characters, at most `MAX_TEXT`.
 fn line(text: &str) -> String {
+    clean(text, MAX_TEXT)
+}
+
+/// One line without control or direction characters, at most `max` long.
+pub fn clean(text: &str, max: usize) -> String {
     text.chars()
         .map(|c| match c {
             c if c.is_control() => ' ',
@@ -62,7 +70,7 @@ fn line(text: &str) -> String {
             '\u{2060}'..='\u{2069}' | '\u{feff}' => ' ',
             c => c,
         })
-        .take(MAX_TEXT)
+        .take(max)
         .collect::<String>()
         .trim()
         .to_string()
@@ -137,15 +145,61 @@ fn paint(size: u32, at: impl Fn(f64, f64) -> Option<([u8; 3], f64)>) -> Vec<u8> 
     rgba
 }
 
+/// Digits and `+`, 3 wide and 5 high, one row of bits each.
+const GLYPHS: [[u8; 5]; 11] = [
+    [7, 5, 5, 5, 7],
+    [2, 6, 2, 2, 7],
+    [7, 1, 7, 4, 7],
+    [7, 1, 7, 1, 7],
+    [5, 5, 7, 1, 1],
+    [7, 4, 7, 1, 7],
+    [7, 4, 7, 5, 7],
+    [7, 1, 1, 1, 1],
+    [7, 5, 7, 5, 7],
+    [7, 5, 7, 1, 7],
+    [0, 2, 7, 2, 0],
+];
+const PLUS: usize = 10;
+const INK: [u8; 3] = [0x1c, 0x17, 0x0f];
+/// The badge in the lower right corner, in pixels of the icon.
+const BADGE: (f64, f64, f64) = (21.0, 21.0, 11.0);
+
+/// Whether the pixel centre at `x`, `y` (pixels of the icon) is part of the
+/// number in the badge. Above nine it reads `9+`.
+fn number(count: u32, x: f64, y: f64) -> bool {
+    let (glyphs, scale): (&[usize], f64) = match count {
+        0..=9 => (&[count as usize], 3.0),
+        _ => (&[9, PLUS], 2.0),
+    };
+    let width = (glyphs.len() as f64 * 4.0 - 1.0) * scale;
+    let col = ((x - (BADGE.0 - width / 2.0).floor()) / scale).floor();
+    let row = ((y - (BADGE.1 - 2.5 * scale).floor()) / scale).floor();
+    if col < 0.0 || row < 0.0 || row >= 5.0 {
+        return false;
+    }
+    let (col, row) = (col as usize, row as usize);
+    let Some(&glyph) = glyphs.get(col / 4) else {
+        return false;
+    };
+    col % 4 < 3 && GLYPHS[glyph][row] & (4 >> (col % 4)) != 0
+}
+
 /// The open ring of the logo (`assets/`, a 64 unit box), with the amber dot
-/// in its gap when something needs you.
-fn logo(attention: bool) -> Vec<u8> {
+/// in its gap when something needs you, and how many in a badge.
+fn logo(attention: bool, count: Option<u32>) -> Vec<u8> {
     const R: f64 = 20.0;
     const HALF: f64 = 3.5;
     // The arc runs clockwise on screen from -10 to 280 degrees.
     let (start, end) = (-10.0 * PI / 180.0, 280.0 * PI / 180.0);
     let cap = move |angle: f64| (32.0 + R * angle.cos(), 32.0 + R * angle.sin());
     paint(ICON, move |px, py| {
+        if let Some(count) = count {
+            let (x, y) = (px * f64::from(ICON), py * f64::from(ICON));
+            if (x - BADGE.0).hypot(y - BADGE.1) <= BADGE.2 {
+                let color = if number(count, x, y) { INK } else { AMBER };
+                return Some((color, 1.0));
+            }
+        }
         // Zoomed a little into the box: tray icons are tiny.
         let (x, y) = (8.0 + px * 48.0, 8.0 + py * 48.0);
         if attention && (x - 46.14).hypot(y - 17.86) <= 6.5 {
@@ -221,7 +275,7 @@ fn menu(app: &AppHandle, model: &Model) -> tauri::Result<Menu<Wry>> {
     Ok(menu)
 }
 
-fn show_window(app: &AppHandle) {
+pub fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
@@ -252,7 +306,7 @@ fn clicked(app: &AppHandle, id: &str) {
 
 fn build(app: &AppHandle) -> tauri::Result<()> {
     TrayIconBuilder::with_id(TRAY)
-        .icon(image(logo(false)))
+        .icon(image(logo(false, None)))
         .tooltip("perch")
         .menu(&menu(app, &Model::default())?)
         .on_menu_event(|app, event| clicked(app, event.id().as_ref()))
@@ -280,16 +334,19 @@ pub fn origin_pattern(daemon: &Url) -> Option<String> {
     Some(format!("{}://{host}{port}", daemon.scheme()))
 }
 
-/// Let the daemon's page in the main window call `tray_update`.
-pub fn grant(app: &AppHandle, daemon: &Url) -> Result<()> {
+/// Let the daemon's page in the main window notify, and draw the tray when
+/// there is one.
+pub fn grant(app: &AppHandle, daemon: &Url, tray: bool) -> Result<()> {
     let pattern = origin_pattern(daemon).ok_or_else(|| anyhow!("the daemon URL has no host"))?;
-    app.add_capability(
-        CapabilityBuilder::new("tray")
-            .local(false)
-            .remote(pattern)
-            .window("main")
-            .permission("allow-tray-update"),
-    )?;
+    let mut capability = CapabilityBuilder::new("page")
+        .local(false)
+        .remote(pattern)
+        .window("main")
+        .permission("allow-desktop-notify");
+    if tray {
+        capability = capability.permission("allow-tray-update");
+    }
+    app.add_capability(capability)?;
     Ok(())
 }
 
@@ -299,12 +356,10 @@ pub fn tray_update(app: AppHandle, model: Model) -> Result<(), String> {
     let Some(tray) = app.tray_by_id(TRAY) else {
         return Err("there is no tray".to_string());
     };
-    let count = model.count.map(|n| n.to_string()).unwrap_or_default();
     (|| -> tauri::Result<()> {
         tray.set_menu(Some(menu(&app, &model)?))?;
-        tray.set_icon(Some(image(logo(model.attention))))?;
-        // Beside the icon on Linux and macOS; Windows has only the tooltip.
-        tray.set_title(Some(count))?;
+        // The count is part of the picture: many trays show no text beside it.
+        tray.set_icon(Some(image(logo(model.attention, model.count))))?;
         tray.set_tooltip(Some(&model.tooltip))?;
         Ok(())
     })()
@@ -406,15 +461,34 @@ mod tests {
     }
 
     #[test]
+    fn the_icon_carries_the_count() {
+        let ink = |rgba: &[u8]| {
+            rgba.chunks(4)
+                .filter(|p| p[..3] == INK && p[3] == 255)
+                .count()
+        };
+        assert_eq!(ink(&logo(true, None)), 0);
+        let icons: Vec<_> = (1..=10).map(|n| logo(true, Some(n))).collect();
+        for (a, icon) in icons.iter().enumerate() {
+            assert!(ink(icon) > 20, "{}", a + 1);
+            for other in &icons[a + 1..] {
+                assert_ne!(icon, other, "{}", a + 1);
+            }
+        }
+        // Everything above nine reads the same.
+        assert_eq!(logo(true, Some(10)), logo(true, Some(999)));
+    }
+
+    #[test]
     fn the_dot_is_drawn_only_when_something_needs_you() {
         let amber = |rgba: Vec<u8>| {
             rgba.chunks(4)
                 .filter(|p| p[..3] == AMBER && p[3] == 255)
                 .count()
         };
-        assert_eq!(amber(logo(false)), 0);
-        assert!(amber(logo(true)) > 20);
-        assert_eq!(logo(true).len(), (ICON * ICON * 4) as usize);
+        assert_eq!(amber(logo(false, None)), 0);
+        assert!(amber(logo(true, None)) > 20);
+        assert_eq!(logo(true, None).len(), (ICON * ICON * 4) as usize);
         assert_eq!(amber(gauge(40.0)), 0);
         assert!(amber(gauge(100.0)) > 100);
     }

@@ -172,8 +172,8 @@ interface Shell {
 
 declare global {
   interface Window {
-    /** Set by the desktop app before the page loads, when it has a tray. */
-    __PERCH_DESKTOP__?: { tray?: boolean };
+    /** Set by the desktop app before the page loads: what it can do. */
+    __PERCH_DESKTOP__?: { tray?: boolean; notify?: boolean };
     __TAURI_INTERNALS__?: Shell;
   }
 }
@@ -183,4 +183,18 @@ export function desktopTray(): ((model: TrayModel) => Promise<unknown>) | null {
   if (typeof window === "undefined" || !window.__PERCH_DESKTOP__?.tray) return null;
   const shell = window.__TAURI_INTERNALS__;
   return shell ? (model) => shell.invoke("tray_update", { model }) : null;
+}
+
+export interface DesktopNotice {
+  pane: number;
+  title: string;
+  body: string;
+}
+
+/** The desktop app's native notifications, or null in a browser. A click on
+ * one comes back as a `perch-open` event with the pane's number. */
+export function desktopNotify(): ((notice: DesktopNotice) => Promise<unknown>) | null {
+  if (typeof window === "undefined" || !window.__PERCH_DESKTOP__?.notify) return null;
+  const shell = window.__TAURI_INTERNALS__;
+  return shell ? (notice) => shell.invoke("desktop_notify", { notice }) : null;
 }

@@ -306,9 +306,10 @@ Installers (`.deb`, AppImage, MSI) come from `cargo install tauri-cli` and
 The window runs the page on the daemon's own origin, so pairing works as in a
 browser tab (the device token goes into the daemon's HttpOnly cookie) and the
 daemon's CSP and Origin/Host checks stay exactly as they are; no extra origin
-has to be allowed. The page is treated as remote content: of Tauri it gets one
-command, drawing the tray (no shell or file plugins), its downloads and
-permission requests (camera, screen capture, location, notifications) are
+has to be allowed. The page is treated as remote content: of Tauri it gets two
+commands, drawing the tray and showing a notification (no shell or file
+plugins), its downloads and permission requests (camera, screen capture,
+location, web notifications) are
 refused except for the microphone, which dictation needs and which the
 daemon's page gets without a further prompt from the app (the system's own
 microphone setting still applies), and it can't navigate away from the daemon's
@@ -317,6 +318,10 @@ new window opens in the system browser, at most one per second; any other
 attempt to leave is dropped. The daemon's cookie lasts 30 days, so the app
 stays paired across restarts and has to pair again after that, or once its
 device is revoked.
+
+When an agent needs you or finishes and you aren't looking at its pane, the
+app raises a native notification. On Linux, clicking it shows the window and
+opens the pane; on Windows the click isn't reported back yet.
 
 The tray shows the open ring, with an amber dot and a count when an agent needs
 you. Settings, Tray in the app chooses what its menu lists: the needs-you list
