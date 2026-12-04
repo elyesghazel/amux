@@ -1054,8 +1054,8 @@ fn websocket(
             match outgoing.recv_timeout(SOCKET_POLL) {
                 Ok(packet) => {
                     socket.send(packet.frame)?;
-                    if let Some(body) = packet.body {
-                        socket.send(body)?;
+                    for frame in packet.rest {
+                        socket.send(frame)?;
                     }
                     if packet.reply == pending_reply {
                         pending_reply = None;

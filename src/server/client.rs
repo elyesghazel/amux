@@ -20,7 +20,8 @@ pub(super) const CLIENT_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) struct Packet {
     pub frame: Message,
-    pub body: Option<Message>,
+    /// Frames written right after `frame`: they can't expire or be refused.
+    pub rest: Vec<Message>,
     pub reply: Option<u64>,
 }
 
@@ -28,15 +29,15 @@ impl Packet {
     fn frame(frame: Message, reply: Option<u64>) -> Self {
         Self {
             frame,
-            body: None,
+            rest: Vec::new(),
             reply,
         }
     }
 
-    pub fn snapshot(begin: Message, body: Message) -> Self {
+    pub fn group(first: Message, rest: Vec<Message>) -> Self {
         Self {
-            frame: begin,
-            body: Some(body),
+            frame: first,
+            rest,
             reply: None,
         }
     }
@@ -364,24 +365,36 @@ impl Client {
         }
     }
 
-    pub fn replay(&mut self, pane: PaneId, bytes: Vec<u8>, offset: u64) {
+    /// The bytes a resuming client missed, then the pane's size.
+    pub fn replay(&mut self, pane: PaneId, bytes: Vec<u8>, offset: u64, size: &ServerMsg) {
         self.subscriptions.insert(pane, Delivery::Live);
-        if !bytes.is_empty() {
-            let frame = transport::encode_server(&ServerMsg::Output {
+        let size = transport::encode_server(size).unwrap();
+        let packet = if bytes.is_empty() {
+            Packet::frame(size, None)
+        } else {
+            let output = ServerMsg::Output {
                 pane,
                 offset,
                 bytes,
-            })
-            .unwrap();
-            self.deliver(Packet::frame(frame, None));
-        }
+            };
+            Packet::group(transport::encode_server(&output).unwrap(), vec![size])
+        };
+        self.deliver(packet);
     }
 
-    pub fn snapshot(&mut self, pane: PaneId, begin: &ServerMsg, body: &ServerMsg) {
+    pub fn snapshot(
+        &mut self,
+        pane: PaneId,
+        begin: &ServerMsg,
+        body: &ServerMsg,
+        size: &ServerMsg,
+    ) {
         let begin = transport::encode_server(begin).unwrap();
-        let body = transport::encode_server(body).unwrap();
+        let rest = [body, size]
+            .map(|message| transport::encode_server(message).unwrap())
+            .into();
         self.subscriptions.insert(pane, Delivery::Live);
-        self.deliver(Packet::snapshot(begin, body));
+        self.deliver(Packet::group(begin, rest));
     }
 }
 
@@ -419,8 +432,18 @@ mod tests {
         let mut client = Client::new(socket, writer, Arc::clone(&ready));
         let now = Instant::now();
         let frame = Message::Binary(vec![0; QUEUE_BYTES / 8].into());
-        client.replay(1, vec![], 0);
-        client.replay(2, vec![], 0);
+        for pane in [1, 2] {
+            let size = ServerMsg::Size {
+                pane,
+                rows: 2,
+                cols: 2,
+                epoch: 0,
+                owner: None,
+            };
+            client.replay(pane, vec![], 0, &size);
+            pending.try_recv().unwrap();
+            ready.store(true, Ordering::Release);
+        }
         client.stream(2, &frame, now);
         client.dispatch();
         client.stream(2, &frame, now);

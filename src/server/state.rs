@@ -1137,13 +1137,6 @@ impl Server {
                 let Some(resume) = client.pending(pane) else {
                     continue;
                 };
-                if let Some(bytes) = resume.and_then(|resume| session.replay(resume)) {
-                    client.replay(pane, bytes, session.offset);
-                } else if let Some((begin, body)) = session.snapshot() {
-                    client.snapshot(pane, &begin, &body);
-                } else {
-                    continue;
-                }
                 // A new subscriber also learns who sizes the pane.
                 let (rows, cols) = session.size;
                 let size = ServerMsg::Size {
@@ -1153,7 +1146,11 @@ impl Server {
                     epoch: session.epoch,
                     owner: self.sizing.get(&pane).and_then(|s| s.owner),
                 };
-                client.stream(pane, &transport::encode_server(&size).unwrap(), now);
+                if let Some(bytes) = resume.and_then(|resume| session.replay(resume)) {
+                    client.replay(pane, bytes, session.offset, &size);
+                } else if let Some((begin, body)) = session.snapshot() {
+                    client.snapshot(pane, &begin, &body, &size);
+                }
             }
             client.dispatch();
         }
@@ -1387,7 +1384,8 @@ mod tests {
 
     use super::super::client::Packet;
     use super::*;
-    use crate::proto::{Area, ClientMsg, PaneMeta, PaneSize};
+    use crate::proto::{Area, ClientMsg, PaneMeta, PaneSize, Subscription};
+    use std::sync::atomic::Ordering;
 
     const A: ClientId = 1;
     const B: ClientId = 2;
@@ -1471,6 +1469,38 @@ mod tests {
         fn epoch(&self) -> u32 {
             self.server.panes[&self.pane].epoch
         }
+    }
+
+    #[test]
+    fn a_slow_snapshot_is_not_sent_again() {
+        let mut f = fixture();
+        let (socket, _peer) = UnixStream::pair().unwrap();
+        let (writer, packets) = mpsc::sync_channel(4);
+        let ready = Arc::new(AtomicBool::new(true));
+        f.server
+            .attach(3, Client::new(socket, writer, Arc::clone(&ready)));
+        // The writer drains the welcome and the state.
+        let t0 = Instant::now();
+        while packets.try_recv().is_ok() {
+            ready.store(true, Ordering::Release);
+            f.server.flush_streams(t0);
+        }
+        ready.store(true, Ordering::Release);
+        f.server.subscribe(
+            3,
+            vec![Subscription {
+                id: f.pane,
+                resume: None,
+            }],
+        );
+        f.server.flush_streams(t0);
+        // The body and the size travel with the snapshot.
+        assert_eq!(packets.try_recv().unwrap().rest.len(), 2);
+        // The writer is busy with it for longer than a queued frame may wait.
+        f.server.flush_streams(t0 + Duration::from_secs(5));
+        ready.store(true, Ordering::Release);
+        f.server.flush_streams(t0 + Duration::from_secs(6));
+        assert!(packets.try_recv().is_err());
     }
 
     #[test]
