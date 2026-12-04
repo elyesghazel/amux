@@ -5498,6 +5498,12 @@ button.mode-chip[aria-expanded="true"] {
 
 /* Time of day without a native picker (#70): type it or pick it. */
 .time-label {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: var(--fs-s);
+}
 /* First-run setup wizard (#35). */
 .set-field {
   display: grid;
@@ -5625,6 +5631,7 @@ button.mode-chip[aria-expanded="true"] {
 input[type="checkbox"],
 input[type="radio"] {
   accent-color: var(--btn);
+}
 .set-field input,
 .set-field select {
   width: 100%;
