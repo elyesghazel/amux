@@ -405,6 +405,7 @@ fn a_restored_queue_drops_bad_items_and_never_reuses_ids() {
         cwd: None,
         env: Vec::new(),
         model: None,
+        effort: None,
         permission_mode: "default".into(),
         chosen_mode: false,
         project_settings: false,
