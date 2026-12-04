@@ -162,3 +162,12 @@ test("find matches every case-insensitive occurrence without overlap", async () 
   assert.deepEqual(matchOffsets("aaaa", "aa"), [0, 2]);
   assert.deepEqual(matchOffsets("abc", ""), []);
 });
+
+test("on macOS Option-only chords stay with a text field", () => {
+  const macField = { ...browser, mac: true, field: true };
+  assert.equal(matchKey(ev("˜", { altKey: true, code: "KeyN" }), macField), null);
+  assert.equal(matchKey(ev("ArrowUp", { altKey: true, code: "ArrowUp" }), { ...desktop, mac: true, field: true }), null);
+  // Cmd chords and other platforms still work there.
+  assert.equal(matchKey(ev("k", { metaKey: true }), macField)?.action, "palette");
+  assert.equal(matchKey(ev("n", { altKey: true }), { ...browser, field: true })?.action, "new-task");
+});

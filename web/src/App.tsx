@@ -213,6 +213,7 @@ function useShortcuts(handlers: {
         host: keyHost,
         mac: keyMac,
         terminal: !!active?.closest(".xterm"),
+        field: !!active?.matches("input, textarea, select, [contenteditable]:not([contenteditable=false])"),
         modal: document.querySelector('[aria-modal="true"]') !== null,
       });
       if (hit) {
@@ -1104,7 +1105,13 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
   async function moveChat(meta: PaneMeta, dest: string): Promise<string | null> {
     const from = meta.cwd;
     if (!from) return "This chat has no folder";
-    for (const pane of [...panesRef.current.values()].filter((p) => p.cwd === from)) {
+    // Check first: a refused move must not stop the chat's agent.
+    const checked = await request({ op: "chat_to_workspace", path: from, dest, check: true });
+    if ("Err" in checked) return checked.Err;
+    const ok = checked.Ok as { ok?: boolean; error?: string };
+    if (!ok.ok) return ok.error ?? "The chat can't move there";
+    const inside = (cwd: string | null) => !!cwd && (cwd === from || cwd.startsWith(`${from}/`));
+    for (const pane of [...panesRef.current.values()].filter((p) => inside(p.cwd))) {
       const closed = await command({ op: "close", pane: pane.id });
       if ("Err" in closed) return closed.Err;
     }
@@ -1124,9 +1131,10 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
   }
 
   function runKey(hit: Hit, fromPalette = false) {
-    const blocked = !fromPalette && (dialog !== null || typeof usageOpen === "object");
+    const blocked = movingChat !== null || (!fromPalette && (dialog !== null || typeof usageOpen === "object"));
     switch (hit.action) {
       case "palette":
+        if (movingChat !== null) return;
         if (dialog === null || dialog === "palette") setDialog((d) => (d === "palette" ? null : "palette"));
         return;
       case "settings": {
@@ -1139,6 +1147,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
         return;
       }
       case "shortcuts":
+        if (movingChat !== null) return;
         if (dialog === "shortcuts") setDialog(null);
         else if (fromPalette || dialog === null || dialog === "palette") setDialog("shortcuts");
         return;

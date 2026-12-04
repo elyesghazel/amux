@@ -194,6 +194,9 @@ export interface KeyContext {
   terminal: boolean;
   /** A dialog is open. */
   modal: boolean;
+  /** Focus is in a text field: on macOS Option types characters (ñ, ¡, ∑)
+   * and moves the caret there, so Option-only chords stay with the field. */
+  field?: boolean;
 }
 
 /** The app shortcut an event triggers, or null. Never during IME input. */
@@ -206,6 +209,7 @@ export function matchKey(event: KeyEventLike, ctx: KeyContext): Hit | null {
     if (ctx.terminal && !binding.inTerminal) continue;
     if (ctx.modal && !binding.inModal) continue;
     for (const chord of chordsFor(binding, ctx.host)) {
+      if (ctx.mac && ctx.field && chord.alt && !chord.mod) continue;
       if (!matches(chord, event, key, ctx.mac)) continue;
       return binding.action === "workspace" ? { action: "workspace", index: Number(key), binding } : { action: binding.action, binding };
     }
