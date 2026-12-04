@@ -60,12 +60,30 @@ export const dictationPrefs = {
   },
 };
 
+let version = 0;
+const watchers = new Set<() => void>();
+
+/** What the server can do changed (#72): whoever shows it asks again. */
+export const dictationServer = {
+  version: () => version,
+  changed() {
+    version += 1;
+    watchers.forEach((l) => l());
+  },
+  subscribe(listener: () => void) {
+    watchers.add(listener);
+    return () => void watchers.delete(listener);
+  },
+};
+
 export interface Status {
   available: boolean;
   reason: string | null;
   engine: string;
   models: { id: ModelSize; installed: boolean }[];
   maxSeconds: number;
+  /** The server can be given what it is missing (#72). */
+  installable: boolean;
 }
 
 /** What `GET /dictate` answered, or null when this device may not dictate
@@ -81,6 +99,7 @@ export function parseStatus(body: unknown): Status | null {
       const id = SIZES.find((s) => s === m.id);
       return id ? [{ id, installed: m.installed === true }] : [];
     }),
+    installable: b.installable === true,
     maxSeconds: typeof b.max_seconds === "number" && b.max_seconds > 0 ? b.max_seconds : 300,
   };
 }

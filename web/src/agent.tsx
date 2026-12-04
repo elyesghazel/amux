@@ -3,7 +3,7 @@
 // text (never as HTML), and JSON inputs are shown with JSON.stringify.
 
 import { appended, dictationPrefs } from "./dictation";
-import { DictationPanel, MicButton, useDictation, useDictationKeys } from "./dictate";
+import { DictationPanel, InstallOffer, MicButton, useDictation, useDictationKeys } from "./dictate";
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -1044,6 +1044,7 @@ export function ChatView({
       {(error ?? dictation.error) && (
         <p className="error chat-error" role="status">
           {error ?? visible(dictation.error!)}
+          {!error && <InstallOffer dictation={dictation} />}
         </p>
       )}
       {dropping && (

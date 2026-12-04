@@ -8,7 +8,7 @@ import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react"
 import { type HomeModeChoice, choiceAfterFolder, homeSendAction, homeStartError, modeForHome } from "./home-send";
 import { Icon, Logo, ProviderMark } from "./icons";
 import { appended, dictationPrefs } from "./dictation";
-import { DictationPanel, MicButton, useDictation, useDictationKeys } from "./dictate";
+import { DictationPanel, InstallOffer, MicButton, useDictation, useDictationKeys } from "./dictate";
 import { type ProjectView, activity, basename } from "./model";
 import { BYPASS, ModePicker, modeLabel } from "./modes";
 import { ModelPicker } from "./model-picker";
@@ -401,6 +401,7 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
         {(error ?? dictation.error) && (
           <p className="home-err" role="status">
             {error ?? visible(dictation.error!)}
+            {!error && <InstallOffer dictation={dictation} />}
           </p>
         )}
         {!draft && recent.length > 0 && (

@@ -390,6 +390,10 @@ export type Request =
   | { op: "providers" }
   | ({ op: "provider_set"; preset: string } & ProviderChange)
   | { op: "provider_account_add"; from: string; name: string }
+  | { op: "dictation_setup" }
+  | { op: "dictation_install"; model: string; confirm?: string }
+  | { op: "dictation_cancel" }
+  | { op: "dictation_remove"; model: string }
   | { op: "provider_suggest" }
   | {
       op: "provider_install";

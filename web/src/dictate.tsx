@@ -19,6 +19,7 @@ import {
   type Status,
   clock,
   dictationPrefs,
+  dictationServer,
   encodeWav,
   fetchStatus,
   pickModel,
@@ -30,6 +31,8 @@ import { Icon } from "./icons";
 export const DictationEnv = createContext("the server");
 /** False where composers stay mounted but are not on screen. */
 export const DictationShown = createContext(true);
+/** Opens the install of the engine and a model (#72). */
+export const DictationOffer = createContext<(() => void) | null>(null);
 
 const BARS = 48;
 /** A press this long is "hold to talk": letting go stops the recording. */
@@ -45,6 +48,7 @@ export function usePrefsDictation() {
  * not dictate. Asked again whenever `fresh` changes. */
 export function useDictationStatus(live: boolean, fresh = 0): Status | null | undefined {
   const [status, setStatus] = useState<Status | null | undefined>(undefined);
+  const server = useSyncExternalStore(dictationServer.subscribe, dictationServer.version);
   useEffect(() => {
     if (!live) return;
     let on = true;
@@ -52,7 +56,7 @@ export function useDictationStatus(live: boolean, fresh = 0): Status | null | un
     return () => {
       on = false;
     };
-  }, [live, fresh]);
+  }, [live, fresh, server]);
   return status;
 }
 
@@ -75,6 +79,8 @@ export interface Dictation {
   offered: boolean;
   /** Why the server can't, if it can't. */
   unavailable: string | null;
+  /** It can't, but what is missing can be installed from here. */
+  installable: boolean;
   phase: Phase;
   /** The recording or transcription takes the text box. */
   active: boolean;
@@ -101,6 +107,11 @@ export function useDictation(live: boolean, onText: (text: string) => void): Dic
     setPhase({ kind: "idle" });
   }
 
+  // Installed meanwhile: the old complaint is over.
+  useEffect(() => {
+    if (status?.available) setError(null);
+  }, [status?.available]);
+
   // Leaving the composer throws the audio away, also when it only gets hidden:
   // the microphone is never open, and nothing is sent, out of sight.
   useEffect(() => () => recording.current?.cancel(), []);
@@ -113,6 +124,8 @@ export function useDictation(live: boolean, onText: (text: string) => void): Dic
     if (!shown || !status || recording.current) return;
     if (!status.available) {
       setError(status.reason ?? "dictation isn't available on this server");
+      // Someone may have installed it since: the next press knows.
+      dictationServer.changed();
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
@@ -152,6 +165,7 @@ export function useDictation(live: boolean, onText: (text: string) => void): Dic
   return {
     offered: !!status,
     unavailable: status && !status.available ? status.reason : null,
+    installable: !!status && !status.available && status.installable,
     phase,
     active: phase.kind !== "idle",
     error,
@@ -341,6 +355,17 @@ function forDictation(target: EventTarget | null): boolean {
 
 function isHotkey(e: KeyboardEvent): boolean {
   return e.code === "Space" && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
+}
+
+/** Beside the mic's complaint: install what the server is missing. */
+export function InstallOffer({ dictation: d }: { dictation: Dictation }) {
+  const open = useContext(DictationOffer);
+  if (!open || !d.installable) return null;
+  return (
+    <button type="button" className="button dict-offer" onClick={open}>
+      Install...
+    </button>
+  );
 }
 
 export function MicButton({ dictation: d, disabled }: { dictation: Dictation; disabled?: boolean }) {

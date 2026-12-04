@@ -342,7 +342,7 @@ export function Settings({ prefs, request, live, env, notifications, onNotificat
             <h3 id="set-providers">Providers</h3>
             <ProvidersSettings request={request} live={live} onSignIn={onSignIn} />
             <h3 id="set-dictation">Dictation</h3>
-            <DictationSettings env={env} live={live} />
+            <DictationSettings env={env} live={live} request={request} />
             <h3 id="set-memory">Memory</h3>
             <MemorySettings request={request} live={live} sourceTitle={memorySourceTitle} openSource={openMemorySource} />
             <h3 id="set-remote">Remote access</h3>

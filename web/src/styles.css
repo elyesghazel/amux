@@ -6999,3 +6999,53 @@ input[type="radio"] {
 .phone-agents .sidebar .group-h {
   height: 2.25rem;
 }
+
+/* Installing dictation (#72). */
+.dict-install {
+  display: grid;
+  gap: 0.6rem;
+  min-width: 0;
+}
+.dict-install p {
+  margin: 0;
+}
+.dict-models,
+.dict-plan {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.dict-models li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.dict-plan li {
+  display: grid;
+  gap: 0.15rem;
+  min-width: 0;
+}
+.dict-plan code {
+  overflow-wrap: anywhere;
+  font-size: 0.75rem;
+}
+.dict-act {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem;
+}
+.dict-progress {
+  display: grid;
+  gap: 0.4rem;
+}
+.dict-progress progress {
+  width: 100%;
+  accent-color: var(--text);
+}
+.dict-offer {
+  margin-left: 0.5rem;
+}

@@ -1,5 +1,6 @@
 import { profilesOf } from "./mentions";
-import { DictationEnv, DictationShown } from "./dictate";
+import { DictationEnv, DictationOffer, DictationShown } from "./dictate";
+import { DictationInstall } from "./dictate-install";
 import { archivedThreads, threadChoices } from "./threads";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type AgentHost, AgentLogs, PermissionAnswer, visible } from "./agent";
@@ -14,7 +15,7 @@ import { useTray } from "./use-tray";
 import { type Dismissal, activity, activityLabel, buildTree, dismissal, inboxItems, moreUrgent, workspaceOf } from "./model";
 import { Overview } from "./overview";
 import { type ScheduleActions, Schedules } from "./schedules";
-import { Palette, type PaletteItem, PauseAll, Settings } from "./palette";
+import { Dialog, Palette, type PaletteItem, PauseAll, Settings } from "./palette";
 import { SETTINGS_SHORTCUT, canOpenSettings, settingsKey } from "./shortcuts";
 import { SetupWizard, type SetupStep, setupDone } from "./setup";
 import { shouldSubmitPairLink } from "./pair-code";
@@ -242,7 +243,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
   const [clients, setClients] = useState<number | null>(null);
   const [watchers, setWatchers] = useState<WatcherMeta[] | null>(null);
   const [dialog, setDialog] = useState<
-    "palette" | "settings" | "setup" | "worktree" | "close-ws" | "pause-all" | null
+    "palette" | "settings" | "setup" | "worktree" | "close-ws" | "pause-all" | "dictation" | null
   >(null);
   const [setupAt, setSetupAt] = useState<SetupStep>("Agent accounts");
   const [presetsRev, setPresetsRev] = useState(0);
@@ -1366,6 +1367,19 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
           onClose={() => setDialog(null)}
         />
       )}
+      {dialog === "dictation" && (
+        <Dialog label="Install dictation" onClose={() => setDialog(null)} className="settings wt-dialog">
+          <div onKeyDown={(e) => e.key === "Escape" && setDialog(null)}>
+            <h2>Install dictation on {env}</h2>
+            <DictationInstall request={request} live={live} />
+            <div className="dialog-actions">
+              <button type="button" className="button quiet" autoFocus onClick={() => setDialog(null)}>
+                Close
+              </button>
+            </div>
+          </div>
+        </Dialog>
+      )}
       {dialog === "setup" && (
         <SetupWizard
           request={request}
@@ -1547,9 +1561,12 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
     prs,
   };
 
+  const openDictation = () => setDialog("dictation");
+
   if (phone) {
     return (
       <DictationEnv.Provider value={env}>
+        <DictationOffer.Provider value={openDictation}>
         <Phone
           view={phoneView}
           onView={setPhoneView}
@@ -1591,6 +1608,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
           banners={banners}
           dialogs={dialogs}
         />
+        </DictationOffer.Provider>
       </DictationEnv.Provider>
     );
   }
@@ -1611,6 +1629,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
 
   return (
     <DictationEnv.Provider value={env}>
+      <DictationOffer.Provider value={openDictation}>
       <div className="app">
         <header className="topbar">
           <div className="top-left">
@@ -1790,6 +1809,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
         </footer>
         {dialogs}
       </div>
+      </DictationOffer.Provider>
     </DictationEnv.Provider>
   );
 }

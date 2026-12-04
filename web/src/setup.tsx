@@ -1,10 +1,11 @@
 // The first-run setup wizard (#35): agent accounts, remote access, pairing a
-// phone, memory, defaults and notifications. Every step only asks the daemon;
+// phone, memory, defaults, dictation (#72) and notifications. Every step only asks the daemon;
 // it decides and says why it refuses. Signing in happens in a terminal pane
 // running the provider's own CLI, so perch never sees a token.
 
 import { useCallback, useEffect, useState } from "react";
 
+import { DictationInstall } from "./dictate-install";
 import { Dialog } from "./palette";
 import type {
   MemoryMode,
@@ -28,6 +29,7 @@ export const SETUP_STEPS = [
   "Pair a phone",
   "Memory",
   "Defaults",
+  "Dictation",
   "Notifications",
 ] as const;
 export type SetupStep = (typeof SETUP_STEPS)[number];
@@ -737,7 +739,18 @@ export function SetupWizard({
           {step === 4 && (
             <Defaults request={request} presets={presets} onSaved={onDefaults} onBack={back} onNext={next} />
           )}
-          {step === 5 && <Notifications request={request} live={live} onBack={back} onDone={finish} />}
+          {step === 5 && (
+            <div className="wzd-m">
+              <h2>Dictation</h2>
+              <p className="muted">
+                Speak your prompts: the audio goes to {env}, Whisper turns it into text there, and the recording is
+                deleted. Install it now, or skip and do it later from the mic or Settings.
+              </p>
+              <DictationInstall request={request} live={live} />
+              <Foot onBack={back} onNext={next} />
+            </div>
+          )}
+          {step === 6 && <Notifications request={request} live={live} onBack={back} onDone={finish} />}
         </div>
       </div>
     </Dialog>

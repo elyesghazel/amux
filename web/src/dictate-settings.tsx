@@ -4,17 +4,27 @@
 
 import { visible } from "./agent";
 import { usePrefsDictation, useDictationStatus } from "./dictate";
+import { DictationInstall } from "./dictate-install";
 import { LANGUAGES, type ModelSize, dictationPrefs, pickModel } from "./dictation";
+import type { ReplyResult, Request } from "./protocol";
 
 const sizes: Record<ModelSize, string> = {
-  tiny: "tiny, 75 MB, fastest",
-  base: "base, 142 MB, faster",
-  small: "small, 466 MB, fast",
+  tiny: "tiny, 78 MB, fastest",
+  base: "base, 148 MB, faster",
+  small: "small, 488 MB, fast",
   medium: "medium, 1.5 GB, slow",
-  "large-v3": "large-v3, 3 GB, slowest",
+  "large-v3": "large-v3, 3.1 GB, slowest",
 };
 
-export function DictationSettings({ env, live }: { env: string; live: boolean }) {
+export function DictationSettings({
+  env,
+  live,
+  request,
+}: {
+  env: string;
+  live: boolean;
+  request(req: Request): Promise<ReplyResult>;
+}) {
   const prefs = usePrefsDictation();
   const status = useDictationStatus(live);
   const whisper = !status || status.engine === "Whisper";
@@ -66,6 +76,8 @@ export function DictationSettings({ env, live }: { env: string; live: boolean })
               </div>
             </div>
           </div>
+          <h4>Engine and models on {env}</h4>
+          <DictationInstall request={request} live={live} manage />
           <h4>Language</h4>
           <div className="setting">
             <span>
