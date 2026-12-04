@@ -1054,8 +1054,16 @@ fn websocket(
                                 | Request::RemoteSet { .. }
                         )
                     {
-                        let caller = cached_caller.get_or_insert_with(|| session.caller(shared));
-                        let reply = remote_request(req.clone(), shared, caller);
+                        // Only a yes is kept: a refusal from a slow pane
+                        // lookup must not stick to the connection.
+                        let caller = match cached_caller.take() {
+                            Some(caller) => caller,
+                            None => session.caller(shared),
+                        };
+                        let reply = remote_request(req.clone(), shared, &caller);
+                        if caller.control.is_ok() {
+                            cached_caller = Some(caller);
+                        }
                         socket.send(transport::text_frame(&ServerMsg::Reply {
                             id: *request,
                             result: Ok(reply),
