@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { confirmText, ringShare, usageRows } from "../src/usage.ts";
+import { TRAY_DEFAULTS, loadTray, menuText, saveTray, trayAction, trayModel, type TrayInput } from "../src/tray.ts";
 import type { PaneMeta, ProviderUsage } from "../src/protocol.ts";
 
 const NOW = 1_000_000;
@@ -48,3 +49,70 @@ test("the confirm says what is left and that it is final", () => {
   assert.match(text.left, /1 of 2 free resets left.*can't be undone/);
 });
 
+const input = (over: Partial<TrayInput> = {}): TrayInput => ({
+  env: "vps",
+  needs: [{ pane: 3, name: "claude", what: "wants git push" }],
+  working: 2,
+  rows: usageRows([usage("claude"), usage("codex", { resets: 2 })], [parked(1, "codex", NOW + 60)], NOW).map((r) => ({ ...r, name: r.provider })),
+  latency: 38,
+  nextRun: { name: "nightly", at: "06:00" },
+  time: (s) => `t${s - NOW}`,
+  ...over,
+});
+
+const labels = (m: ReturnType<typeof trayModel>) => m.items.map((i) => (i.separator ? "-" : i.label));
+
+test("the tray shows the needs-you list by default and nothing else", () => {
+  const model = trayModel(TRAY_DEFAULTS, input());
+  assert.deepEqual(labels(model), ["Needs you (1)", "claude  wants git push"]);
+  assert.equal(model.items[1].id, "open:3");
+  assert.equal(model.attention, true);
+  assert.equal(model.count, 1);
+});
+
+test("each setting adds its part to the menu", () => {
+  const all = { count: false, needs: false, working: true, usage: true, latency: true, schedule: true, actions: true };
+  const model = trayModel(all, input());
+  assert.deepEqual(labels(model), [
+    "2 agents working",
+    "vps  38 ms",
+    "Next run: nightly 06:00",
+    "-",
+    "Usage",
+    "claude  42%, resets t3600",
+    "codex  at limit, resumes t60",
+    "Use free reset (1 of 2)…",
+    "-",
+    "New task",
+    "Open inbox (1)",
+    "Pause all agents",
+  ]);
+  assert.equal(model.count, null, "the count is off");
+  assert.equal(model.attention, true, "the dot stays");
+  assert.equal(model.items.find((i) => i.label?.startsWith("Use free"))?.id, "reset:codex");
+  assert.equal(trayModel(all, input({ working: 0 })).items.at(-1)?.id, undefined, "nothing to pause");
+});
+
+test("menu text from agents can't hide or reorder anything", () => {
+  assert.equal(menuText("a\nb\u202ec\u0007"), "a b c");
+  assert.equal([...menuText("x".repeat(500))].length, 72);
+});
+
+test("only known tray ids become actions", () => {
+  assert.deepEqual(trayAction("open:12"), { kind: "open", pane: 12 });
+  assert.deepEqual(trayAction("reset:codex"), { kind: "reset", provider: "codex" });
+  assert.deepEqual(trayAction("tray-settings"), { kind: "settings" });
+  for (const bad of ["open:x", "reset:", "reset:a b", "quit", "", 3, null]) assert.equal(trayAction(bad), null, String(bad));
+});
+
+test("tray settings persist, and junk falls back to the defaults", () => {
+  const data = new Map<string, string>();
+  const storage = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => void data.set(k, v) };
+  assert.deepEqual(loadTray(storage), TRAY_DEFAULTS);
+  saveTray({ ...TRAY_DEFAULTS, usage: true, needs: false }, storage);
+  assert.deepEqual(loadTray(storage), { ...TRAY_DEFAULTS, usage: true, needs: false });
+  data.set("perch.tray", '{"usage":"yes","extra":1}');
+  assert.deepEqual(loadTray(storage), TRAY_DEFAULTS);
+  data.set("perch.tray", "{");
+  assert.deepEqual(loadTray(storage), TRAY_DEFAULTS);
+});

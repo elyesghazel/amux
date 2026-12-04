@@ -4,8 +4,9 @@ import { type AgentHost, AgentLogs, PermissionAnswer } from "./agent";
 import { Connection, type Status } from "./connection";
 import { type ContinueDraft, continueDraft } from "./continuation";
 import { Inbox, type InboxActions } from "./inbox";
-import { Usage, useNow } from "./usage-view";
+import { Usage, resetTime, useNow } from "./usage-view";
 import { usageRows } from "./usage";
+import { useTray } from "./use-tray";
 import { type Dismissal, activity, activityLabel, buildTree, dismissal, inboxItems, workspaceOf } from "./model";
 import { Overview } from "./overview";
 import { type ScheduleActions, Schedules } from "./schedules";
@@ -154,6 +155,8 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
   const pickedPane = useRef<PaneId | null>(null);
   const [dismissed, setDismissed] = useState<Map<PaneId, Dismissal>>(new Map());
   const [ctrl, setCtrl] = useState(false);
+  // The section Settings opens at (the tray's "Tray settings").
+  const [settingsAt, setSettingsAt] = useState<string | null>(null);
   const ctrlRef = useRef(false);
   ctrlRef.current = ctrl;
   const [status, setStatus] = useState<Status>({ kind: "connecting" });
@@ -768,6 +771,43 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     }
   }
 
+  useTray({
+    env,
+    live,
+    items,
+    panes,
+    rows,
+    schedules,
+    request,
+    time: resetTime,
+    run: (action) => {
+      switch (action.kind) {
+        case "open":
+          if (panes.has(action.pane)) openPane(action.pane);
+          break;
+        case "inbox":
+          show("inbox");
+          break;
+        case "new-task":
+          show("home");
+          break;
+        case "pause-all":
+          for (const p of panes.values()) {
+            if (p.agent?.busy) void command({ op: "agent_interrupt", pane: p.id });
+          }
+          break;
+        case "reset":
+          // The confirm in the window: the tray never spends one itself.
+          setUsageOpen({ confirm: action.provider });
+          break;
+        case "settings":
+          setSettingsAt("tray");
+          setDialog("settings");
+          break;
+      }
+    },
+  });
+
   if (status.kind === "unpaired" || status.kind === "failed") {
     return <Unpaired reason={status.reason} onRetry={onRetry} />;
   }
@@ -968,7 +1008,11 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
           env={env}
           notifications={permission}
           onNotifications={enableNotifications}
-          onClose={() => setDialog(null)}
+          section={settingsAt}
+          onClose={() => {
+            setSettingsAt(null);
+            setDialog(null);
+          }}
         />
       )}
     </>

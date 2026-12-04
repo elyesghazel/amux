@@ -7,6 +7,8 @@ import { Icon } from "./icons";
 import { type PrefsApi, ZOOM_MAX, ZOOM_MIN } from "./prefs";
 import type { ReplyResult, Request } from "./protocol";
 import { RemoteSettings, RemoteSetup } from "./remote";
+import { desktopTray } from "./tray";
+import { TraySection } from "./tray-settings";
 
 export interface PaletteItem {
   id: string;
@@ -165,6 +167,8 @@ interface SettingsProps {
   env: string;
   notifications: NotificationPermission | "unsupported";
   onNotifications(): void;
+  /** Opened at this section. */
+  section?: string | null;
   onClose(): void;
 }
 
@@ -174,12 +178,16 @@ const sections = [
   { id: "remote", name: "Remote access", icon: "globe" },
   { id: "devices", name: "Devices", icon: "phone" },
   { id: "notifications", name: "Notifications", icon: "inbox" },
+  { id: "tray", name: "Tray", icon: "monitor" },
   { id: "shortcuts", name: "Shortcuts", icon: "search" },
 ] as const;
 
-export function Settings({ prefs, request, live, env, notifications, onNotifications, onClose }: SettingsProps) {
+export function Settings({ prefs, request, live, env, notifications, onNotifications, section, onClose }: SettingsProps) {
   const first = useRef<HTMLButtonElement>(null);
-  useEffect(() => first.current?.focus(), []);
+  useEffect(() => {
+    first.current?.focus();
+    if (section) document.getElementById(`set-${section}`)?.scrollIntoView({ block: "start" });
+  }, [section]);
   return (
     <Dialog label="Settings" onClose={onClose} className="settings">
       <div
@@ -195,7 +203,7 @@ export function Settings({ prefs, request, live, env, notifications, onNotificat
         </div>
         <div className="set-body">
           <nav className="set-nav" aria-label="Settings sections">
-            {sections.map((s) => (
+            {sections.filter((s) => s.id !== "tray" || desktopTray()).map((s) => (
               <button
                 key={s.id}
                 type="button"
@@ -268,6 +276,12 @@ export function Settings({ prefs, request, live, env, notifications, onNotificat
             </span>
           )}
         </div>
+            {desktopTray() && (
+              <>
+                <h3 id="set-tray">Tray</h3>
+                <TraySection env={env} />
+              </>
+            )}
             <h3 id="set-shortcuts">Shortcuts</h3>
         <p className="muted small">
           Ctrl+K opens the palette. Ctrl+= and Ctrl+- zoom, Ctrl+0 resets. The theme follows the
