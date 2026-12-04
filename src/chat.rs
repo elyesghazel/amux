@@ -13,6 +13,33 @@ use crate::markdown::{clean, clean_lines, render as markdown, wrap};
 use crate::proto::{AgentMeta, PendingPermission};
 use crate::theme::Palette;
 
+/// Session and thread ids stay out of the chat: "resuming session <id>"
+/// reads "resuming the session" and any other UUID becomes "…".
+pub fn hide_ids(text: &str) -> String {
+    fn uuid(w: &str) -> bool {
+        let parts: Vec<&str> = w.split('-').collect();
+        parts.iter().map(|p| p.len()).eq([8, 4, 4, 4, 12])
+            && parts
+                .iter()
+                .all(|p| p.chars().all(|c| c.is_ascii_hexdigit()))
+    }
+    let mut out: Vec<String> = vec![];
+    for word in text.split(' ') {
+        let core = word.trim_end_matches(['.', ',', ')', ':', ';']);
+        if uuid(core) {
+            if out.last().is_some_and(|w| w == "session" || w == "thread") {
+                let last = out.pop().unwrap();
+                out.push(format!("the {last}{}", &word[core.len()..]));
+            } else {
+                out.push(format!("…{}", &word[core.len()..]));
+            }
+        } else {
+            out.push(word.to_string());
+        }
+    }
+    out.join(" ")
+}
+
 /// Events kept per agent, like the web's `KEEP_EVENTS`.
 pub const KEEP_EVENTS: usize = 2000;
 /// Input lines a permission card shows before `v` opens the full view.
@@ -163,7 +190,7 @@ pub fn items(events: &[Value]) -> Vec<Item> {
                 duration_ms: e["duration_ms"].as_u64(),
             }),
             "notice" => out.push(Item::Notice {
-                text: s(e, "text").into(),
+                text: hide_ids(s(e, "text")),
                 level: s(e, "level").into(),
             }),
             // The session id and model live in the pane header.
@@ -926,6 +953,19 @@ fn event_lines(e: &Value, meta: Option<&AgentMeta>, cx: &Ctx) -> Vec<Line<'stati
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notices_hide_session_ids() {
+        assert_eq!(
+            hide_ids("restarted, resuming session d0e86a25-2b08-49c4-a461-c22be6fee731"),
+            "restarted, resuming the session"
+        );
+        assert_eq!(
+            hide_ids("id 0123abcd-0000-4000-8000-0123456789ab."),
+            "id …."
+        );
+        assert_eq!(hide_ids("no ids here"), "no ids here");
+    }
     use crate::config::Theme;
     use crate::theme::Depth;
     use serde_json::json;
