@@ -1010,25 +1010,30 @@ Claude web or ChatGPT hand tasks to perch and ask how they are doing through an 
 (JSON-RPC per POST, no streams or sessions). It runs only under `perch serve` and only when
 `[connector] listen` and `public_url` are set.
 
-- Its own listener: loopback addresses only, loopback peers only, at most 16 connections, one bounded request
-  each (16 KiB head, 64 KiB body, 15 s in total). It serves only the OAuth and `/mcp` routes: never the web
+- Its own listener: loopback addresses only, loopback peers only, 16 connections at a time (more are closed),
+  one bounded request each (16 KiB head, 64 KiB body, 15 s in total). It serves only the OAuth and `/mcp` routes: never the web
   client, pairing, the WebSocket, files or hooks. The user puts it on the internet with `tailscale funnel` or a
   TLS proxy; perch never does.
 - Sign-in: OAuth 2.1 authorization code with PKCE (S256 only) and open client registration. A redirect must
-  be https on `claude.ai`, `claude.com`, `chatgpt.com` or `[connector] redirect_hosts`. The consent page names
-  the client and its return host and needs the one-time code from `perch connector link` (5 minutes, rate
-  limited like pairing); its form posts only from our own origin (CSP `frame-ancestors 'none'`). A grant lives
+  be https on the connector callback of `claude.ai`/`claude.com` (`/api/mcp/auth_callback`) or `chatgpt.com`
+  (`/connector_platform_oauth_redirect`, `/aip/.../oauth/callback`), or any path on `[connector]
+  redirect_hosts`. The consent page names the client and the full return address and needs the one-time code
+  from `perch connector link` (5 minutes, 40 bits; wrong guesses count against the global pairing rate limit
+  but never burn the code, so the public page can't be used to lock sign-in out); its form posts only from our
+  own origin (CSP `frame-ancestors 'none'`). A grant lives
   60 s and is good once, even when the verifier was wrong.
 - Tokens live in their own store (`connectors-<env>.toml`, hashed), are no device tokens, do not expire and
   are removed with `perch connector revoke`. At most 16 clients. `perch connector` is local socket only,
   refused inside a pane and over the WebSocket.
 - Tools: `list_targets` (names of enabled watchers of the source "remote tasks"), `hand_task` (at most 8000
-  bytes), `task_status` and `list_tasks` (only items the same client handed over: status, title, reason,
-  times, branch and the agent's final reply). Folder, agent, limits and prompt template are the watcher's;
+  bytes; its first line is the inbox title), `task_status` and `list_tasks` (only items the same client handed
+  over: status, title, reason without local paths, times, branch and the agent's final reply). Revoking a
+  client rejects its tasks that have not started. Folder, agent, limits and prompt template are the watcher's;
   every task waits for approval in the inbox (that source can't be set to Auto), and its text reaches the
   agent inside the watcher's external-text fence.
 - Limits of the design: anyone who gets the user to type a fresh code on a phishing consent page can connect;
-  the consent page shows the return host to make that visible. The final reply of a task goes back to the
+  the consent page shows the return address to make that visible. `perch connector link` relies on the same
+  pane check as `perch pair`: a process an agent detaches from its pane through systemd or cron is not seen. The final reply of a task goes back to the
   client that handed it over.
 
 ## 4. CLI, hooks, MCP
