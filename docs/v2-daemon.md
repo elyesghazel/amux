@@ -362,11 +362,16 @@ only that agent.
 - Plan panel (#46): `AgentMeta.plan?:{items:[{text, active?, status:"pending"|"in_progress"|"completed"}],
   explanation?, provider, updated_ms}`, the agent's newest todo list, read from what the provider sends:
   Claude's main-loop `TodoWrite` tool call (`todos[].content/activeForm/status`; a sub-agent's list, with a
-  `parent_tool_use_id`, is its own) and Codex's `turn/plan/updated` (`plan[].step/status`, `explanation`).
-  The newest list replaces the last, an empty one clears it, and it stays across a handoff until the new
-  provider writes one. At most 100 items of 500 bytes, 2000 bytes of explanation. Stored as JSON in
-  `agents.plan` (store v9) and published like the meters. It is the agent's own text: clients show it as
-  plain text, never as markup or links. Claude Code's newer `TaskCreate`/`TaskUpdate` tools are not read.
+  `parent_tool_use_id`, is its own) and Codex's `turn/plan/updated` of the pane's own thread
+  (`plan[].step/status`, `explanation`). It is read from the call itself, so a denied `TodoWrite` still
+  shows. The newest list replaces the last, the same list again changes nothing (no broadcast, no store
+  write), an empty one clears it. It stays across a handoff until the new provider writes one; a new Codex
+  thread drops an old Codex thread's plan. It goes out with every state, so it is kept small: at most 50
+  items of 200 bytes, 1000 bytes of explanation, 16 KiB of JSON (items dropped from the end). Stored as
+  JSON in `agents.plan` (store v9) and published like the meters. It is the agent's own text: clients show
+  it as plain text, never as markup or links. Claude Code's newer `TaskCreate`/`TaskUpdate` tools are not
+  read. The web client docks it beside the chat in a wide pane and shows a one-line bar above it in a
+  narrow one; while a file preview is open it is hidden.
 - Plan usage (#65): `state.usage?:[{provider, account, label, agents:[pane],
   windows:[{kind:"five_hour"|"weekly"|"other", used (percent), resets_at?}], resets?,
   reset?:{state:"pending"|"done"|"failed", message}, updated_at}]`, one entry per account: agents with the

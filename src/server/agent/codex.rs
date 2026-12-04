@@ -512,6 +512,11 @@ impl AgentPane {
                 // A new thread (not a resumed one) starts with an empty context.
                 if matches!(call, Call::Thread { resume: false }) {
                     self.meters.new_session();
+                    // An old Codex thread's plan is not this one's; one a
+                    // handoff brought from another provider stays (#46).
+                    if self.plan.as_ref().is_some_and(|p| p.provider == "codex") {
+                        self.plan = None;
+                    }
                 }
                 match str_at(thread, "id") {
                     Some(id) if valid_session_id(id) => self.session_id = Some(id.into()),
@@ -973,12 +978,12 @@ impl AgentPane {
                 out.push(notice("warn", str_at(params, "summary").unwrap_or("")));
             }
             "thread/tokenUsage/updated" => self.codex_token_usage(params),
-            // The agent's todo list (#46).
-            "turn/plan/updated" => {
+            // The agent's todo list (#46), of this thread only.
+            "turn/plan/updated" if str_at(params, "threadId") == self.session_id.as_deref() => {
                 if let Some(plan) =
                     super::plan::from_codex(params, crate::server::agent_panes::now_ms())
                 {
-                    self.plan = super::plan::keep(plan);
+                    super::plan::replace(&mut self.plan, plan);
                 }
             }
             "account/rateLimits/updated" => self.usage_report = usage::codex_update(params),

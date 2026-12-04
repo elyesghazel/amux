@@ -1064,7 +1064,7 @@ impl AgentPane {
                                 && let Some(plan) =
                                     plan::from_claude(&block["input"], super::agent_panes::now_ms())
                             {
-                                self.plan = plan::keep(plan);
+                                plan::replace(&mut self.plan, plan);
                             }
                             out.push(json!({
                             "kind": "tool_use",

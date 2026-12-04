@@ -11,11 +11,14 @@ use super::clip;
 use crate::proto::{AgentPlan, AgentPlanItem, AgentPlanStatus};
 
 /// Items kept per plan; the rest are dropped.
-pub const MAX_ITEMS: usize = 100;
+pub const MAX_ITEMS: usize = 50;
 /// Bytes kept per item text.
-pub const MAX_ITEM_TEXT: usize = 500;
+pub const MAX_ITEM_TEXT: usize = 200;
 /// Bytes kept of Codex's explanation.
-pub const MAX_EXPLANATION: usize = 2000;
+pub const MAX_EXPLANATION: usize = 1000;
+/// The whole plan as JSON: it goes out with every state, so items beyond
+/// this are dropped from the end.
+pub const MAX_PLAN_JSON: usize = 16 << 10;
 
 fn status(value: &Value) -> Option<AgentPlanStatus> {
     match value.as_str()? {
@@ -58,9 +61,10 @@ pub fn from_claude(input: &Value, now: u64) -> Option<AgentPlan> {
     plan(
         &input["todos"],
         |todo| {
+            let text = text(&todo["content"])?;
             Some(AgentPlanItem {
-                text: text(&todo["content"])?,
-                active: text(&todo["activeForm"]),
+                active: self::text(&todo["activeForm"]).filter(|a| *a != text),
+                text,
                 status: status(&todo["status"])?,
             })
         },
@@ -91,9 +95,31 @@ pub fn from_codex(params: &Value, now: u64) -> Option<AgentPlan> {
     Some(plan)
 }
 
-/// What is stored and shown: an empty plan is no plan.
-pub fn keep(plan: AgentPlan) -> Option<AgentPlan> {
+/// What is stored and shown: an empty plan is no plan, and one too large
+/// loses items from the end.
+pub fn keep(mut plan: AgentPlan) -> Option<AgentPlan> {
+    while !plan.items.is_empty()
+        && serde_json::to_string(&plan).map_or(0, |j| j.len()) > MAX_PLAN_JSON
+    {
+        plan.items.pop();
+    }
     (!plan.items.is_empty()).then_some(plan)
+}
+
+/// Put in the agent's newest list. The same list again changes nothing (not
+/// even its time), so a repeated call costs no broadcast or store write.
+pub fn replace(current: &mut Option<AgentPlan>, new: AgentPlan) {
+    let new = keep(new);
+    let same = match (current.as_ref(), new.as_ref()) {
+        (Some(a), Some(b)) => {
+            a.items == b.items && a.explanation == b.explanation && a.provider == b.provider
+        }
+        (None, None) => true,
+        _ => false,
+    };
+    if !same {
+        *current = new;
+    }
 }
 
 #[cfg(test)]
@@ -164,6 +190,10 @@ mod tests {
         assert_eq!(plan.items[1].status, AgentPlanStatus::InProgress);
         assert_eq!(plan.explanation.as_deref(), Some("Fake plan"));
         assert_eq!(plan.provider, "codex");
+
+        // Another thread's plan (a sub-agent's, a late one) is not this one's.
+        turn(&mut h, pane, "plan-other 5");
+        assert_eq!(shown(&h, pane).unwrap().items.len(), 2);
     }
 
     #[test]
@@ -187,6 +217,29 @@ mod tests {
         assert_eq!(plan.updated_ms, 7);
         assert!(from_claude(&json!({"todos": "x"}), 0).is_none());
         assert!(keep(from_claude(&json!({"todos": []}), 0).unwrap()).is_none());
+        let same = from_claude(
+            &json!({"todos": [{"content": "A", "activeForm": "A", "status": "pending"}]}),
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            same.items[0].active, None,
+            "an active form that says nothing new"
+        );
+    }
+
+    #[test]
+    fn the_same_list_again_changes_nothing() {
+        let todos = json!({"todos": [{"content": "A", "status": "pending"}]});
+        let mut current = None;
+        replace(&mut current, from_claude(&todos, 1).unwrap());
+        replace(&mut current, from_claude(&todos, 2).unwrap());
+        assert_eq!(current.as_ref().unwrap().updated_ms, 1);
+        let done = json!({"todos": [{"content": "A", "status": "completed"}]});
+        replace(&mut current, from_claude(&done, 3).unwrap());
+        assert_eq!(current.as_ref().unwrap().updated_ms, 3);
+        replace(&mut current, from_claude(&json!({"todos": []}), 4).unwrap());
+        assert!(current.is_none());
     }
 
     #[test]
@@ -210,12 +263,14 @@ mod tests {
     fn plans_are_bounded() {
         let long = "x".repeat(10_000);
         let todos: Vec<_> = (0..500)
-            .map(|_| json!({"content": long, "status": "pending", "activeForm": long}))
+            .map(|_| json!({"content": long, "status": "pending", "activeForm": long.replace('x', "y")}))
             .collect();
-        let plan = from_claude(&json!({ "todos": todos }), 0).unwrap();
-        assert_eq!(plan.items.len(), MAX_ITEMS);
-        assert!(plan.items[0].text.len() <= MAX_ITEM_TEXT + 40);
-        assert!(plan.items[0].active.as_ref().unwrap().len() <= MAX_ITEM_TEXT + 40);
+        let parsed = from_claude(&json!({ "todos": todos }), 0).unwrap();
+        assert_eq!(parsed.items.len(), MAX_ITEMS);
+        assert!(parsed.items[0].text.len() <= MAX_ITEM_TEXT + 40);
+        let plan = keep(parsed).unwrap();
+        assert!(serde_json::to_string(&plan).unwrap().len() <= MAX_PLAN_JSON);
+        assert!(plan.items.len() < MAX_ITEMS, "trimmed to fit");
         let plan = from_codex(&json!({"explanation": long, "plan": []}), 0).unwrap();
         assert!(plan.explanation.unwrap().len() <= MAX_EXPLANATION + 40);
     }
