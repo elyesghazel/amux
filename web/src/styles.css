@@ -6861,7 +6861,7 @@ input[type="radio"] {
   right: 0.5rem;
   bottom: 100%;
   left: 0.5rem;
-  max-height: min(16rem, 40vh);
+  max-height: min(16rem, calc(40 * var(--vh1)));
   margin-bottom: 0.25rem;
   padding: 0.25rem;
   overflow-y: auto;
