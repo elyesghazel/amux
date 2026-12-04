@@ -10,7 +10,6 @@
 //! round trip, never a URL) and to switch to a name on it.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -337,33 +336,35 @@ fn refresh(app: &AppHandle) {
     }
 }
 
-/// Where an environment keeps its cookies when it can't share the app's
-/// store: browsers hand a host's cookies to every port of it, so daemons
-/// sharing a host (and every loopback one) get a store per origin.
-fn own_store(targets: &[Target], at: usize) -> Option<String> {
-    let url = targets[at].url.as_ref().ok()?;
-    let host = url.host_str()?;
-    let shared = targets.iter().enumerate().any(|(n, t)| {
-        n != at
-            && t.url
-                .as_ref()
-                .is_ok_and(|o| o.host_str() == Some(host) && !target::same_origin(o, url))
-    });
-    (url.scheme() == "http" || shared).then(|| {
-        let host: String = host
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect();
-        format!(
-            "{}-{host}-{}",
-            url.scheme(),
-            url.port_or_known_default().unwrap_or_default()
-        )
+/// FNV-1a: the store names have to stay the same from one build to the next,
+/// which the standard hasher doesn't promise.
+fn fnv(seed: u64, text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325 ^ seed, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
     })
 }
 
-fn store_dir(app: &AppHandle, name: &str) -> Result<PathBuf> {
-    Ok(app.path().app_local_data_dir()?.join("origins").join(name))
+/// Where a daemon keeps its cookies. Browsers hand a host's cookies to every
+/// port of it, so every origin gets a store of its own: a readable start and a
+/// hash of the whole origin.
+fn store_name(url: &Url) -> String {
+    let origin = origin(url);
+    let readable: String = origin
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .take(40)
+        .collect();
+    format!("{readable}-{:016x}", fnv(0, &origin))
+}
+
+/// The same for macOS, which takes an identifier instead of a folder.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn store_id(url: &Url) -> [u8; 16] {
+    let origin = origin(url);
+    let mut id = [0; 16];
+    id[..8].copy_from_slice(&fnv(0, &origin).to_be_bytes());
+    id[8..].copy_from_slice(&fnv(1, &origin).to_be_bytes());
+    id
 }
 
 /// Put `content` in a new window and close the one before.
@@ -434,6 +435,7 @@ fn build(
                 }
             }
             let popup_daemon = daemon.clone();
+            let daemon_url = daemon.clone();
             let limit = BrowserLimit::new(Duration::from_secs(1));
             let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
                 .title(format!("perch - {}", target.name))
@@ -447,8 +449,14 @@ fn build(
                     NewWindowResponse::Deny
                 })
                 .on_permission_request(|_, kind| permission(kind));
-            if let Some(store) = own_store(&shell.targets, *at) {
-                builder = builder.data_directory(store_dir(app, &store)?);
+            #[cfg(target_os = "macos")]
+            {
+                builder = builder.profile_identifier(store_id(&daemon_url));
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let origins = app.path().app_local_data_dir()?.join("origins");
+                builder = builder.data_directory(origins.join(store_name(&daemon_url)));
             }
             builder
         }
@@ -832,25 +840,36 @@ mod tests {
     }
 
     #[test]
-    fn daemons_sharing_a_host_never_share_cookies() {
-        let targets = [
-            target("vps", "https://vps.example.net"),
-            target("pc", "http://127.0.0.1:7878"),
-            target("tunnel", "http://127.0.0.1:7979"),
-            target("box", "https://box.example.net"),
-            target("box2", "https://box.example.net:8443"),
-            target("vps-again", "wss://vps.example.net/"),
-            target("bad", "http://10.0.0.1"),
-        ];
-        let store = |n| own_store(&targets, n);
-        // The same daemon twice is one origin: one login.
-        assert_eq!(store(0), None);
-        assert_eq!(store(5), None);
-        assert_eq!(store(1).as_deref(), Some("http-127-0-0-1-7878"));
-        assert_eq!(store(2).as_deref(), Some("http-127-0-0-1-7979"));
-        assert_eq!(store(3).as_deref(), Some("https-box-example-net-443"));
-        assert_eq!(store(4).as_deref(), Some("https-box-example-net-8443"));
-        assert_eq!(store(6), None);
+    fn every_origin_keeps_its_own_cookies() {
+        let store = |s| store_name(&target::parse_url(s).unwrap());
+        // The same daemon written twice is one origin: one login.
+        assert_eq!(
+            store("https://vps.example.net/#pair=X"),
+            store("wss://vps.example.net/")
+        );
+        let mut names = [
+            "http://127.0.0.1:7878",
+            "http://127.0.0.1:7979",
+            "https://box.example.net",
+            "https://box.example.net:8443",
+            "https://a-b.example:8443",
+            "https://a.b-example:8443",
+        ]
+        .map(store)
+        .to_vec();
+        assert!(
+            names[0].starts_with("http---127-0-0-1-7878-"),
+            "{}",
+            names[0]
+        );
+        assert!(names.iter().all(|n| n.len() <= 57));
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), 6);
+        let id = |s| store_id(&target::parse_url(s).unwrap());
+        assert_ne!(id("http://127.0.0.1:7878"), id("http://127.0.0.1:7979"));
+        // Kept across builds: a changed hash would log every daemon out.
+        assert_eq!(fnv(0, "a"), 0xaf63_dc4c_8601_ec8c);
     }
 
     #[test]
