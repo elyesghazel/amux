@@ -170,10 +170,11 @@ impl<C: Clock> PairingStore<C> {
         self.pending = None;
     }
 
-    /// Redeem the outstanding code. Each code allows `MAX_CODE_MISSES` wrong
-    /// guesses, then stays invalid until a new one is issued, so junk requests
-    /// cost one reissue rather than locking pairing out.
-    pub fn redeem(&mut self, code: &str, label: &str) -> Result<String> {
+    /// Check a guess against the outstanding code, without using it up. Each
+    /// code allows `MAX_CODE_MISSES` wrong guesses, then stays invalid until a
+    /// new one is issued, so junk requests cost one reissue rather than
+    /// locking pairing out.
+    fn check_code(&mut self, code: &str) -> Result<Scope> {
         let now = self.clock.monotonic();
         while self
             .failures
@@ -212,24 +213,44 @@ impl<C: Clock> PairingStore<C> {
             }
             anyhow::bail!(ERR_BAD_CODE);
         };
-        let scope = pairing.scope;
+        Ok(pairing.scope)
+    }
 
+    /// Redeem the outstanding code for a new device and its token.
+    pub fn redeem(&mut self, code: &str, label: &str) -> Result<String> {
+        let scope = self.check_code(code)?;
+        let (token, _) = self.mint(label, scope)?;
+        self.pending = None;
+        Ok(token)
+    }
+
+    /// Use the outstanding code up without creating a device yet: the OAuth
+    /// flow of the remote connector (#39) mints one when the client comes back
+    /// for its token.
+    pub fn spend(&mut self, code: &str) -> Result<()> {
+        self.check_code(code)?;
+        self.pending = None;
+        Ok(())
+    }
+
+    /// Store a new device and return its token, which is not kept.
+    pub fn mint(&mut self, label: &str, scope: Scope) -> Result<(String, Device)> {
         let token = URL_SAFE_NO_PAD.encode(random_bytes::<TOKEN_BYTES>()?);
         let id = URL_SAFE_NO_PAD.encode(random_bytes::<16>()?);
+        let device = Device {
+            id,
+            label: label.to_owned(),
+            scope,
+            created: self.clock.unix_seconds(),
+            last_used: None,
+        };
         let mut file = self.file.clone();
         file.devices.push(StoredDevice {
-            device: Device {
-                id,
-                label: label.to_owned(),
-                scope,
-                created: self.clock.unix_seconds(),
-                last_used: None,
-            },
+            device: device.clone(),
             token_hash: hash_token(&token),
         });
         self.replace_file(file)?;
-        self.pending = None;
-        Ok(token)
+        Ok((token, device))
     }
 
     /// Validate the token and persist `last_used`. A failed write rejects authentication.
