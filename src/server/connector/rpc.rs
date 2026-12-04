@@ -43,8 +43,7 @@ fn tools() -> Value {
                 "type": "object",
                 "properties": {
                     "target": { "type": "string", "description": "A target name from list_targets. May be left out when there is only one." },
-                    "title": { "type": "string", "description": "A short label for the user's inbox." },
-                    "task": { "type": "string", "description": "Complete instructions, at most 8000 bytes." }
+                    "task": { "type": "string", "description": "Complete instructions, at most 8000 bytes. The first line is the title in the user's inbox." }
                 },
                 "required": ["task"]
             },

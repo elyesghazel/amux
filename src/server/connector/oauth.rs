@@ -115,8 +115,20 @@ fn redirect_host<'a>(uri: &'a str, allowed: &[String]) -> Option<&'a str> {
     {
         return None;
     }
+    // The built-in hosts are large shared sites: only their connector
+    // callbacks, so an open redirect elsewhere on them can't carry a code off.
+    let path = &rest[authority.len()..];
+    let path = &path[..path.find('?').unwrap_or(path.len())];
+    let callback = match host {
+        "claude.ai" | "claude.com" => path == "/api/mcp/auth_callback",
+        "chatgpt.com" => {
+            path == "/connector_platform_oauth_redirect"
+                || (path.starts_with("/aip/") && path.ends_with("/oauth/callback"))
+        }
+        _ => true,
+    };
     let loopback = host == "localhost" || host == "127.0.0.1";
-    (https || loopback).then_some(host)
+    (callback && (https || loopback)).then_some(host)
 }
 
 fn client_of(id: &str) -> Option<Client> {
@@ -217,7 +229,7 @@ fn consent_page(status: u16, ask: &Authorize, error: Option<&str>) -> Response {
          autocomplete=\"off\" autocapitalize=\"characters\" required autofocus>\
          <button type=\"submit\">Connect</button></form>",
         escape(&ask.name),
-        escape(&ask.host),
+        escape(&ask.redirect_uri),
     );
     // The origin the form's redirect goes to.
     let scheme = ask.redirect_uri.split("://").next().unwrap_or("https");

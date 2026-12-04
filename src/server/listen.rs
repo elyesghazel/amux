@@ -429,7 +429,7 @@ pub fn listen_tcp(listener: TcpListener, shared: Shared, remote: Arc<Remote>) ->
     })
 }
 
-/// Connections the connector serves at once; more wait in the backlog.
+/// Connections the connector serves at once; more are closed at once.
 const CONNECTOR_WORKERS: usize = 16;
 /// The whole of one connector request, however slowly it trickles in.
 const CONNECTOR_DEADLINE: Duration = Duration::from_secs(15);
@@ -496,8 +496,10 @@ fn serve_connector(
                 events
                     .try_send(ServerEvent::Connector(call, reply))
                     .map_err(|_| "perch is busy; try again".to_string())?;
+                // Long enough that a busy daemon still answers: a client that
+                // gives up would hand the same task again.
                 answer
-                    .recv_timeout(HANDSHAKE_TIMEOUT)
+                    .recv_timeout(CONNECTOR_DEADLINE)
                     .map_err(|_| "perch did not answer in time".to_string())?
             };
             connector.handle(&request, &tool)
@@ -1034,8 +1036,13 @@ fn connector_request(shared: &Shared, action: &str, client: Option<String>) -> V
         ("link", _) => connector.link(),
         ("ls", _) => Ok(json!({ "clients": connector.list(), "url": connector.url() })),
         ("revoke", Some(client)) => connector.revoke(&client).map(|revoked| match revoked {
-            true => json!({ "client": client }),
-            false => json!({ "ok": false, "error": format!("no client '{client}'") }),
+            Some(id) => {
+                let _ = shared
+                    .events
+                    .send(ServerEvent::ConnectorRevoked(id.clone()));
+                json!({ "client": id })
+            }
+            None => json!({ "ok": false, "error": format!("no client '{client}'") }),
         }),
         _ => Err(anyhow::anyhow!("use link, ls or revoke <client>")),
     };

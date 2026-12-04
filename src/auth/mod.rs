@@ -173,8 +173,9 @@ impl<C: Clock> PairingStore<C> {
     /// Check a guess against the outstanding code, without using it up. Each
     /// code allows `MAX_CODE_MISSES` wrong guesses, then stays invalid until a
     /// new one is issued, so junk requests cost one reissue rather than
-    /// locking pairing out.
-    fn check_code(&mut self, code: &str) -> Result<Scope> {
+    /// locking pairing out. Without `burn`, wrong guesses only count against
+    /// the rate limit, which never refuses the right code.
+    fn check_code(&mut self, code: &str, burn: bool) -> Result<Scope> {
         let now = self.clock.monotonic();
         while self
             .failures
@@ -189,7 +190,7 @@ impl<C: Clock> PairingStore<C> {
             .filter(|pairing| now < pairing.expires);
         let burned = live
             .as_ref()
-            .is_some_and(|pairing| pairing.misses >= MAX_CODE_MISSES);
+            .is_some_and(|pairing| burn && pairing.misses >= MAX_CODE_MISSES);
         let matches = live
             .as_ref()
             .is_some_and(|pairing| bool::from(code.as_bytes().ct_eq(&pairing.code)));
@@ -204,7 +205,7 @@ impl<C: Clock> PairingStore<C> {
             if let Some(pairing) = self
                 .pending
                 .as_mut()
-                .filter(|pairing| now < pairing.expires)
+                .filter(|pairing| burn && now < pairing.expires)
             {
                 pairing.misses += 1;
                 if pairing.misses >= MAX_CODE_MISSES {
@@ -218,7 +219,7 @@ impl<C: Clock> PairingStore<C> {
 
     /// Redeem the outstanding code for a new device and its token.
     pub fn redeem(&mut self, code: &str, label: &str) -> Result<String> {
-        let scope = self.check_code(code)?;
+        let scope = self.check_code(code, true)?;
         let (token, _) = self.mint(label, scope)?;
         self.pending = None;
         Ok(token)
@@ -226,9 +227,12 @@ impl<C: Clock> PairingStore<C> {
 
     /// Use the outstanding code up without creating a device yet: the OAuth
     /// flow of the remote connector (#39) mints one when the client comes back
-    /// for its token.
+    /// for its token. Wrong guesses don't burn the code: the consent page is
+    /// public, and behind a proxy every peer looks the same, so burning would
+    /// let anyone lock sign-in out. A 40-bit code with the global rate limit
+    /// still holds against guessing.
     pub fn spend(&mut self, code: &str) -> Result<()> {
-        self.check_code(code)?;
+        self.check_code(code, false)?;
         self.pending = None;
         Ok(())
     }

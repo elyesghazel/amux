@@ -210,10 +210,21 @@ fn only_allowed_https_redirects_register() {
         "https://evil.example@claude.ai/cb",
         "https://claude.ai/cb#x",
         "javascript:alert(1)",
+        // Only the connector callbacks of the built-in hosts.
+        "https://claude.ai/login?next=x",
+        "https://claude.ai/api/mcp/auth_callback/../x",
+        "https://chatgpt.com/share/x",
     ] {
         assert_eq!(register(&c, json!([bad])).status, 400, "{bad}");
     }
     assert_eq!(register(&c, json!([])).status, 400);
+    for good in [
+        "https://claude.com/api/mcp/auth_callback",
+        "https://chatgpt.com/connector_platform_oauth_redirect",
+        "https://chatgpt.com/aip/g-abc/oauth/callback",
+    ] {
+        assert_eq!(register(&c, json!([good])).status, 201, "{good}");
+    }
 }
 
 #[test]
@@ -318,7 +329,7 @@ fn the_full_sign_in_flow_and_its_refusals() {
 
     // Revoked, the token is dead.
     let id = listed[0]["id"].as_str().unwrap();
-    assert!(c.revoke(id).unwrap());
+    assert_eq!(c.revoke(id).unwrap().as_deref(), Some(id));
     let r = mcp(
         &c,
         &access,

@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use crate::proto::WatcherSource;
+use crate::proto::{ItemStatus, WatcherSource};
 
 use super::super::connector::Call;
 use super::super::state::Server;
@@ -79,12 +79,15 @@ impl Server {
                 _ => return Err("name a target; see list_targets".into()),
             },
         };
-        let title = call.arguments["title"]
-            .as_str()
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| task.lines().next().unwrap_or(task));
-        let title: String = title.chars().take(MAX_TITLE).collect();
+        // The inbox shows the task's own first line, not a label the client
+        // picks apart from it.
+        let title: String = task
+            .lines()
+            .next()
+            .unwrap_or(task)
+            .chars()
+            .take(MAX_TITLE)
+            .collect();
         let key = format!("{}{}", prefix(&call.client), random_hex(16)?);
         let event = Event {
             keys: vec![key.clone()],
@@ -110,6 +113,27 @@ impl Server {
         }))
     }
 
+    /// A revoked client's tasks that have not started are dropped.
+    pub(in crate::server) fn connector_revoked(&mut self, client: &str) {
+        let prefix = prefix(client);
+        let waiting: Vec<u64> = self
+            .watchers
+            .items
+            .iter()
+            .filter(|i| matches!(i.meta.status, ItemStatus::Pending | ItemStatus::Queued))
+            .filter(|i| i.keys.iter().any(|k| k.starts_with(&prefix)))
+            .map(|i| i.meta.id)
+            .collect();
+        for id in waiting {
+            self.item_end(
+                id,
+                ItemStatus::Rejected,
+                Some("its client was revoked".into()),
+            );
+        }
+        self.publish_watchers();
+    }
+
     /// The tasks `client` handed over, oldest first.
     fn mcp_tasks(&self, client: &str) -> Vec<Value> {
         let prefix = prefix(client);
@@ -123,7 +147,12 @@ impl Server {
                     "id": m.id,
                     "status": m.status,
                     "title": m.title,
-                    "reason": m.reason,
+                    // Local errors can name folders: the client gets the
+                    // gist only.
+                    "reason": m.reason.as_deref().map(|r| match r.contains('/') {
+                        true => "see perch for details",
+                        false => r,
+                    }),
                     "created_ms": m.created_ms,
                     "started_ms": m.started_ms,
                     "ended_ms": m.ended_ms,

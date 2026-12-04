@@ -115,12 +115,21 @@ impl Connector {
         json!(self.state().store.list().collect::<Vec<_>>())
     }
 
-    /// Revoke a client by id or label. False when there is none.
-    pub fn revoke(&self, key: &str) -> Result<bool> {
+    /// Revoke a client by id or label. Its id, None when there is none.
+    pub fn revoke(&self, key: &str) -> Result<Option<String>> {
         let mut state = self.state();
         // A sign-in that has not fetched its token yet goes too.
         state.grants.clear();
-        state.store.revoke(key)
+        let id = state
+            .store
+            .list()
+            .find(|c| c.id == key)
+            .or_else(|| state.store.list().find(|c| c.label == key))
+            .map(|c| c.id.clone());
+        let Some(id) = id else {
+            return Ok(None);
+        };
+        Ok(state.store.revoke(&id)?.then_some(id))
     }
 
     /// Read one request from `stream`. Errors are the response to send.

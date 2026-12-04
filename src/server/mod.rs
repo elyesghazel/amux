@@ -86,6 +86,8 @@ enum ServerEvent {
     Webhook(watchers::Hook, Sender<u16>, watchers::HookPermit),
     /// A tool call of a remote MCP client (#39).
     Connector(connector::Call, Sender<Result<Value, String>>),
+    /// A connector client was revoked: drop its waiting tasks.
+    ConnectorRevoked(String),
     /// A search finished for a client's `request{id}`.
     SearchDone(ClientId, u64, Value),
 }
@@ -440,6 +442,7 @@ fn run(
             Ok(ServerEvent::Connector(call, reply)) => {
                 let _ = reply.send(server.connector_call(call));
             }
+            Ok(ServerEvent::ConnectorRevoked(client)) => server.connector_revoked(&client),
             Ok(ServerEvent::Request(Request::Search(search), reply)) => {
                 if let Some(response) =
                     server.search_async(search, search::Reply::Line(reply.clone()))
