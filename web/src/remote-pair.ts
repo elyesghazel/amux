@@ -17,7 +17,7 @@ export function isLoopbackUrl(url: string): boolean {
   } catch {
     return true;
   }
-  host = host.replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  host = host.replace(/^\[|\]$/g, "").replace(/\.+$/, "");
   return (
     host === "localhost" ||
     host.endsWith(".localhost") ||
@@ -25,7 +25,7 @@ export function isLoopbackUrl(url: string): boolean {
     host === "::1" ||
     host === "0.0.0.0" ||
     host === "::" ||
-    /^::ffff:(127\.|7f)/.test(host)
+    /^::ffff:(127\.|7f|0\.0\.0\.0$|0:0$)/.test(host)
   );
 }
 

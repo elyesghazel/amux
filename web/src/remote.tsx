@@ -172,13 +172,15 @@ export function RemoteSettings({ request, live, env }: { request: Ask; live: boo
   useEffect(() => {
     if (status?.method) setMethod(status.method);
   }, [status?.method]);
+  // Turning remote access off cancels the code on the daemon; a new address makes it useless.
+  useEffect(() => setCode(null), [status?.enabled, status?.url]);
 
   if (!status) {
     return <p className="muted small">{remote.error ?? "Loading remote access..."}</p>;
   }
   const control = status.can_control && !remote.busy;
   const offer = pairOffer(status);
-  const shown = code && shareablePairUrl(code.pair_url) ? code : null;
+  const shown = code && code.url === status.url && shareablePairUrl(code.pair_url) ? code : null;
   const pick = (next: RemoteMethod) => {
     setMethod(next);
     if (status.enabled) void remote.set(true, next);
@@ -256,7 +258,10 @@ export function RemoteSettings({ request, live, env }: { request: Ask; live: boo
       {offer.kind === "off" ? (
         <div className="set-g">
           <div className="set-t">Pair a device</div>
-          <p className="muted small">{offer.reason} Turn remote access on above to pair a phone.</p>
+          <p className="muted small">
+            {offer.reason} Turn remote access on above to pair a phone; on this machine, <code>perch pair</code>{" "}
+            still prints a local code.
+          </p>
         </div>
       ) : (
         <div className="set-g">

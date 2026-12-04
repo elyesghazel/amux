@@ -26,6 +26,11 @@ test("remote access on with only a loopback URL still offers no code", () => {
     "http://[::1]:7878",
     "http://0.0.0.0:7878",
     "http://[::ffff:127.0.0.1]:7878",
+    "http://[::ffff:0.0.0.0]:7878",
+    "http://localhost..:7878",
+    "http://a@127.0.0.1:7878",
+    "http://2130706433",
+    "http://0x7f.1",
   ]) {
     assert.equal(pairOffer({ enabled: true, url }).kind, "off", url);
   }

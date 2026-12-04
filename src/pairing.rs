@@ -108,6 +108,9 @@ pub fn pair(args: &[String]) -> Result<()> {
 fn loopback_url(url: &str) -> bool {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     let authority = rest.split(['/', '#', '?']).next().unwrap_or_default();
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
     let host = match authority.strip_prefix('[') {
         Some(v6) => v6.split(']').next().unwrap_or_default(),
         None => authority
@@ -122,11 +125,48 @@ fn loopback_url(url: &str) -> bool {
         Ok(std::net::IpAddr::V6(ip)) => {
             ip.is_loopback()
                 || ip.is_unspecified()
-                || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
         }
         Ok(ip) => ip.is_loopback() || ip.is_unspecified(),
-        Err(_) => false,
+        // Shorthand IPv4 that browsers accept (`127.1`, `2130706433`, `0x7f.1`).
+        Err(_) => shorthand_ipv4(&host).is_some_and(|v4| v4.is_loopback() || v4.is_unspecified()),
     }
+}
+
+/// The WHATWG IPv4 parser's shorthand forms: 1-4 parts, each decimal, `0x` hex
+/// or leading-zero octal, the last one filling the remaining bytes.
+fn shorthand_ipv4(host: &str) -> Option<std::net::Ipv4Addr> {
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.is_empty() || parts.len() > 4 {
+        return None;
+    }
+    let mut nums = Vec::with_capacity(parts.len());
+    for part in &parts {
+        let lower = part.to_ascii_lowercase();
+        let n = if let Some(hex) = lower.strip_prefix("0x") {
+            if hex.is_empty() {
+                0
+            } else {
+                u64::from_str_radix(hex, 16).ok()?
+            }
+        } else if lower.len() > 1 && lower.starts_with('0') {
+            u64::from_str_radix(&lower[1..], 8).ok()?
+        } else {
+            lower.parse::<u64>().ok()?
+        };
+        nums.push(n);
+    }
+    let (last, head) = nums.split_last()?;
+    if head.iter().any(|&n| n > 255) || *last >= 256u64.pow(5 - nums.len() as u32) {
+        return None;
+    }
+    let value = head
+        .iter()
+        .enumerate()
+        .fold(*last, |acc, (i, &n)| acc + (n << (8 * (3 - i))));
+    Some(std::net::Ipv4Addr::from(u32::try_from(value).ok()?))
 }
 
 /// `perch remote [status|on [--method tailscale|local]|off]` (#64).
@@ -485,12 +525,21 @@ mod tests {
             "http://[::1]:7878/#pair=X",
             "http://0.0.0.0:7878",
             "http://[::ffff:127.0.0.1]:7878",
+            "http://a@127.0.0.1:7878",
+            "http://a@[::1]",
+            "http://127.1:7878",
+            "http://2130706433",
+            "http://0x7f.1",
+            "http://[::ffff:0.0.0.0]",
         ] {
             assert!(loopback_url(url), "{url}");
         }
         for url in [
             "https://box.tail1234.ts.net/#pair=ABCD-EFGH",
             "https://perch.example.com",
+            "https://deadbeef.cafe",
+            "http://0x7e.1",
+            "http://192.168.1.20",
             "http://192.168.1.20:7878/#pair=X",
             "http://[fd7a:115c::1]:7878",
         ] {

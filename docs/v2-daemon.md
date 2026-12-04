@@ -1292,6 +1292,10 @@ The daemon is a remote shell. One auth or Origin bug means remote code execution
   - The auto-started local daemon never opens TCP: there `remote_set` says to run `perch serve`.
   - Pairing from Settings issues the same 5-minute, single-use code as `perch pair` (the design's "10
     minutes" is not used), with the QR matrix built by the daemon and drawn as SVG by the client.
+  - The wizard and Settings offer a phone code only with remote access on and a non-loopback URL; a
+    loopback pairing link is never drawn as a QR, in the clients or by `perch pair` (#101). This is a
+    UX gate, not a boundary: the daemon still issues local codes while `[server] listen` is set, for
+    `perch pair --redeem` on this machine.
 - **Pairing:**
   - `perch pair` prints a one-time code and a QR code for `https://host/#pair=CODE` (5 minutes, single use, invalidated after 5 wrong guesses; misses are also rate-limited overall).
   - The client exchanges it for a 256-bit device token, stored hashed in `~/.local/state/perch/devices.toml`, managed with `perch devices ls|revoke`.
