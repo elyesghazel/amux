@@ -761,6 +761,7 @@ fn the_column_follows_the_daemon() {
         workspaces: vec![ws],
         panes: vec![p],
         usage: Vec::new(),
+        clients: 0,
     });
     let t = text(&render(&mut a, 120, 40));
     assert!(
@@ -973,6 +974,7 @@ fn attaching_takes_the_welcome_before_the_state() {
         workspaces: vec![],
         panes: vec![],
         usage: Vec::new(),
+        clients: 0,
     }))
     .unwrap();
     assert!(a.attach_state(&rx).unwrap());
