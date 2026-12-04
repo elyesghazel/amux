@@ -1332,7 +1332,30 @@ pub fn plain(s: &str) -> String {
 /// `rm -rf ~ #txt.exe` read differently), zero-width spaces and joiners,
 /// direction marks and the byte order mark.
 pub fn invisible(c: char) -> bool {
-    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200b}'..='\u{200f}' | '\u{feff}')
+    matches!(
+        c,
+        '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{feff}'
+            // Soft hyphen, Arabic letter mark, Hangul fillers, Mongolian
+            // vowel separator, line/paragraph separators, word joiner and
+            // invisible operators, deprecated format chars, annotation
+            // anchors and tag characters: all draw nothing or move text.
+            | '\u{00ad}'
+            | '\u{061c}'
+            | '\u{115f}'
+            | '\u{1160}'
+            | '\u{180e}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{206a}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{ffa0}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e007f}'
+    )
 }
 
 fn push_visible(out: &mut String, c: char) {
