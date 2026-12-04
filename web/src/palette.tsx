@@ -1,6 +1,7 @@
 // Ctrl+K: one list of everything you can do or jump to, filtered as you type.
 // Also the settings dialog it opens.
 
+import { DictationSettings } from "./dictate-settings";
 import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "./icons";
 import { type PrefsApi, ZOOM_MAX, ZOOM_MIN } from "./prefs";
@@ -169,6 +170,7 @@ interface SettingsProps {
 
 const sections = [
   { id: "appearance", name: "Appearance", icon: "sliders" },
+  { id: "dictation", name: "Dictation", icon: "mic" },
   { id: "remote", name: "Remote access", icon: "globe" },
   { id: "devices", name: "Devices", icon: "phone" },
   { id: "notifications", name: "Notifications", icon: "inbox" },
@@ -249,6 +251,8 @@ export function Settings({ prefs, request, live, env, notifications, onNotificat
             </button>
           </div>
         </div>
+            <h3 id="set-dictation">Dictation</h3>
+            <DictationSettings env={env} live={live} />
             <h3 id="set-remote">Remote access</h3>
             <RemoteSettings request={request} live={live} env={env} />
             <h3 id="set-notifications">Notifications</h3>

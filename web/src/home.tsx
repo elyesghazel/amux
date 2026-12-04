@@ -6,6 +6,8 @@
 
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Icon, Logo, ProviderMark } from "./icons";
+import { appended, dictationPrefs } from "./dictation";
+import { DictationPanel, MicButton, useDictation, useDictationKeys } from "./dictate";
 import { type ProjectView, activity, basename } from "./model";
 import { ModePicker, modeLabel } from "./modes";
 import type { ContinueDraft } from "./continuation";
@@ -83,9 +85,29 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
     if (!draft) box.current?.focus();
   }, [draft]);
 
+  // Dictated text (#63). A brief is only ever sent by pressing Send.
+  const [dictated, setDictated] = useState(false);
+  const autoSend = useRef(false);
+  const dictation = useDictation(true, (spoken) => {
+    setText((now) => appended(now, spoken));
+    setDictated(true);
+    autoSend.current = dictationPrefs.get().send && !draft;
+  });
+  const dictationKey = useDictationKeys(dictation);
+  useEffect(() => {
+    if (!dictated || !autoSend.current) return;
+    autoSend.current = false;
+    void send();
+  });
+  const wasDictating = useRef(false);
+  useEffect(() => {
+    if (wasDictating.current && !dictation.active && matchMedia("(pointer: fine)").matches) box.current?.focus();
+    wasDictating.current = dictation.active;
+  }, [dictation.active]);
+
   async function send() {
     const prompt = text.trim();
-    if (!prompt || busy) return;
+    if (!prompt || busy || dictation.active) return;
     setBusy(true);
     setError(null);
     const err = await onStart({
@@ -100,6 +122,7 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
     if (err) setError(err);
     else {
       setText("");
+      setDictated(false);
       // A picked mode is for one start: the next one asks again.
       setMode(null);
     }
@@ -112,6 +135,7 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
   }
 
   function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (dictationKey(e)) return;
     // In a brief Enter is a new line; only Ctrl/Cmd+Enter or the button sends.
     const sends = draft ? e.ctrlKey || e.metaKey : !e.shiftKey;
     if (e.key === "Enter" && sends && !e.nativeEvent.isComposing) {
@@ -152,7 +176,9 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
           </h1>
         )}
         <div className="cmp home-cmp">
+          {dictation.active && <DictationPanel dictation={dictation} />}
           <textarea
+            hidden={dictation.active}
             ref={box}
             className="cmp-t"
             value={text}
@@ -162,6 +188,12 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
             onChange={(e) => setText(e.target.value)}
             onKeyDown={onKey}
           />
+          {dictated && text !== "" && !dictation.active && (
+            <p className="dict-note faint">
+              <Icon name="mic" />
+              dictated, edit before sending
+            </p>
+          )}
           <div className="cmp-b">
             <button
               type="button"
@@ -203,12 +235,13 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
               }}
             />
             <span className="spacer" />
+            <MicButton dictation={dictation} />
             <button
               type="button"
               className="send"
               aria-label="Send"
               title={draft ? "Send (Ctrl+Enter)" : "Send (Enter)"}
-              disabled={!text.trim() || busy}
+              disabled={!text.trim() || busy || dictation.active}
               onClick={() => void send()}
             >
               <Icon name="arrowUp" />
@@ -306,7 +339,11 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
             </button>
           </div>
         )}
-        {error && <p className="home-err">{error}</p>}
+        {(error ?? dictation.error) && (
+          <p className="home-err" role="status">
+            {error ?? visible(dictation.error!)}
+          </p>
+        )}
         {!draft && recent.length > 0 && (
           <section className="home-rec" aria-label="Recent threads">
             <div className="home-rec-h">

@@ -1,3 +1,4 @@
+import { DictationEnv } from "./dictate";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type AgentHost, AgentLogs, PermissionAnswer } from "./agent";
 import { Connection, type Status } from "./connection";
@@ -1004,42 +1005,44 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
 
   if (phone) {
     return (
-      <Phone
-        view={phoneView}
-        onView={setPhoneView}
-        env={env}
-        projects={projects}
-        items={items}
-        wsId={wsId}
-        focused={focused}
-        current={current}
-        wsLabel={wsLabel}
-        host={host}
-        ctrl={ctrl}
-        onCtrl={setCtrl}
-        onKey={pressKey}
-        onOpen={openPane}
-        onWorkspace={(id) => setWsId(id)}
-        home={
-          <Home
-            key={draft?.from ?? "new"}
-            projects={projects}
-            env={env}
-            draft={draft}
-            onDiscard={() => setDraft(null)}
-            onStart={startFromHome}
-            onOpen={(_, pane) => openPane(pane)}
-          />
-        }
-        inbox={inbox}
-        overview={overview}
-        schedules={schedulesView}
-        search={search}
-        onPalette={() => setDialog("palette")}
-        banners={banners}
-        footer={footer}
-        dialogs={dialogs}
-      />
+      <DictationEnv.Provider value={env}>
+        <Phone
+          view={phoneView}
+          onView={setPhoneView}
+          env={env}
+          projects={projects}
+          items={items}
+          wsId={wsId}
+          focused={focused}
+          current={current}
+          wsLabel={wsLabel}
+          host={host}
+          ctrl={ctrl}
+          onCtrl={setCtrl}
+          onKey={pressKey}
+          onOpen={openPane}
+          onWorkspace={(id) => setWsId(id)}
+          home={
+            <Home
+              key={draft?.from ?? "new"}
+              projects={projects}
+              env={env}
+              draft={draft}
+              onDiscard={() => setDraft(null)}
+              onStart={startFromHome}
+              onOpen={(_, pane) => openPane(pane)}
+            />
+          }
+          inbox={inbox}
+          overview={overview}
+          schedules={schedulesView}
+          search={search}
+          onPalette={() => setDialog("palette")}
+          banners={banners}
+          footer={footer}
+          dialogs={dialogs}
+        />
+      </DictationEnv.Provider>
     );
   }
 
@@ -1058,187 +1061,189 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
           : (wsLabel ?? "No workspace");
 
   return (
-    <div className="app">
-      <header className="topbar">
-        <div className="top-left">
-          <span className="mark">
-            <Logo />
-            perch
-          </span>
-          <nav className="crumbs" aria-label="Location">
-            <span className="crumb-ws">{deskView === "panes" && project ? project.label : env}</span>
-            <span className="sep">/</span>
-            <span className="crumb-cur">{crumb}</span>
-          </nav>
-        </div>
-        <div className="seg" role="group" aria-label="View">
-          <button
-            type="button"
-            aria-pressed={deskView === "panes"}
-            onClick={() => setDeskView("panes")}
-          >
-            <Icon name="split" />
-            Split
-          </button>
-          <button
-            type="button"
-            data-view="overview"
-            aria-pressed={deskView === "overview"}
-            onClick={() => setDeskView("overview")}
-          >
-            <Icon name="grid" />
-            Overview
-            {items.length > 0 && <span className="count">{items.length}</span>}
-          </button>
-        </div>
-        <div className="top-right">
-          <div className="zoom" role="group" aria-label="Zoom">
-            <button type="button" className="icon-btn" aria-label="Zoom out" onClick={() => prefs.zoomBy(-1)}>
-              <Icon name="minus" />
+    <DictationEnv.Provider value={env}>
+      <div className="app">
+        <header className="topbar">
+          <div className="top-left">
+            <span className="mark">
+              <Logo />
+              perch
+            </span>
+            <nav className="crumbs" aria-label="Location">
+              <span className="crumb-ws">{deskView === "panes" && project ? project.label : env}</span>
+              <span className="sep">/</span>
+              <span className="crumb-cur">{crumb}</span>
+            </nav>
+          </div>
+          <div className="seg" role="group" aria-label="View">
+            <button
+              type="button"
+              aria-pressed={deskView === "panes"}
+              onClick={() => setDeskView("panes")}
+            >
+              <Icon name="split" />
+              Split
             </button>
-            <button type="button" className="zoom-label" title="Reset zoom" onClick={prefs.zoomReset}>
-              {Math.round(prefs.zoom * 100)}%
-            </button>
-            <button type="button" className="icon-btn" aria-label="Zoom in" onClick={() => prefs.zoomBy(1)}>
-              <Icon name="plus" />
+            <button
+              type="button"
+              data-view="overview"
+              aria-pressed={deskView === "overview"}
+              onClick={() => setDeskView("overview")}
+            >
+              <Icon name="grid" />
+              Overview
+              {items.length > 0 && <span className="count">{items.length}</span>}
             </button>
           </div>
-          <span className="u-pill" title="Usage per provider: the 5-hour window and weekly cap arrive with #65">
-            <svg className="g2" viewBox="0 0 20 20" aria-hidden="true">
-              <circle className="g-t" cx="10" cy="10" r="8" />
-              <circle className="g-t" cx="10" cy="10" r="4" />
-            </svg>
-            Usage
-          </span>
-          <button
-            type="button"
-            className="tbtn"
-            data-view="inbox"
-            aria-pressed={deskView === "inbox"}
-            onClick={() => setDeskView(deskView === "inbox" ? "panes" : "inbox")}
-          >
-            <Icon name="inbox" />
-            Inbox
-            {items.length > 0 && <span className="count">{items.length}</span>}
-          </button>
-        </div>
-      </header>
-      <div className="body">
-        <Sidebar
-          env={env}
-          live={status.kind === "live"}
-          projects={projects}
-          items={items}
-          view={deskView}
-          selectedWs={wsId}
-          focused={focused}
-          onWorkspace={(id) => {
-            setWsId(id);
-            setDeskView("panes");
-          }}
-          onPane={(_, pane) => openPane(pane)}
-          onView={setDeskView}
-          schedules={schedules ? schedules.length : null}
-          onSearch={() => setDialog("palette")}
-          footer={deskFooter}
-        />
+          <div className="top-right">
+            <div className="zoom" role="group" aria-label="Zoom">
+              <button type="button" className="icon-btn" aria-label="Zoom out" onClick={() => prefs.zoomBy(-1)}>
+                <Icon name="minus" />
+              </button>
+              <button type="button" className="zoom-label" title="Reset zoom" onClick={prefs.zoomReset}>
+                {Math.round(prefs.zoom * 100)}%
+              </button>
+              <button type="button" className="icon-btn" aria-label="Zoom in" onClick={() => prefs.zoomBy(1)}>
+                <Icon name="plus" />
+              </button>
+            </div>
+            <span className="u-pill" title="Usage per provider: the 5-hour window and weekly cap arrive with #65">
+              <svg className="g2" viewBox="0 0 20 20" aria-hidden="true">
+                <circle className="g-t" cx="10" cy="10" r="8" />
+                <circle className="g-t" cx="10" cy="10" r="4" />
+              </svg>
+              Usage
+            </span>
+            <button
+              type="button"
+              className="tbtn"
+              data-view="inbox"
+              aria-pressed={deskView === "inbox"}
+              onClick={() => setDeskView(deskView === "inbox" ? "panes" : "inbox")}
+            >
+              <Icon name="inbox" />
+              Inbox
+              {items.length > 0 && <span className="count">{items.length}</span>}
+            </button>
+          </div>
+        </header>
+        <div className="body">
+          <Sidebar
+            env={env}
+            live={status.kind === "live"}
+            projects={projects}
+            items={items}
+            view={deskView}
+            selectedWs={wsId}
+            focused={focused}
+            onWorkspace={(id) => {
+              setWsId(id);
+              setDeskView("panes");
+            }}
+            onPane={(_, pane) => openPane(pane)}
+            onView={setDeskView}
+            schedules={schedules ? schedules.length : null}
+            onSearch={() => setDialog("palette")}
+            footer={deskFooter}
+          />
 
-        <section className="main">
-          {deskView === "panes" && current && (
-            <div className="wsbar">
-              <span className="wsbar-i">
-                <Icon name={current.agent ? "chat" : "term"} />
-                <span className="strong">{current.title}</span>
-              </span>
-              {current.branch && (
+          <section className="main">
+            {deskView === "panes" && current && (
+              <div className="wsbar">
                 <span className="wsbar-i">
-                  <Icon name="branch" />
-                  <span className="mono">{current.branch}</span>
+                  <Icon name={current.agent ? "chat" : "term"} />
+                  <span className="strong">{current.title}</span>
                 </span>
+                {current.branch && (
+                  <span className="wsbar-i">
+                    <Icon name="branch" />
+                    <span className="mono">{current.branch}</span>
+                  </span>
+                )}
+                {workspace?.worktree && (
+                  <span className="wsbar-i faint" title={`worktree ${workspace.worktree.path} of ${workspace.worktree.repo}`}>
+                    worktree
+                  </span>
+                )}
+                {current.cwd && (
+                  <span className="wsbar-i mono faint path" title={current.cwd}>
+                    {shortPath(current.cwd)}
+                  </span>
+                )}
+              </div>
+            )}
+            {banners}
+            {deskView === "panes" && current?.ring && (
+              <div className={`banner ring ${current.ring.kind}`}>
+                {current.ring.kind === "attention" ? "Needs you" : "Done"}
+                {current.ring.message ? `: ${current.ring.message}` : ""}
+              </div>
+            )}
+            {deskView === "inbox" && (
+              <div className="view-head">
+                <span className="view-title">Inbox</span>
+                <span className="faint">Agents waiting on you, newest first</span>
+              </div>
+            )}
+            {deskView === "inbox" && inbox}
+            {deskView === "overview" && overview}
+            {deskView === "schedules" && (
+              <div className="view-head">
+                <span className="view-title">Schedules</span>
+                <span className="faint">Agents started on a schedule, with their runs</span>
+              </div>
+            )}
+            {deskView === "schedules" && schedulesView}
+            {deskView === "search" && search}
+            <div className="layout" ref={layoutBox} hidden={deskView !== "panes" || !workspace}>
+              {workspace && (
+                <Layout
+                  node={workspace.root}
+                  path=""
+                  panes={panes}
+                  focused={focused}
+                  host={host}
+                  onFocus={focusPane}
+                  onRatio={setRatio}
+                />
               )}
-              {workspace?.worktree && (
-                <span className="wsbar-i faint" title={`worktree ${workspace.worktree.path} of ${workspace.worktree.repo}`}>
-                  worktree
-                </span>
-              )}
-              {current.cwd && (
-                <span className="wsbar-i mono faint path" title={current.cwd}>
-                  {shortPath(current.cwd)}
-                </span>
-              )}
             </div>
-          )}
-          {banners}
-          {deskView === "panes" && current?.ring && (
-            <div className={`banner ring ${current.ring.kind}`}>
-              {current.ring.kind === "attention" ? "Needs you" : "Done"}
-              {current.ring.message ? `: ${current.ring.message}` : ""}
-            </div>
-          )}
-          {deskView === "inbox" && (
-            <div className="view-head">
-              <span className="view-title">Inbox</span>
-              <span className="faint">Agents waiting on you, newest first</span>
-            </div>
-          )}
-          {deskView === "inbox" && inbox}
-          {deskView === "overview" && overview}
-          {deskView === "schedules" && (
-            <div className="view-head">
-              <span className="view-title">Schedules</span>
-              <span className="faint">Agents started on a schedule, with their runs</span>
-            </div>
-          )}
-          {deskView === "schedules" && schedulesView}
-          {deskView === "search" && search}
-          <div className="layout" ref={layoutBox} hidden={deskView !== "panes" || !workspace}>
-            {workspace && (
-              <Layout
-                node={workspace.root}
-                path=""
-                panes={panes}
-                focused={focused}
-                host={host}
-                onFocus={focusPane}
-                onRatio={setRatio}
+            {(deskView === "home" || (deskView === "panes" && !workspace && live)) && (
+              <Home
+                key={deskView === "home" && draft ? draft.from : "new"}
+                projects={projects}
+                env={env}
+                draft={deskView === "home" ? draft : null}
+                onDiscard={() => setDraft(null)}
+                onStart={startFromHome}
+                onOpen={(_, pane) => openPane(pane)}
               />
             )}
-          </div>
-          {(deskView === "home" || (deskView === "panes" && !workspace && live)) && (
-            <Home
-              key={deskView === "home" && draft ? draft.from : "new"}
-              projects={projects}
-              env={env}
-              draft={deskView === "home" ? draft : null}
-              onDiscard={() => setDraft(null)}
-              onStart={startFromHome}
-              onOpen={(_, pane) => openPane(pane)}
-            />
-          )}
-        </section>
+          </section>
+        </div>
+        <footer className="statusbar">
+          <span className="st-env">
+            <span className={`sd ${status.kind === "live" ? "done" : status.kind === "connecting" ? "working" : "needs"}`} />
+            {env}
+          </span>
+          {status.kind !== "live" && <StatusLine status={status} />}
+          <span className="spacer" />
+          <span title="working">
+            <span className="sd working" />
+            {tally("working")}
+          </span>
+          <span className="st-need" title="need you">
+            <span className="sd needs" />
+            {tally("needs")} need you
+          </span>
+          <span title="done">
+            <span className="sd done" />
+            {tally("done")}
+          </span>
+        </footer>
+        {dialogs}
       </div>
-      <footer className="statusbar">
-        <span className="st-env">
-          <span className={`sd ${status.kind === "live" ? "done" : status.kind === "connecting" ? "working" : "needs"}`} />
-          {env}
-        </span>
-        {status.kind !== "live" && <StatusLine status={status} />}
-        <span className="spacer" />
-        <span title="working">
-          <span className="sd working" />
-          {tally("working")}
-        </span>
-        <span className="st-need" title="need you">
-          <span className="sd needs" />
-          {tally("needs")} need you
-        </span>
-        <span title="done">
-          <span className="sd done" />
-          {tally("done")}
-        </span>
-      </footer>
-      {dialogs}
-    </div>
+    </DictationEnv.Provider>
   );
 }
 

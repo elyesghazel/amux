@@ -2,6 +2,8 @@
 // Everything an agent sends is untrusted. It is only ever rendered as React
 // text (never as HTML), and JSON inputs are shown with JSON.stringify.
 
+import { appended, dictationPrefs } from "./dictation";
+import { DictationPanel, MicButton, useDictation, useDictationKeys } from "./dictate";
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -463,6 +465,7 @@ export function ChatView({
   const agent = meta.agent!;
   const attached = useAttachments(pane);
   const picker = useRef<HTMLInputElement>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
   const [dropping, setDropping] = useState(false);
   const canAttach = host.files && host.live;
 
@@ -511,9 +514,30 @@ export function ChatView({
   const briefing = agent.brief?.state === "writing";
   const sendable = !waiting && !briefing && (text.trim() !== "" || attached.list.length > 0);
 
+  // Dictated text (#63) goes into the box; sent at once only if the setting says so.
+  const [dictated, setDictated] = useState(false);
+  const autoSend = useRef(false);
+  const dictation = useDictation(host.live, (spoken) => {
+    setText((box) => appended(box, spoken));
+    setDictated(true);
+    autoSend.current = dictationPrefs.get().send;
+  });
+  const dictationKey = useDictationKeys(dictation);
+  // Back to the box after dictating; a touch screen keeps its keyboard closed.
+  const wasDictating = useRef(false);
+  useEffect(() => {
+    if (wasDictating.current && !dictation.active && matchMedia("(pointer: fine)").matches) box.current?.focus();
+    wasDictating.current = dictation.active;
+  }, [dictation.active]);
+  useEffect(() => {
+    if (!dictated || !autoSend.current) return;
+    autoSend.current = false;
+    void send();
+  });
+
   async function send(event?: FormEvent) {
     event?.preventDefault();
-    if (!sendable || sending) return;
+    if (!sendable || sending || dictation.active) return;
     const files = attached.list;
     setSending(true);
     setError(null);
@@ -523,6 +547,7 @@ export function ChatView({
     if (failed) setError(failed);
     else {
       setText("");
+      setDictated(false);
       attached.remove(files.map((a) => a.key));
     }
   }
@@ -550,6 +575,7 @@ export function ChatView({
   }
 
   function key(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (dictationKey(event)) return;
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       void send();
@@ -749,7 +775,10 @@ export function ChatView({
             />
           </>
         )}
+        {dictation.active && <DictationPanel dictation={dictation} />}
         <textarea
+          hidden={dictation.active}
+          ref={box}
           value={text}
           onPaste={paste}
           rows={Math.min(6, Math.max(1, text.split("\n").length))}
@@ -778,11 +807,22 @@ export function ChatView({
             Stop
           </button>
         )}
-        <button type="submit" className="button primary" disabled={!host.live || sending || !sendable}>
+        <MicButton dictation={dictation} disabled={!host.live} />
+        <button type="submit" className="button primary" disabled={!host.live || sending || !sendable || dictation.active}>
           Send
         </button>
+        {dictated && text !== "" && !dictation.active && (
+          <p className="dict-note faint">
+            <Icon name="mic" />
+            dictated, edit before sending
+          </p>
+        )}
       </form>
-      {error && <p className="error chat-error">{error}</p>}
+      {(error ?? dictation.error) && (
+        <p className="error chat-error" role="status">
+          {error ?? visible(dictation.error!)}
+        </p>
+      )}
       {dropping && (
         <div className="drop-hint" aria-hidden="true">
           Drop to attach
