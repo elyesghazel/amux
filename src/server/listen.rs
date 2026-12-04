@@ -685,7 +685,22 @@ fn serve_tcp(
         if let Some(ticket) = &ticket {
             ticket.head_read();
         }
+        // A browser behind a proxy that rewrites Host to loopback (and adds
+        // no X-Forwarded-*) still sends its own Origin: only a loopback one
+        // (or none, a native client) counts as on this machine (#35).
+        let origin_local = request
+            .headers()
+            .get("origin")
+            .map(|origin| {
+                origin
+                    .to_str()
+                    .ok()
+                    .and_then(|o| o.strip_prefix("http://").or(o.strip_prefix("https://")))
+                    .is_some_and(|host| remote.is_loopback_host(Some(host)))
+            })
+            .unwrap_or(true);
         direct = !request.headers().keys().any(|name| proxied(name.as_str()))
+            && origin_local
             && remote.is_loopback_host(
                 request
                     .headers()

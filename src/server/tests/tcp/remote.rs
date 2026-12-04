@@ -717,6 +717,19 @@ fn a_domain_of_ones_own_is_allowed_and_removed_when_turned_off() {
     assert!(on["url"].as_str().unwrap().ends_with(".ts.net"), "{on}");
     let on = domain("https://perch.example.com");
     assert_eq!(on["url"], "https://perch.example.com", "{on}");
+    // A proxy that rewrites Host to the listener and adds no forwarding
+    // headers: the browser's Origin still says it is remote.
+    let addr = on["listen"].as_str().unwrap().to_owned();
+    let full = pair_at(&daemon, &addr, "full");
+    let local_origin = format!("http://{addr}");
+    for (origin, local) in [
+        ("https://perch.example.com", false),
+        (local_origin.as_str(), true),
+    ] {
+        let mut socket = attach_with(&addr, &addr, &full, &[("origin", origin)]);
+        let status = request(&mut socket, 1, Request::RemoteStatus);
+        assert_eq!(status["can_control"], local, "{origin}: {status}");
+    }
     let off = set(&daemon, false, None);
     assert_eq!(off["ok"], true, "{off}");
     assert_eq!(config(&daemon).server.public_url, None);
