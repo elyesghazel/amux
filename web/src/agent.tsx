@@ -964,8 +964,9 @@ export function ChatView({
           </button>
         )}
         <MicButton dictation={dictation} disabled={!host.live} />
-        <button type="submit" className="button primary" disabled={!host.live || sending || !sendable || dictation.active}>
-          Send
+        <button type="submit" className="send" aria-label="Send" title="Send (Enter)"
+          disabled={!host.live || sending || !sendable || dictation.active}>
+          <Icon name="arrowUp" />
         </button>
         {dictated && text !== "" && !dictation.active && (
           <p className="dict-note faint">
