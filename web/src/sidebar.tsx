@@ -229,7 +229,7 @@ function Archived({ threads, onRestore }: { threads: PaneMeta[]; onRestore(pane:
                 <span className="ag-msg">{visible(pane.last_message || "") || "archived"}</span>
                 <span className="ag-act">
                   <Icon name="refresh" />
-                  Restore
+                  <span className="sr">Restore</span>
                 </span>
               </button>
             </li>

@@ -5100,3 +5100,17 @@ button.mode-chip[aria-expanded="true"] {
   color: var(--text-3);
   font-size: 0.6875rem;
 }
+/* The header clips its text, but not a menu opened from it. */
+.pane-head:has(.pop) {
+  position: relative;
+  z-index: 20;
+  overflow: visible;
+}
+.phone-agents .ag.is-settled .ag-act {
+  grid-column: 3;
+  grid-row: 1 / 3;
+  align-self: center;
+}
+.phone-agents .ag.is-settled {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
