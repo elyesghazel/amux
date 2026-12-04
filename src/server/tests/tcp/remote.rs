@@ -37,6 +37,9 @@ elif len(args) == 4 and args[:2] == ["serve", "--bg"] and args[2].startswith("--
     config.setdefault("Web", {})["box.example.ts.net:" + port] = {
         "Handlers": {"/": {"Proxy": args[3]}}}
     save(config)
+    if os.path.exists(os.path.join(here, "serve-fails")):
+        sys.stderr.write("fake tailscale: applied, then failed\n")
+        sys.exit(1)
 elif len(args) == 3 and args[0] == "serve" and args[1].startswith("--https=") and args[2] == "off":
     port = args[1][len("--https="):]
     config = load()
@@ -93,6 +96,48 @@ fn set(daemon: &TestDaemon, enabled: bool, method: Option<&str>) -> Value {
         req["method"] = json!(method);
     }
     daemon.legacy(&req.to_string())
+}
+
+fn serve_json(daemon: &TestDaemon) -> Value {
+    std::fs::read_to_string(dir(daemon).join("serve.json"))
+        .map(|text| serde_json::from_str(&text).unwrap())
+        .unwrap_or(json!({}))
+}
+
+fn proxy(serve: &Value, port: u16) -> Option<&str> {
+    serve["Web"][format!("box.example.ts.net:{port}")]["Handlers"]["/"]["Proxy"].as_str()
+}
+
+/// Stop `daemon` the way `perch kill-server` does.
+fn stop(daemon: &mut TestDaemon) {
+    let thread = daemon.thread.take().unwrap();
+    ipc::request_at(&daemon.socket, &Request::KillServer).unwrap();
+    thread.join().unwrap().unwrap();
+}
+
+/// Start `perch serve` again in a stopped daemon's dir with its config.toml.
+fn start_again(daemon: TestDaemon) -> TestDaemon {
+    let socket = daemon.socket.clone();
+    // Keep the dir: the next daemon owns it now.
+    std::mem::forget(daemon);
+    let cfg = Config::load_from(&socket.with_file_name("config.toml"))
+        .unwrap()
+        .0;
+    let path = socket.clone();
+    let daemon = TestDaemon {
+        socket,
+        thread: Some(thread::spawn(move || {
+            let devices = Some(path.with_file_name("devices.toml"));
+            let config = path.with_file_name("config.toml");
+            serve_at(cfg, "test".into(), path, devices, None, config)
+        })),
+    };
+    let deadline = Instant::now() + TIMEOUT;
+    while UnixStream::connect(&daemon.socket).is_err() {
+        assert!(Instant::now() < deadline, "daemon did not start again");
+        thread::sleep(Duration::from_millis(10));
+    }
+    daemon
 }
 
 fn listening(addr: &str) -> bool {
@@ -183,6 +228,7 @@ fn enabling_tailscale_starts_the_listener_and_serve_and_disabling_undoes_both() 
     assert_eq!(off["ok"], true, "{off}");
     assert_eq!(off["enabled"], false);
     assert_eq!(off["listening"], false);
+    assert_eq!(off["still_reachable"], json!([]), "{off}");
     assert_eq!(log(&daemon).last().unwrap(), "serve --https=443 off");
     let serve: Value =
         serde_json::from_str(&std::fs::read_to_string(dir(&daemon).join("serve.json")).unwrap())
@@ -306,7 +352,7 @@ fn the_listener_never_binds_a_non_loopback_address() {
 #[test]
 fn remote_and_view_clients_may_not_change_it_or_pair() {
     let daemon = start(None);
-    let on = set(&daemon, true, Some("loopback"));
+    let on = set(&daemon, true, Some("tailscale"));
     let addr = on["listen"].as_str().unwrap().to_owned();
     let full = pair_at(&daemon, &addr, "full");
     let view = pair_at(&daemon, &addr, "view");
@@ -318,16 +364,26 @@ fn remote_and_view_clients_may_not_change_it_or_pair() {
         label: None,
         scope: crate::auth::Scope::Full,
     };
+    let revoke = Request::Revoke { device: "d".into() };
 
-    // Through a proxy (tailscale serve adds these): remote.
-    for headers in [
-        &[("x-forwarded-for", "100.64.0.2")][..],
-        &[("tailscale-user-login", "someone@example.com")][..],
-    ] {
-        let mut socket = attach_with(&addr, &addr, &full, headers);
+    // Through a proxy (tailscale serve adds some of these), or by a name
+    // other than the loopback listener's: remote.
+    let cases: Vec<(&str, Vec<(&str, &str)>)> = vec![
+        (&addr, vec![("x-forwarded-for", "100.64.0.2")]),
+        (&addr, vec![("x-forwarded-proto", "https")]),
+        (&addr, vec![("tailscale-user-login", "someone@example.com")]),
+        (&addr, vec![("forwarded", "for=100.64.0.2")]),
+        (&addr, vec![("x-real-ip", "100.64.0.2")]),
+        (&addr, vec![("via", "1.1 proxy")]),
+        (&addr, vec![("cf-connecting-ip", "203.0.113.9")]),
+        (&addr, vec![("true-client-ip", "203.0.113.9")]),
+        ("box.example.ts.net", vec![]),
+    ];
+    for (host, headers) in &cases {
+        let mut socket = attach_with(&addr, host, &full, headers);
         let status = request(&mut socket, 1, Request::RemoteStatus);
-        assert_eq!(status["can_control"], false, "{status}");
-        for req in [change.clone(), pair.clone()] {
+        assert_eq!(status["can_control"], false, "{host} {headers:?}: {status}");
+        for req in [change.clone(), pair.clone(), revoke.clone()] {
             let reply = request(&mut socket, 2, req);
             assert_eq!(reply["ok"], false);
             assert!(
@@ -339,6 +395,13 @@ fn remote_and_view_clients_may_not_change_it_or_pair() {
             );
         }
     }
+    assert_eq!(
+        daemon.legacy(r#"{"op":"devices"}"#)["devices"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     // A View device gets no requests at all.
     let mut socket = attach_with(&addr, &addr, &view, &[]);
     socket
@@ -365,7 +428,7 @@ fn remote_and_view_clients_may_not_change_it_or_pair() {
     assert_eq!(status["devices"].as_array().unwrap().len(), 2);
     let code = request(&mut socket, 2, pair);
     assert_eq!(code["ok"], true, "{code}");
-    assert_eq!(config(&daemon).server.remote, Some(RemoteMethod::Loopback));
+    assert_eq!(config(&daemon).server.remote, Some(RemoteMethod::Tailscale));
 }
 
 /// A WebSocket client in Python: upgrade with a device token, then send
@@ -498,4 +561,120 @@ with open(sys.argv[2], "w") as out:
     assert_eq!(local[1]["can_control"], false);
     // Still on.
     assert_eq!(daemon.legacy(r#"{"op":"remote_status"}"#)["enabled"], true);
+}
+
+#[test]
+fn only_perch_serve_keeps_devices_and_may_open_tcp() {
+    // `perch serve` without `[server] listen` must still be able to turn
+    // remote access on; the auto-started daemon never can.
+    assert!(crate::server::opens_devices(false));
+    assert!(!crate::server::opens_devices(true));
+}
+
+#[test]
+fn a_serve_that_applies_and_then_fails_is_still_turned_off() {
+    let daemon = start(None);
+    std::fs::write(dir(&daemon).join("serve-fails"), "").unwrap();
+    let reply = set(&daemon, true, Some("tailscale"));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("applied, then failed"),
+        "{reply}"
+    );
+    // tailscale did apply it, so perch keeps a record of it, and of nothing
+    // it never wrote to config.toml.
+    let target = proxy(&serve_json(&daemon), 443).unwrap().to_owned();
+    let record: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir(&daemon).join("remote-test.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(record["serve"]["target"], target, "{record}");
+    assert_eq!(record["listen"], Value::Null, "{record}");
+    assert_eq!(record["public_url"], Value::Null, "{record}");
+    assert!(!dir(&daemon).join("config.toml").exists());
+    assert_eq!(
+        daemon.legacy(r#"{"op":"remote_status"}"#)["listening"],
+        false
+    );
+
+    std::fs::remove_file(dir(&daemon).join("serve-fails")).unwrap();
+    let off = set(&daemon, false, None);
+    assert_eq!(off["ok"], true, "{off}");
+    assert_eq!(log(&daemon).last().unwrap(), "serve --https=443 off");
+    assert_eq!(proxy(&serve_json(&daemon), 443), None);
+    assert!(!dir(&daemon).join("remote-test.json").exists());
+}
+
+#[test]
+fn serve_is_off_while_the_daemon_is_down_and_back_after_a_restart() {
+    let daemon = start(None);
+    let on = set(&daemon, true, Some("tailscale"));
+    assert_eq!(on["ok"], true, "{on}");
+    let addr = on["listen"].as_str().unwrap().to_owned();
+    let target = format!("http://{addr}");
+    assert_eq!(proxy(&serve_json(&daemon), 443), Some(target.as_str()));
+
+    let mut daemon = daemon;
+    stop(&mut daemon);
+    // Between the stop and the next start nothing points at the port.
+    assert_eq!(proxy(&serve_json(&daemon), 443), None);
+    assert!(log(&daemon).contains(&"serve --https=443 off".to_owned()));
+    let daemon = start_again(daemon);
+    let deadline = Instant::now() + TIMEOUT;
+    while proxy(&serve_json(&daemon), 443) != Some(target.as_str()) {
+        assert!(Instant::now() < deadline, "serve not turned back on");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let status = daemon.legacy(r#"{"op":"remote_status"}"#);
+    assert_eq!(status["enabled"], true, "{status}");
+    assert_eq!(status["listen"], addr.as_str());
+
+    let off = set(&daemon, false, None);
+    assert_eq!(off["ok"], true, "{off}");
+    assert_eq!(proxy(&serve_json(&daemon), 443), None);
+    assert_eq!(config(&daemon).server.listen, None);
+}
+
+#[test]
+fn turning_off_says_what_stays_reachable_and_drops_the_code() {
+    let daemon = start(Some("127.0.0.1:0"));
+    let on = set(&daemon, true, Some("loopback"));
+    let addr = on["listen"].as_str().unwrap().to_owned();
+    let code = daemon.legacy(r#"{"op":"pair","label":"late"}"#);
+    let code = code["code"].as_str().unwrap().to_owned();
+    // tailscale serve set up by hand, pointing at perch.
+    let manual = json!({"TCP": {"443": {"HTTPS": true}},
+        "Web": {"box.example.ts.net:443": {"Handlers": {"/": {"Proxy": format!("http://{addr}")}}}}});
+    std::fs::write(dir(&daemon).join("serve.json"), manual.to_string()).unwrap();
+
+    let off = set(&daemon, false, None);
+    assert_eq!(off["ok"], true, "{off}");
+    assert_eq!(off["enabled"], false);
+    let still: Vec<&str> = off["still_reachable"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|note| note.as_str().unwrap())
+        .collect();
+    assert!(
+        still
+            .iter()
+            .any(|note| note.contains("[server] listen is set in config.toml")),
+        "{off}"
+    );
+    assert!(
+        still
+            .iter()
+            .any(|note| note.contains("set up outside perch")),
+        "{off}"
+    );
+    // The hand-made serve stays.
+    assert_eq!(serve_json(&daemon), manual);
+    assert!(!log(&daemon).iter().any(|line| line.ends_with("off")));
+    // The code issued while on no longer pairs.
+    let (status, reply) = redeem(&addr, &addr, &code);
+    assert_ne!(status, 200, "{reply}");
 }
