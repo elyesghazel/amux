@@ -211,6 +211,7 @@ impl Server {
             agent.set_permission_mode(mode)?;
         }
         agent.spec = spec;
+        agent.memory.drop_candidate();
         let id = agent.id.clone();
         if let Some(store) = self.store.as_mut() {
             store.set_mode(&id, mode);
@@ -664,15 +665,31 @@ impl Server {
     }
 
     pub fn agent_prompt(&mut self, pane: PaneId, text: &str) -> Result<(), String> {
+        self.send_agent_prompt(pane, text, false)
+    }
+
+    pub(super) fn user_agent_prompt(&mut self, pane: PaneId, text: &str) -> Result<(), String> {
+        self.send_agent_prompt(pane, text, true)
+    }
+
+    fn send_agent_prompt(&mut self, pane: PaneId, text: &str, user: bool) -> Result<(), String> {
         self.active_agent_mut(pane)?;
         if text.trim().is_empty() {
             return Err("empty prompt".into());
         }
         self.brief_before_prompt(pane)?;
         self.ensure_running(pane)?;
+        let (context, folder) = if user {
+            self.memory_context(pane, text)
+        } else {
+            Default::default()
+        };
         let agent = self.agent_mut(pane)?;
         let parked = agent.limit.is_some();
-        let event = agent.prompt(text)?;
+        let event = agent.prompt_with_context(text, &context)?;
+        if user {
+            self.memory_track(pane, folder, text);
+        }
         if parked && let Some(store) = self.store.as_mut() {
             // A prompt ends the parking (#31).
             let id = &self.panes[&pane].agent.as_deref().unwrap().id;
@@ -897,7 +914,10 @@ impl Server {
             let result = match typed {
                 Typed::Prompt(text) => match self.typed_answer(pane, &text, outside) {
                     Some(result) => result,
-                    None => self.agent_prompt(pane, &text),
+                    None if !outside => self
+                        .check_in_pane_prompt(pane)
+                        .and_then(|()| self.agent_prompt(pane, &text)),
+                    None => self.user_agent_prompt(pane, &text),
                 },
                 Typed::Interrupt => self.agent_interrupt(pane),
             };
@@ -1091,6 +1111,7 @@ impl Server {
             store.set_session(&agent, session.as_deref());
         }
         self.agent_emit(pane, events.clone());
+        self.memory_finished(pane, &events);
         self.agent_state(pane, &events, before != after || metered);
         if events.iter().any(|e| e["kind"] == "limit") {
             self.auto_fallback(pane);
@@ -1196,6 +1217,7 @@ impl Server {
         if agent.generation != generation {
             return;
         }
+        agent.memory.drop_candidate();
         let (code, stderr) = agent.reap();
         let mut events: Vec<Value> = agent
             .pending

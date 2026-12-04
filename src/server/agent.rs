@@ -422,6 +422,7 @@ pub struct AgentPane {
     pub archived_from: Option<crate::proto::WorkspaceId>,
     pub(super) profile: Option<profiles::Binding>,
     pub(super) profile_meta: Option<AgentProfileMeta>,
+    pub(super) memory: super::memory::ThreadMemory,
 }
 
 impl AgentPane {
@@ -461,6 +462,7 @@ impl AgentPane {
             archived_from: None,
             profile: None,
             profile_meta: None,
+            memory: Default::default(),
         }
     }
 
@@ -583,6 +585,7 @@ impl AgentPane {
                 Ok(())
             });
         }
+        self.memory.folder = super::memory::Folder::at(&dir);
         command.current_dir(dir);
         for name in ["PARENT", "SOCKET", "PANE_TOKEN"] {
             for var in crate::compat::env_names(name) {
@@ -693,27 +696,42 @@ impl AgentPane {
 
     /// Send a user prompt. Returns the event to record.
     pub fn prompt(&mut self, text: &str) -> Result<Value, String> {
+        self.prompt_with_context(text, "")
+    }
+
+    pub(super) fn prompt_with_context(
+        &mut self,
+        text: &str,
+        context: &str,
+    ) -> Result<Value, String> {
         let text = text.trim_end();
         if text.trim().is_empty() {
             return Err("empty prompt".into());
         }
-        if text.len() > MAX_PROMPT {
+        if text.len().saturating_add(context.len()) > MAX_PROMPT {
             return Err(format!("prompt longer than {MAX_PROMPT} bytes"));
         }
         // Trying again on the same provider: the offer to switch goes away,
         // and the parking episode ends (an automatic resume sets it again).
         self.limit = None;
         self.auto_resumed = None;
+        let sent = if context.is_empty() {
+            std::borrow::Cow::Borrowed(text)
+        } else {
+            std::borrow::Cow::Owned(format!("{context}{text}"))
+        };
         if self.spec.provider == "codex" {
-            self.codex_prompt(text)?;
+            self.codex_prompt(&sent)?;
+            self.memory.drop_candidate();
             self.busy = true;
             self.meters.begin_turn(super::agent_panes::now_ms());
             return Ok(json!({"kind": "user", "text": text}));
         }
         self.send(&json!({
             "type": "user",
-            "message": {"role": "user", "content": text},
+            "message": {"role": "user", "content": sent},
         }))?;
+        self.memory.drop_candidate();
         self.busy = true;
         self.meters.begin_turn(super::agent_panes::now_ms());
         Ok(json!({"kind": "user", "text": text}))
@@ -833,6 +851,7 @@ impl AgentPane {
 
     /// Ask the agent to stop its current turn.
     pub fn interrupt(&mut self) -> Result<(), String> {
+        self.memory.drop_candidate();
         if self.spec.provider == "codex" {
             return self.codex_interrupt();
         }
@@ -1230,6 +1249,7 @@ impl AgentPane {
 
     /// Stop the process and every tool it started.
     pub fn kill(&mut self) {
+        self.memory.drop_candidate();
         if let Some(mut proc) = self.proc.take() {
             let pid = proc.child.id() as libc::pid_t;
             unsafe { libc::killpg(pid, libc::SIGTERM) };
@@ -1311,6 +1331,7 @@ impl AgentPane {
             settled: self.links.settled,
             archived: self.links.archived,
             pinned: self.links.pinned,
+            memory_notice: self.memory.notice(),
         }
     }
 }

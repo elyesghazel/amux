@@ -533,6 +533,55 @@ pub struct AgentMeta {
     /// Exempt from automatic archival.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_notice: Option<MemoryNotice>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryMode {
+    #[default]
+    Off,
+    Ask,
+    Automatic,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum MemoryNotice {
+    Offer { id: String, text: String },
+    Saved { id: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum MemoryRequest {
+    List,
+    SetMode {
+        mode: MemoryMode,
+        expect: MemoryMode,
+    },
+    Save {
+        pane: PaneId,
+        id: String,
+    },
+    Dismiss {
+        pane: PaneId,
+        id: String,
+    },
+    Undo {
+        pane: PaneId,
+        id: String,
+    },
+    Edit {
+        id: String,
+        rev: u64,
+        text: String,
+    },
+    Delete {
+        id: String,
+        rev: u64,
+    },
 }
 
 /// A handoff brief (#57). `waiting`: asked for during a turn, sent when the
@@ -1007,6 +1056,8 @@ pub enum Request {
         handle: String,
         text: String,
     },
+    /// Agent memory is only available to attached full-scope clients.
+    Memory(MemoryRequest),
 }
 
 impl Request {

@@ -105,6 +105,7 @@ pub(super) struct Server {
     pub(super) zone: super::cron::Zone,
     /// The search thread, started by the first search (#29).
     pub(super) searcher: Option<super::search::Searcher>,
+    pub(super) memory: super::memory::Memory,
     pub(super) worktree_envs: super::worktree_env::WorktreeEnvironments,
     pub(super) profile_dir: PathBuf,
 }
@@ -151,6 +152,7 @@ impl Server {
             clock: None,
             zone: super::cron::local,
             searcher: None,
+            memory: Default::default(),
             worktree_envs: Default::default(),
             profile_dir: crate::config::config_dir().join("profiles"),
         }
@@ -563,11 +565,7 @@ impl Server {
                     r.height.max(10),
                     r.width.max(20),
                     None,
-                    if place.is_some() {
-                        None
-                    } else {
-                        prompt.as_deref()
-                    },
+                    None,
                 )?;
                 let wi = match place {
                     Some((from, Some(wi))) if self.ws_of(from) == Some(wi) => {
@@ -580,22 +578,23 @@ impl Server {
                 let mut sent = Ok(());
                 if let Some((from, _)) = place {
                     self.continue_link(from, pane);
-                    if let Some(text) = prompt.as_deref() {
-                        sent = self.agent_prompt(pane, text);
-                    }
                 }
-                // The new thread exists and is linked either way: show it,
-                // then say the brief did not go out.
+                if let Some(text) = prompt.as_deref().filter(|text| !text.trim().is_empty()) {
+                    sent = self.user_agent_prompt(pane, text);
+                }
+                // The new thread exists either way: show it before reporting a send failure.
                 self.spawned(pane, wi, true, false);
                 sent.map_err(|e| {
-                    format!("the new thread started, but its brief was not sent: {e}")
+                    format!("the new thread started, but its prompt was not sent: {e}")
                 })?;
             }
             Command::AgentPrompt { pane, text } => {
                 if self.client_in_pane(client) {
                     self.check_in_pane_prompt(pane)?;
+                    self.agent_prompt(pane, &text)?;
+                } else {
+                    self.user_agent_prompt(pane, &text)?;
                 }
-                self.agent_prompt(pane, &text)?
             }
             Command::AgentThread {
                 pane,

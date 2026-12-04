@@ -12,6 +12,7 @@ mod dictation;
 mod files;
 mod handoff;
 mod listen;
+mod memory;
 mod peer;
 mod profiles;
 mod reaper;
@@ -221,7 +222,13 @@ fn serve_at(
     };
     let mut server = Server::new(cfg, events, socket, env, claude);
     match ipc::private_state_dir() {
-        Ok(dir) => server.trust = trust::TrustedFolders::open(trust::TrustedFolders::path(&dir)),
+        Ok(dir) => {
+            server.trust = trust::TrustedFolders::open(trust::TrustedFolders::path(&dir));
+            match memory::Memory::open(dir.join(format!("memory-{}", server.env))) {
+                Ok(memory) => server.memory = memory,
+                Err(error) => eprintln!("perch: agent memory unavailable: {error}"),
+            }
+        }
         Err(error) => {
             eprintln!("perch: no trusted folders, agents load user settings only: {error:#}")
         }
@@ -322,6 +329,19 @@ fn run(
                             },
                         );
                     }
+                }
+                ClientMsg::Request {
+                    id: request,
+                    req: Request::Memory(req),
+                } => {
+                    let result = server.memory_request(id, req);
+                    server.send_to(
+                        id,
+                        ServerMsg::Reply {
+                            id: request,
+                            result: Ok(result),
+                        },
+                    );
                 }
                 ClientMsg::Request {
                     id: request,

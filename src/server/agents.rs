@@ -40,7 +40,8 @@ impl Server {
             | Request::WorktreeInfo { .. }
             | Request::CloseWorkspace { .. }
             | Request::Search(_)
-            | Request::ProfileMention { .. } => (None, None),
+            | Request::ProfileMention { .. }
+            | Request::Memory(_) => (None, None),
         };
         if let Err(e) = self.verify_caller(from, token) {
             return err(e);
@@ -127,6 +128,7 @@ impl Server {
                 }),
                 Err(error) => err(error),
             },
+            Request::Memory(_) => err("agent memory requires an attached client"),
             Request::Presets => {
                 let presets: Vec<Value> = self
                     .cfg
