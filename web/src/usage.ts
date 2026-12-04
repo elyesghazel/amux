@@ -77,7 +77,9 @@ export function agents(n: number): string {
 
 /** What spending one reset will do, for the confirm. */
 export function confirmText(row: UsageRow, name: string): { what: string; left: string } {
-  const resumes = row.paused.length ? ` ${agents(row.paused.length)} paused at the limit resume.` : "";
+  const resumes = row.paused.length
+    ? ` ${agents(row.paused.length)} paused at the limit ${row.paused.length === 1 ? "resumes" : "resume"}.`
+    : "";
   const left = Math.max(0, row.resets - 1);
   return {
     what: `${name}'s limits that a reset covers start over now.${resumes}`,

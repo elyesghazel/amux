@@ -3523,6 +3523,7 @@ button.search-hit:hover {
   box-shadow: var(--shadow);
   color: var(--text);
   text-align: left;
+  white-space: normal;
 }
 .u-pop-h {
   display: flex;
@@ -3685,6 +3686,9 @@ button.search-hit:hover {
 }
 .tray-icons > span:not(.is-on) .logo circle {
   display: none;
+}
+.tray-icons > .is-on .logo circle {
+  fill: var(--need);
 }
 .tray-menu {
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -3988,7 +3992,8 @@ button.mode-chip[aria-expanded="true"] {
 
 /* Remote access (43), devices and the wizard step (47) (#64). */
 .settings .set-main {
-  max-height: 64vh;
+  /* Heading and buttons stay in view: only this part scrolls. */
+  max-height: min(64vh, calc(70vh - 9.5rem));
 }
 .set-g {
   display: grid;

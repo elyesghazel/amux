@@ -45,7 +45,7 @@ test("a window past its reset is not shown, and a parked agent alone gets a row"
 test("the confirm says what is left and that it is final", () => {
   const [row] = usageRows([usage("codex", { resets: 2 })], [parked(1, "codex")], NOW);
   const text = confirmText(row, "Codex");
-  assert.match(text.what, /1 agent paused at the limit resume/);
+  assert.match(text.what, /1 agent paused at the limit resumes\./);
   assert.match(text.left, /1 of 2 free resets left.*can't be undone/);
 });
 
