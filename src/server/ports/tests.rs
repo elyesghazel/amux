@@ -185,7 +185,7 @@ fn responses_get_the_sandbox_and_lose_cookies_and_smuggled_headers() {
     assert!(!lower.contains("clear-site-data"), "{out}");
     assert!(!lower.contains("folded"), "{out}");
     assert!(!lower.contains("x-bad"), "{out}");
-    assert!(out.contains("X-A: 1\r\n"));
+    assert!(!out.contains("X-A"), "unknown headers stay out: {out}");
     assert!(out.contains(&format!("Content-Security-Policy: sandbox {SANDBOX}\r\n")));
     assert!(!SANDBOX.contains("same-origin") && !SANDBOX.contains("top-navigation"));
     assert!(out.contains("Access-Control-Allow-Origin: *\r\n"));
@@ -387,4 +387,68 @@ fn websocket_upgrades_are_tunnelled() {
     assert!(head.contains("Upgrade: websocket\r\n"));
     drop(client);
     proxy.join().unwrap();
+}
+
+#[test]
+fn interim_responses_are_dropped_so_the_final_head_is_rewritten() {
+    let (remote, _dir) = remote();
+    let ports = Ports::default();
+    let (port, _heads) = upstream(|_| {
+        "HTTP/1.1 103 Early Hints\r\nLink: </a.css>\r\n\r\nHTTP/1.1 100 Continue\r\n\r\n\
+         HTTP/1.1 200 OK\r\nSet-Cookie: perch=x; Path=/\r\nNEL: {}\r\nReport-To: {}\r\n\
+         Service-Worker-Allowed: /\r\nContent-Type: text/html\r\n\r\nbody"
+            .into()
+    });
+    let out = proxy(&remote, &ports, &get(&format!("/port/{CAP}/{port}/")));
+    assert!(out.starts_with("HTTP/1.1 200 OK\r\n"), "{out}");
+    assert!(
+        !out.contains("103") && !out.contains("100 Continue"),
+        "{out}"
+    );
+    let lower = out.to_ascii_lowercase();
+    for gone in [
+        "set-cookie",
+        "nel:",
+        "report-to",
+        "service-worker-allowed",
+        "link:",
+    ] {
+        assert!(!lower.contains(gone), "{gone}: {out}");
+    }
+    assert!(out.contains("Content-Security-Policy: sandbox "));
+    assert!(out.ends_with("\r\n\r\nbody"), "{out}");
+}
+
+#[test]
+fn a_head_ending_in_bare_lfs_is_still_rewritten() {
+    let (remote, _dir) = remote();
+    let ports = Ports::default();
+    let (port, _heads) = upstream(|_| {
+        "HTTP/1.1 200 OK\nSet-Cookie: a=b\nContent-Type: text/html\n\n<p>x</p>\r\n\r\n".into()
+    });
+    let out = proxy(&remote, &ports, &get(&format!("/port/{CAP}/{port}/")));
+    assert!(!out.to_ascii_lowercase().contains("set-cookie"), "{out}");
+    assert!(out.contains("Content-Security-Policy: sandbox "), "{out}");
+    assert!(out.contains("<p>x</p>"), "{out}");
+}
+
+#[test]
+fn requests_that_could_smuggle_upstream_are_refused() {
+    let (remote, _dir) = remote();
+    let ports = Ports::default();
+    let (port, heads) = upstream(|_| "HTTP/1.1 200 OK\r\n\r\nx".into());
+    for request in [
+        format!("GET /port/{CAP}/{port}/a\nX: y HTTP/1.1\r\nHost: {HOST}\r\n\r\n"),
+        format!(
+            "GET /port/{CAP}/{port}/ HTTP/1.1\r\nHost: {HOST}\r\nUpgrade: websocket\nX-Evil: 1\r\n\r\n"
+        ),
+        format!(
+            "POST /port/{CAP}/{port}/ HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n"
+        ),
+        format!("G\x01T /port/{CAP}/{port}/ HTTP/1.1\r\nHost: {HOST}\r\n\r\n"),
+    ] {
+        let out = proxy(&remote, &ports, &request);
+        assert!(out.starts_with("HTTP/1.1 400"), "{request:?}: {out}");
+    }
+    assert!(heads.try_recv().is_err());
 }

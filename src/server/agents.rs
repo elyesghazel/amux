@@ -177,7 +177,8 @@ impl Server {
                 let Some(session) = self.panes.get(&pane) else {
                     return err(format!("no pane {pane}"));
                 };
-                let (Some(cap), Some(pid)) = (session.preview.as_ref(), session.pid()) else {
+                let pid = session.pid().filter(|_| session.exited.is_none());
+                let (Some(cap), Some(pid)) = (session.preview.as_ref(), pid) else {
                     return json!({ "ok": true, "base": null, "ports": [] });
                 };
                 json!({

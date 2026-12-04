@@ -43,6 +43,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 60 });
 /// How long a port found listening stays trusted before /proc is read again.
 const LISTEN_CACHE: Duration = Duration::from_secs(2);
+/// Bounds of one listing, which runs on the actor: an agent decides how
+/// many processes and sockets its pane has.
+const MAX_PROCS: usize = 32_768;
+const MAX_MEMBERS: usize = 256;
+const MAX_FDS: usize = 1024;
 /// A plain proxied response that moves no byte this long is dropped.
 const IDLE: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 300 });
 /// Sandbox flags of every proxied document. Never `allow-same-origin` or
@@ -70,25 +75,33 @@ const DROP_REQUEST: &[&str] = &[
     "sec-fetch-site",
 ];
 
-/// Response headers a dev server may not set on the daemon's origin: they
-/// would plant cookies next to the session cookie, wipe the client's storage,
-/// pin the host to HTTPS, or loosen the sandbox and referrer rules below.
-const DROP_RESPONSE: &[&str] = &[
-    "set-cookie",
-    "set-cookie2",
-    "clear-site-data",
-    "strict-transport-security",
-    "alt-svc",
-    "access-control-allow-origin",
-    "access-control-allow-credentials",
-    "referrer-policy",
-    "x-frame-options",
-    "service-worker-allowed",
-    "connection",
-    "keep-alive",
-    "proxy-connection",
-    "upgrade",
-    "refresh",
+/// The only response headers passed on: what a browser needs to read and
+/// cache the body. Anything else could act on the daemon's whole origin
+/// (cookies, `Clear-Site-Data`, `NEL`/`Report-To`, `Service-Worker-Allowed`,
+/// HSTS, client hints, ...), so new headers stay out by default.
+const KEEP_RESPONSE: &[&str] = &[
+    "content-type",
+    "content-length",
+    "content-encoding",
+    "content-language",
+    "content-disposition",
+    "content-range",
+    "accept-ranges",
+    "transfer-encoding",
+    "cache-control",
+    "expires",
+    "pragma",
+    "etag",
+    "last-modified",
+    "vary",
+    "location",
+    "date",
+    "age",
+    "content-security-policy",
+    "x-content-type-options",
+    "sec-websocket-accept",
+    "sec-websocket-protocol",
+    "sec-websocket-extensions",
 ];
 
 /// A new pane's preview capability, also put into its environment.
@@ -135,11 +148,11 @@ pub fn listening(root: u32) -> Vec<Listening> {
         return Vec::new();
     }
     let mut owners: HashMap<u64, u32> = HashMap::new();
-    for pid in &members {
+    for pid in members.iter().take(MAX_MEMBERS) {
         let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
             continue;
         };
-        for fd in fds.flatten() {
+        for fd in fds.flatten().take(MAX_FDS) {
             let Ok(link) = std::fs::read_link(fd.path()) else {
                 continue;
             };
@@ -220,6 +233,7 @@ fn pane_processes(root: u32) -> HashSet<u32> {
     for pid in procs
         .flatten()
         .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+        .take(MAX_PROCS)
     {
         if let Some((_, parent, session)) = super::reaper::proc_stat(pid) {
             if session == root {
@@ -293,7 +307,8 @@ fn connect_addr(addr: SocketAddr) -> Option<SocketAddr> {
             IpAddr::V4(Ipv4Addr::LOCALHOST)
         }
         IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
-            Some(v4) if v4.is_loopback() || v4.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            Some(v4) if v4.is_loopback() => IpAddr::V4(v4),
+            Some(v4) if v4.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
             Some(_) => return None,
             None if ip.is_loopback() || ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
             None => return None,
@@ -437,6 +452,25 @@ pub fn serve(
         return plain(client, 400, "bad request");
     };
     let pairs = parsed.headers();
+    // Nothing that could start another header or request upstream.
+    let control = |text: &str| text.chars().any(|c| c.is_control() && c != '\t');
+    let token = !parsed.method.is_empty() && parsed.method.bytes().all(|b| b.is_ascii_alphabetic());
+    if !token
+        || control(parsed.target)
+        || pairs
+            .iter()
+            .any(|(name, value)| control(name) || control(value))
+    {
+        return plain(client, 400, "bad request");
+    }
+    let has = |wanted: &str| {
+        pairs
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(wanted))
+    };
+    if has("content-length") && has("transfer-encoding") {
+        return plain(client, 400, "Content-Length and Transfer-Encoding together");
+    }
     let host_ok = Head::from_pairs(pairs.iter().copied())
         .ok()
         .is_some_and(|h| remote.check_host(&h).is_ok());
@@ -446,11 +480,11 @@ pub fn serve(
     let Some(target) = parse_target(parsed.target) else {
         return plain(client, 404, "not found");
     };
-    let Some(_permit) = ports.permit() else {
-        return plain(client, 503, "too many preview connections");
-    };
     let Some((pane, root)) = lookup(target.cap) else {
         return plain(client, 404, "no such preview");
+    };
+    let Some(_permit) = ports.permit() else {
+        return plain(client, 503, "too many preview connections");
     };
     let Some(addr) = ports.target(pane, root, target.port) else {
         return plain(
@@ -570,6 +604,22 @@ fn exchange(
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 8192];
     loop {
+        // Interim (1xx) responses other than 101 are dropped: browsers skip
+        // them and would take the next head as it came, unrewritten.
+        while let Some(end) = head_end(&buf) {
+            let found = status(&buf[..end]);
+            if matches!(found, Some(100..=199)) && found != Some(101) {
+                buf.drain(..end);
+                continue;
+            }
+            let extra = buf.split_off(end);
+            upstream.set_read_timeout(None)?;
+            upstream.set_write_timeout(None)?;
+            return Ok((upstream, buf, extra));
+        }
+        if buf.len() > MAX_RESPONSE_HEAD {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
@@ -579,22 +629,20 @@ fn exchange(
         if n == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
-        let from = buf.len().saturating_sub(3);
         buf.extend_from_slice(&chunk[..n]);
-        if let Some(end) = buf[from..]
-            .windows(4)
-            .position(|w| w == b"\r\n\r\n")
-            .map(|at| from + at + 4)
-        {
-            let extra = buf.split_off(end);
-            upstream.set_read_timeout(None)?;
-            upstream.set_write_timeout(None)?;
-            return Ok((upstream, buf, extra));
-        }
-        if buf.len() > MAX_RESPONSE_HEAD {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
     }
+}
+
+/// Where a response head ends: the first empty line, which browsers also
+/// accept as a bare LF.
+fn head_end(buf: &[u8]) -> Option<usize> {
+    let crlf = buf
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|at| at + 4);
+    let lf = buf.windows(2).position(|w| w == b"\n\n").map(|at| at + 2);
+    let lfcr = buf.windows(3).position(|w| w == b"\n\r\n").map(|at| at + 3);
+    [crlf, lf, lfcr].into_iter().flatten().min()
 }
 
 fn status(response: &[u8]) -> Option<u16> {
@@ -646,7 +694,7 @@ fn rewrite_response(response: &[u8], prefix: &str, mode: Mode, switched: bool) -
             continue;
         }
         let lower = name.trim().to_ascii_lowercase();
-        if DROP_RESPONSE.contains(&lower.as_str()) {
+        if !KEEP_RESPONSE.contains(&lower.as_str()) {
             continue;
         }
         if lower == "location" {

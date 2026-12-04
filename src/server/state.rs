@@ -783,7 +783,6 @@ impl Server {
         }
     }
 
-    /// Close every connection of a revoked device.
     /// The pane of a port preview capability and its first process (#47).
     pub fn preview_target(&self, cap: &str) -> Option<(PaneId, u32)> {
         self.panes.iter().find_map(|(id, pane)| {
@@ -791,7 +790,11 @@ impl Server {
                 .preview
                 .as_ref()
                 .is_some_and(|own| super::ports::matches(own, cap));
-            cap_ok.then(|| pane.pid().map(|pid| (*id, pid))).flatten()
+            // An exited pane's pid may belong to another process by now.
+            let live = pane.exited.is_none();
+            (cap_ok && live)
+                .then(|| pane.pid().map(|pid| (*id, pid)))
+                .flatten()
         })
     }
 
@@ -811,6 +814,7 @@ impl Server {
         self.clients.get(&id)?.device().map(str::to_owned)
     }
 
+    /// Close every connection of a revoked device.
     pub fn drop_device(&mut self, device: &str) {
         self.rotate_previews();
         if let Err(error) = self.push.forget_device(device) {
