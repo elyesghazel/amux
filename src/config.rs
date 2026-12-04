@@ -36,6 +36,7 @@ pub struct Config {
     pub schedules: ScheduleConfig,
     pub watchers: WatcherConfig,
     pub server: ServerConfig,
+    pub connector: ConnectorConfig,
     pub dictation: DictationConfig,
     pub worktrees: WorktreesConfig,
     pub theme: Theme,
@@ -80,6 +81,23 @@ impl Default for ScheduleConfig {
             missed_grace_secs: 3600,
         }
     }
+}
+
+/// The remote connector (#39): MCP over HTTP for Claude web or ChatGPT. Only
+/// `perch serve` opens it. Read at daemon start.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConnectorConfig {
+    /// Its own loopback listener, e.g. "127.0.0.1:7879". Off when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listen: Option<String>,
+    /// The https URL clients reach it under.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_url: Option<String>,
+    /// Hosts a sign-in may return to, besides claude.ai, claude.com and
+    /// chatgpt.com.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub redirect_hosts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -447,6 +465,7 @@ impl Default for Config {
             schedules: ScheduleConfig::default(),
             watchers: WatcherConfig::default(),
             server: ServerConfig::default(),
+            connector: ConnectorConfig::default(),
             dictation: DictationConfig::default(),
             worktrees: WorktreesConfig::default(),
             theme: Theme::default(),

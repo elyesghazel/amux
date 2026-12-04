@@ -6,6 +6,9 @@ mod agent_panes;
 mod agents;
 mod claude;
 mod client;
+// Not wired into the daemon yet (#39).
+#[allow(dead_code)]
+mod connector;
 mod continuation;
 mod cron;
 mod dictation;
