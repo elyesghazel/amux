@@ -4,9 +4,9 @@ name: desktop
 on:
   push:
     branches: [main]
-    paths: ["desktop/**", "assets/icon-*.png", ".github/workflows/desktop.yml"]
+    paths: ["desktop/**", "src/protocol_version.rs", "assets/icon-*.png", ".github/workflows/desktop.yml"]
   pull_request:
-    paths: ["desktop/**", "assets/icon-*.png", ".github/workflows/desktop.yml"]
+    paths: ["desktop/**", "src/protocol_version.rs", "assets/icon-*.png", ".github/workflows/desktop.yml"]
 permissions:
   contents: read
 jobs:

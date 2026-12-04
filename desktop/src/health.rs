@@ -5,12 +5,20 @@ use std::time::{Duration, Instant};
 use tauri::Url;
 use ureq::tls::{RootCerts, TlsConfig};
 
+use crate::protocol_version::PROTOCOL_HEADER;
+
+#[derive(Debug)]
+pub struct Probe {
+    pub ms: u32,
+    pub protocol: Option<u32>,
+}
+
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The round trip in milliseconds, or why the daemon can't be reached. The
 /// request carries no token, cookie, query or fragment, follows no redirect
 /// and its body is never read.
-pub fn probe(url: &Url) -> Result<u32, String> {
+pub fn probe(url: &Url) -> Result<Probe, String> {
     let mut root = url.clone();
     root.set_path("/");
     root.set_query(None);
@@ -38,7 +46,21 @@ pub fn probe(url: &Url) -> Result<u32, String> {
     if status >= 500 {
         return Err(format!("the server answered HTTP {status}"));
     }
-    Ok(ms)
+    // A redirect or error from a proxy says nothing about the daemon version.
+    let protocol = response
+        .status()
+        .is_success()
+        .then(|| {
+            response
+                .headers()
+                .get(PROTOCOL_HEADER)?
+                .to_str()
+                .ok()?
+                .parse()
+                .ok()
+        })
+        .flatten();
+    Ok(Probe { ms, protocol })
 }
 
 #[cfg(test)]
@@ -50,10 +72,11 @@ mod tests {
     use super::*;
 
     /// Serve one request with `answer`; returns the URL and the request.
-    fn once(answer: &'static str) -> (Url, thread::JoinHandle<String>) {
+    fn once(answer: impl Into<String>) -> (Url, thread::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let url = format!("http://127.0.0.1:{port}/deep?x=1#pair=SECRET");
+        let answer = answer.into();
         let seen = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = Vec::new();
@@ -72,11 +95,30 @@ mod tests {
     #[test]
     fn a_daemon_that_answers_is_online() {
         let (url, seen) = once("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
-        assert!(probe(&url).unwrap() >= 1);
+        let probe = probe(&url).unwrap();
+        assert!(probe.ms >= 1);
+        assert_eq!(probe.protocol, None);
         let request = seen.join().unwrap();
         assert!(request.starts_with("GET / HTTP/1.1\r\n"), "{request}");
         assert!(!request.contains("SECRET"), "{request}");
         assert!(!request.to_lowercase().contains("cookie"), "{request}");
+    }
+
+    #[test]
+    fn only_a_successful_response_with_a_numeric_version_reports_a_protocol() {
+        for (status, header, protocol) in [
+            ("200 OK", "3", Some(3)),
+            ("200 OK", "garbled", None),
+            ("302 Found", "3", None),
+            ("403 Forbidden", "3", None),
+        ] {
+            let response = format!(
+                "HTTP/1.1 {status}\r\n{PROTOCOL_HEADER}: {header}\r\nContent-Length: 0\r\n\r\n"
+            );
+            let (url, seen) = once(response);
+            assert_eq!(probe(&url).unwrap().protocol, protocol);
+            seen.join().unwrap();
+        }
     }
 
     #[test]

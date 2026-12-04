@@ -21,8 +21,9 @@ use tauri::ipc::CapabilityBuilder;
 use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
+use crate::protocol_version::PROTOCOL_VERSION;
 use crate::target::{self, BrowserLimit, Catalog, Target};
-use crate::{health, notify, tray};
+use crate::{health, notify, tray, update};
 
 /// The scheme of the app's own pages.
 pub const SCHEME: &str = "perch-shell";
@@ -48,13 +49,13 @@ struct Health {
 }
 
 impl Health {
-    fn record(&mut self, result: &Result<u32, String>, now: Instant, unix: u64) {
+    fn record(&mut self, result: &Result<health::Probe, String>, now: Instant, unix: u64) {
         self.checked = Some(now);
         self.checking = false;
         match result {
-            Ok(ms) => {
+            Ok(probe) => {
                 self.online = Some(true);
-                self.ms = Some(*ms);
+                self.ms = Some(probe.ms);
                 self.since = None;
                 self.error.clear();
             }
@@ -80,6 +81,7 @@ impl Health {
 enum Page {
     Connecting(usize),
     Unreachable(usize, String),
+    Incompatible(usize, u32),
     Choose(String),
 }
 
@@ -87,6 +89,19 @@ enum Page {
 enum Content {
     Daemon(usize),
     Page(Page),
+}
+
+impl Content {
+    fn after_probe(at: usize, result: Result<health::Probe, String>) -> Self {
+        match result {
+            Ok(health::Probe {
+                protocol: Some(version),
+                ..
+            }) if version != PROTOCOL_VERSION => Self::Page(Page::Incompatible(at, version)),
+            Ok(_) => Self::Daemon(at),
+            Err(error) => Self::Page(Page::Unreachable(at, error)),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -169,7 +184,9 @@ impl Shell {
     fn current(&self, state: &State) -> Option<usize> {
         match &state.window.as_ref()?.1 {
             Content::Daemon(at) => Some(*at),
-            Content::Page(Page::Connecting(at) | Page::Unreachable(at, _)) => Some(*at),
+            Content::Page(
+                Page::Connecting(at) | Page::Unreachable(at, _) | Page::Incompatible(at, _),
+            ) => Some(*at),
             Content::Page(Page::Choose(_)) => None,
         }
     }
@@ -328,10 +345,7 @@ fn connect(app: &AppHandle, at: usize, by: By) -> Result<()> {
                 }
                 state.user_pending = false;
             }
-            let content = match result {
-                Ok(_) => Content::Daemon(at),
-                Err(e) => Content::Page(Page::Unreachable(at, e)),
-            };
+            let content = Content::after_probe(at, result);
             if let Err(e) = open(&handle, content, by) {
                 eprintln!("perch-desktop: can't open a window: {e:#}");
             }
@@ -518,6 +532,7 @@ fn build(
         }
         Content::Page(_) => {
             let handle = app.clone();
+            let page_label = label.to_owned();
             WebviewWindowBuilder::new(app, label, WebviewUrl::CustomProtocol(PAGE.parse()?))
                 .title("perch")
                 .on_navigation(move |url| match page_link(url) {
@@ -531,6 +546,21 @@ fn build(
                         }
                         false
                     }
+                    Some(Link::Update) => {
+                        let app = handle.clone();
+                        let label = page_label.clone();
+                        let _ = handle.run_on_main_thread(move || {
+                            let shown = matches!(
+                                &app.state::<Shell>().state().window,
+                                Some((shown, Content::Page(Page::Incompatible(_, version))))
+                                    if shown == &label && *version > PROTOCOL_VERSION
+                            );
+                            if shown {
+                                update::check(&app, true);
+                            }
+                        });
+                        false
+                    }
                     None => false,
                 })
                 .on_new_window(|_, _| NewWindowResponse::Deny)
@@ -541,6 +571,8 @@ fn build(
         .focused(focus)
         .inner_size(1280.0, 800.0)
         .min_inner_size(360.0, 480.0)
+        // Let the page handle perch shortcuts before WebView2's own actions.
+        .browser_accelerator_keys(false)
         .on_download(|_, _| false)
         .build()?;
     if matches!(content, Content::Daemon(_)) {
@@ -704,6 +736,7 @@ fn page_may_switch(last: &mut Option<Instant>, now: Instant) -> bool {
 enum Link {
     Page,
     Go(String),
+    Update,
 }
 
 fn page_link(url: &Url) -> Option<Link> {
@@ -715,6 +748,7 @@ fn page_link(url: &Url) -> Option<Link> {
     }
     match url.path() {
         "" | "/" => Some(Link::Page),
+        "/update" => Some(Link::Update),
         path => {
             // Encoded by `link`: a name may hold spaces and brackets (`--url`).
             let hex = path.strip_prefix("/go/")?;
@@ -760,7 +794,7 @@ a:hover,a:focus-visible{border-color:var(--need)}
 span{color:var(--dim);overflow-wrap:anywhere}";
 
 /// The app's own page: no script, only links the window turns into switches.
-fn render(targets: &[Target], page: &Page) -> String {
+fn render(targets: &[Target], page: &Page, updates: bool) -> String {
     let named = |at: usize| escape(&targets[at].name);
     let address = |at: usize| match &targets[at].url {
         Ok(url) => {
@@ -785,13 +819,35 @@ fn render(targets: &[Target], page: &Page) -> String {
             ],
             Some(*at),
         ),
+        Page::Incompatible(at, version) => (
+            if *version > PROTOCOL_VERSION {
+                "Update perch desktop".to_string()
+            } else {
+                "Update the perch daemon".to_string()
+            },
+            vec![
+                format!(
+                    "{} uses protocol {version}. This desktop app uses protocol {PROTOCOL_VERSION}.",
+                    named(*at)
+                ),
+                if *version > PROTOCOL_VERSION {
+                    "Install a newer version of perch desktop, then reconnect.".to_string()
+                } else {
+                    "Update the daemon for this environment, then try again.".to_string()
+                },
+            ],
+            Some(*at),
+        ),
         Page::Choose(why) => ("Choose an environment".to_string(), vec![escape(why)], None),
     };
     let skip = match page {
-        Page::Connecting(at) | Page::Unreachable(at, _) => Some(*at),
+        Page::Connecting(at) | Page::Unreachable(at, _) | Page::Incompatible(at, _) => Some(*at),
         Page::Choose(_) => None,
     };
     let mut items = String::new();
+    if updates && matches!(page, Page::Incompatible(_, version) if *version > PROTOCOL_VERSION) {
+        items.push_str("<li><a href=\"/update\"><b>Check for desktop updates</b></a></li>");
+    }
     if let Some(at) = retry {
         items.push_str(&format!(
             "<li><a href=\"{}\"><b>Try again</b><span>{}</span></a></li>",
@@ -832,7 +888,7 @@ pub fn serve(app: &AppHandle, label: &str, request: &Request<Vec<u8>>) -> Respon
         let state = shell.state();
         match &state.window {
             Some((l, Content::Page(page))) if l == label && request.uri().path() == "/" => {
-                Some(render(&shell.targets, page))
+                Some(render(&shell.targets, page, update::available(app)))
             }
             _ => None,
         }
@@ -940,7 +996,14 @@ mod tests {
         assert_eq!(health.error, "timeout");
         assert!(!health.stale(now));
         assert!(health.stale(now + FRESH));
-        health.record(&Ok(7), now, 300);
+        health.record(
+            &Ok(health::Probe {
+                ms: 7,
+                protocol: None,
+            }),
+            now,
+            300,
+        );
         assert_eq!(
             (health.online, health.ms, health.since),
             (Some(true), Some(7), None)
@@ -994,6 +1057,12 @@ mod tests {
     fn only_the_apps_own_links_switch() {
         let at = |s: &str| page_link(&s.parse().unwrap());
         assert_eq!(at("perch-shell://localhost/"), Some(Link::Page));
+        assert_eq!(at("perch-shell://localhost/update"), Some(Link::Update));
+        assert_eq!(
+            at("http://perch-shell.localhost/update"),
+            Some(Link::Update)
+        );
+        assert_eq!(at("https://example.net/update"), None);
         for name in ["vps", "127.0.0.1", "localhost (2)", "[::1]"] {
             let url: Url = PAGE.parse::<Url>().unwrap().join(&link(name)).unwrap();
             assert_eq!(page_link(&url), Some(Link::Go(name.to_string())), "{url}");
@@ -1017,6 +1086,42 @@ mod tests {
     }
 
     #[test]
+    fn a_mismatch_has_its_own_page_with_retry_and_other_environments() {
+        let targets = [
+            target("vps", "https://vps.example.net/#pair=SECRET"),
+            target("pc", "http://127.0.0.1:7878"),
+        ];
+        for (version, title) in [
+            (PROTOCOL_VERSION + 1, "Update perch desktop"),
+            (PROTOCOL_VERSION - 1, "Update the perch daemon"),
+        ] {
+            let probe = Ok(health::Probe {
+                ms: 5,
+                protocol: Some(version),
+            });
+            let Content::Page(page) = Content::after_probe(0, probe) else {
+                panic!("an incompatible daemon got a remote webview");
+            };
+            let html = render(&targets, &page, true);
+            assert_eq!(
+                html.contains("Check for desktop updates"),
+                version > PROTOCOL_VERSION
+            );
+            assert!(!render(&targets, &page, false).contains("Check for desktop updates"));
+            assert!(html.contains(title));
+            assert!(html.contains(&format!("vps uses protocol {version}")));
+            assert!(html.contains("Try again"));
+            assert!(html.contains(&link("pc")));
+            assert!(!html.contains("<script"));
+            assert!(!html.contains("SECRET"));
+        }
+        for protocol in [Some(PROTOCOL_VERSION), None] {
+            let probe = Ok(health::Probe { ms: 5, protocol });
+            assert_eq!(Content::after_probe(0, probe), Content::Daemon(0));
+        }
+    }
+
+    #[test]
     fn the_unreachable_page_says_so_and_runs_nothing() {
         let targets = [
             target("vps", "https://vps.example.net/#pair=SECRET"),
@@ -1025,6 +1130,7 @@ mod tests {
         let html = render(
             &targets,
             &Page::Unreachable(0, "<script>alert(1)</script>".into()),
+            false,
         );
         assert!(html.contains("Can't reach vps"));
         assert!(html.contains("Nothing else was opened"));
@@ -1032,7 +1138,11 @@ mod tests {
         assert!(html.contains(&format!("href=\"{}\"", link("pc"))));
         assert!(!html.contains("<script"), "{html}");
         assert!(!html.contains("SECRET"), "{html}");
-        let choose = render(&targets, &Page::Choose("There is no `default`".into()));
+        let choose = render(
+            &targets,
+            &Page::Choose("There is no `default`".into()),
+            false,
+        );
         assert!(choose.contains("Choose an environment"));
     }
 }

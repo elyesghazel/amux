@@ -275,8 +275,8 @@ is up to that engine.
 ### Desktop app
 
 `desktop/` is a Tauri 2 window onto that same web client. It doesn't bundle
-the web UI: it opens the URL of a daemon, local or remote, so app and daemon
-never drift apart. It is its own Cargo workspace, so a `cargo build` at the
+the web UI. It opens the URL of a daemon, local or remote, and uses the UI
+served there. It is its own Cargo workspace, so a `cargo build` at the
 repository root never builds it.
 
 Dictation records through the webview. On Linux, WebKitGTK does that with
@@ -315,6 +315,39 @@ its `url` is used the first time the app opens it. Every daemon keeps its login
 in a cookie store of its own, so none sees or overwrites another's (macOS needs
 version 14 for that; after an update the app may ask to pair once more). New environments are added in the file; restart the app to
 pick them up.
+
+**Desktop shortcuts.** `Ctrl+T` opens the new-thread composer, `Ctrl+Tab`
+moves to the next workspace (`Ctrl+Shift+Tab` goes back) and `Ctrl+W` opens
+the close confirmation when viewing a workspace.
+
+**Updates.** A daemon that advertises a different protocol opens a desktop
+page with the required update and a way to retry or choose another
+environment. When the daemon needs a newer desktop app, signed builds can
+check again from that page. Signed builds also check at startup and ask
+before installing. Update a standalone Linux binary or distro package
+through its usual installer.
+
+To enable auto-update when packaging the desktop app, merge an overlay with
+`cargo tauri build --config desktop-update.json` in `desktop/`:
+
+```json
+{
+  "bundle": { "createUpdaterArtifacts": true },
+  "plugins": {
+    "updater": {
+      "pubkey": "RELEASE_SIGNING_PUBLIC_KEY",
+      "endpoints": ["https://downloads.example.net/perch/latest.json"]
+    }
+  }
+}
+```
+
+Sign the artifacts with `TAURI_SIGNING_PRIVATE_KEY` and use a Tauri CLI that
+includes the package version in the signature's trusted comment. Publish
+the matching platform entries in the Tauri update manifest. The feed and
+any redirected downloads must use HTTPS. The desktop app accepts newer,
+version-signed artifacts for the configured public key. Linux auto-update
+runs from an AppImage.
 
 The window runs the page on the daemon's own origin, so pairing works as in a
 browser tab (the device token goes into the daemon's HttpOnly cookie) and the

@@ -1015,6 +1015,14 @@ The TUI keeps working after each step.
    there). A `#pair=` code is dropped from later windows once a page has loaded with it.
    The configured daemons are trusted to the
    extent that any of them can move the window to another one.
+   Desktop updates (#25): after the usual static Host/Origin checks, the daemon advertises its wire
+   version in the index response as `Perch-Protocol-Version`. The desktop's existing credential-free
+   probe reads it from a successful response. A mismatch shows the app's own page with retry and
+   environment choices. A daemon without the header still opens normally. The header only selects
+   the page and never supplies an update URL. Signed desktop packages check their compiled-in feed
+   at startup and, from an upgrade page, on request. The shell checks over HTTPS off the window
+   thread, asks with a native dialog, and verifies the artifact and signed version with the
+   compiled-in key before installing. The remote page has no updater or dialog capability.
    Check: the Windows laptop pairs and attaches to the VPS.
 
 ## 7. Risks

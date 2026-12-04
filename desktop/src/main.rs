@@ -14,9 +14,12 @@
 
 mod health;
 mod notify;
+#[path = "../../src/protocol_version.rs"]
+mod protocol_version;
 mod shell;
 mod target;
 mod tray;
+mod update;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -36,6 +39,9 @@ fn main() {
     }
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(update::Updater::default())
         .manage(shell::Shell::new(catalog.targets.clone()))
         .manage(notify::Notifier::new())
         .register_uri_scheme_protocol(shell::SCHEME, |context, request| {
@@ -64,6 +70,7 @@ fn main() {
                 granted,
             };
             shell::start(app.handle(), catalog.start.clone(), offer)?;
+            update::check(app.handle(), false);
             Ok(())
         })
         .run(tauri::generate_context!())

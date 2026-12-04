@@ -28,6 +28,8 @@ dirs = "6"
 open = "5"
 serde = { version = "1", features = ["derive"] }
 tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-updater = "2"
 toml = "0.8"
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 
