@@ -1532,7 +1532,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
     onNewRoom: () => void newRoom(),
     watch: watchers || schedules
       ? {
-          rows: watchRows(watchers, schedules, now),
+          rows: watchRows(watchers, schedules, now * 1000),
           selected: detail,
           onOpen: (row) => showWatchers({ kind: row.kind, id: row.id }),
           onNew: () => newWatch("form"),

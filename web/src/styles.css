@@ -5676,10 +5676,11 @@ button.mode-chip[aria-expanded="true"] {
   font: inherit;
 }
 
-.watchers {
-  margin-block: 1.25rem 0;
-  padding-top: 1rem;
-  border-top: 1px solid var(--line);
+/* Above the schedules (#99); alone in a watcher's detail. */
+.watchers:not(:last-child) {
+  margin-bottom: 1.25rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--line);
 }
 .watcher-bar {
   flex-wrap: wrap;
@@ -6722,6 +6723,17 @@ input[type="radio"] {
 .sidebar .group-h {
   flex: none;
 }
+/* The list's heading stays while it scrolls. */
+.side-scroll {
+  margin-top: 1rem;
+}
+.side-scroll > .group-h {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin-top: 0;
+  background: var(--chrome);
+}
 .sidebar .group-h h2 {
   margin: 0;
   font: inherit;
@@ -6903,6 +6915,14 @@ input[type="radio"] {
 }
 .phone-agents .search kbd {
   display: none;
+}
+.phone-agents .side-scroll {
+  margin-top: 0;
+}
+.phone-agents .side-scroll > .group-h {
+  position: static;
+  margin-top: 1rem;
+  background: none;
 }
 .phone-agents .side-add {
   width: 2.25rem;
