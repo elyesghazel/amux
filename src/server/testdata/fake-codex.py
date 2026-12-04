@@ -27,7 +27,7 @@ def record(entry):
             f.write(json.dumps(entry) + "\n")
 
 record({"argv": args})
-record({"env": {k: v for k, v in os.environ.items() if k.startswith(("PERCH", "AMUX"))}
+record({"env": {k: v for k, v in os.environ.items() if k.startswith(("PERCH", "AMUX", "FAKE_MCP"))}
         | {"PID": str(os.getpid()), "SID": str(os.getsid(0))}})
 if args[:1] != ["app-server"]:
     sys.exit("usage: fake-codex app-server [-c key=value]")

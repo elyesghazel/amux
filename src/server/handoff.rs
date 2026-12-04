@@ -481,7 +481,14 @@ impl Server {
         let parent = self.panes[&pane].parent;
         let env = self.agent_env(pane, parent);
         let events = self.events.clone();
+        let mcp = self.mcp_launch(
+            self.panes[&pane]
+                .agent
+                .as_deref()
+                .ok_or("not an agent pane")?,
+        )?;
         let agent = self.agent_mut(pane)?;
+        agent.mcp = mcp;
         if let Err(error) = agent.start(pane, &env, events) {
             // Back to the old provider, stopped: the next prompt resumes it.
             let (preset, spec, session, parked, limit) = before;

@@ -51,7 +51,39 @@ pub struct Config {
     pub chats: ChatsConfig,
     pub theme: Theme,
     pub presets: Vec<Preset>,
+    /// MCP servers handed to Claude and Codex agent panes (#84).
+    pub mcp: Vec<McpServer>,
+    pub skills: SkillsConfig,
     pub keys: Keys,
+}
+
+/// One `[[mcp]]` server (#84): a command (stdio) or a URL (streamable HTTP).
+/// `env` and `headers` hold secrets: write-only, never sent to a client.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpServer {
+    pub name: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub command: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    /// Folders it is used in (and below); empty = every folder.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
+}
+
+/// `[skills]` (#84): skills left out of the composer's slash menu.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SkillsConfig {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<String>,
 }
 
 /// `[watchers]` (#30).
@@ -515,6 +547,18 @@ impl Default for Keys {
     }
 }
 
+impl Config {
+    /// Whether config.toml holds a secret, so it must stay private (0600).
+    pub fn has_secrets(&self) -> bool {
+        self.notify.ntfy_token.is_some()
+            || self.presets.iter().any(|p| !p.env.is_empty())
+            || self
+                .mcp
+                .iter()
+                .any(|m| !m.env.is_empty() || !m.headers.is_empty())
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config {
@@ -539,6 +583,8 @@ impl Default for Config {
             worktrees: WorktreesConfig::default(),
             chats: ChatsConfig::default(),
             theme: Theme::default(),
+            mcp: Vec::new(),
+            skills: SkillsConfig::default(),
             presets: vec![
                 Preset {
                     name: "shell".into(),

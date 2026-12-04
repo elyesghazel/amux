@@ -495,6 +495,9 @@ pub struct AgentPane {
     /// Flags perch adds to every Claude process of this pane: the limits of
     /// a watcher run (#30).
     pub run_args: Vec<String>,
+    /// The MCP servers of the running process (#84); its config file lives
+    /// as long as this does. Never stored.
+    pub mcp: super::mcp_servers::McpLaunch,
     /// Continued in / continued from another thread (#57).
     pub links: Links,
     /// Workspace to rejoin if it still exists in this daemon.
@@ -548,6 +551,7 @@ impl AgentPane {
             brief: None,
             continue_at: None,
             run_args: Vec::new(),
+            mcp: Default::default(),
             links: Links::default(),
             archived_from: None,
             profile: None,
@@ -648,6 +652,7 @@ impl AgentPane {
         if self.spec.provider == "claude" {
             argv.extend(self.run_args.iter().cloned());
         }
+        argv.extend(self.mcp.args.iter().cloned());
         let profile_session = if let Some((profile, _)) = profile {
             profile.validate_program(&self.spec.program)?;
             match &self.session_id {
@@ -690,7 +695,7 @@ impl AgentPane {
                 command.env_remove(var);
             }
         }
-        for (key, value) in self.spec.env.iter().chain(env) {
+        for (key, value) in self.mcp.env.iter().chain(&self.spec.env).chain(env) {
             command.env(key, value);
         }
         // Its own session: the orphan reaper must leave it to `reap`.

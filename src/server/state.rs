@@ -975,6 +975,10 @@ impl Server {
         // off or added since), so only the settings it edits are taken.
         let mut cfg = cfg;
         cfg.presets = self.cfg.presets.clone();
+        // So do MCP servers and hidden skills (#84): a client never has the
+        // secret values to send back.
+        cfg.mcp = self.cfg.mcp.clone();
+        cfg.skills = self.cfg.skills.clone();
         self.update_config(cfg);
     }
 
@@ -983,6 +987,8 @@ impl Server {
         self.cfg.schedules = cfg.schedules;
         self.cfg.rings = cfg.rings;
         self.cfg.presets = cfg.presets;
+        self.cfg.mcp = cfg.mcp;
+        self.cfg.skills = cfg.skills;
         self.cfg.default_preset = cfg.default_preset;
         self.cfg.scrollback = cfg.scrollback;
         self.cfg.close_on_clean_exit = cfg.close_on_clean_exit;

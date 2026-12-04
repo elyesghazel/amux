@@ -800,9 +800,7 @@ impl Server {
                 preset.env.remove("OPENCODE_CONFIG");
             }
         }
-        let private = cfg.presets.iter().any(|p| !p.env.is_empty());
-        let private = private || cfg.notify.ntfy_token.is_some();
-        cfg.save_to_mode(&self.config_file, private)?;
+        cfg.save_to_mode(&self.config_file, cfg.has_secrets())?;
         self.update_config(cfg);
         Ok(())
     }

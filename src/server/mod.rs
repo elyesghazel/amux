@@ -16,6 +16,7 @@ mod files;
 mod handoff;
 mod install;
 mod listen;
+mod mcp_servers;
 mod memory;
 mod peer;
 mod ports;

@@ -63,6 +63,10 @@ impl Server {
             | Request::Providers
             | Request::ProviderSet { .. }
             | Request::ProviderAccountAdd { .. }
+            | Request::Mcp
+            | Request::McpSet { .. }
+            | Request::McpRemove { .. }
+            | Request::SkillSet { .. }
             | Request::ProviderSuggest
             | Request::ProviderInstall { .. }
             | Request::DictationSetup
@@ -240,6 +244,19 @@ impl Server {
                 err("installing providers requires an attached client")
             }
             Request::ProviderSet { preset, change } => match self.provider_set(&preset, change) {
+                Ok(()) => json!({ "ok": true }),
+                Err(e) => err(format!("{e:#}")),
+            },
+            Request::Mcp => self.mcp_status(),
+            Request::McpSet { name, change } => match self.mcp_set(&name, change) {
+                Ok(()) => json!({ "ok": true }),
+                Err(e) => err(format!("{e:#}")),
+            },
+            Request::McpRemove { name } => match self.mcp_remove(&name) {
+                Ok(()) => json!({ "ok": true }),
+                Err(e) => err(format!("{e:#}")),
+            },
+            Request::SkillSet { name, hidden } => match self.skill_set(&name, hidden) {
                 Ok(()) => json!({ "ok": true }),
                 Err(e) => err(format!("{e:#}")),
             },

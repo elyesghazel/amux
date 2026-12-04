@@ -258,8 +258,7 @@ impl Server {
     }
 
     pub(super) fn write_config_file(&self, cfg: &Config) -> Result<()> {
-        let private = cfg.notify.ntfy_token.is_some();
-        cfg.save_to_mode(&self.config_file, private)
+        cfg.save_to_mode(&self.config_file, cfg.has_secrets())
             .with_context(|| format!("writing {}", self.config_file.display()))
     }
 

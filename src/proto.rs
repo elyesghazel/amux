@@ -1448,6 +1448,49 @@ pub enum Request {
         #[serde(default)]
         query: String,
     },
+    /// The MCP servers handed to agents and the skills on this machine
+    /// (#84). Secret values never come back, only their names. Attached
+    /// clients only; refused inside a pane.
+    Mcp,
+    /// Add MCP server `name`, or change it, in config.toml (#84).
+    McpSet {
+        name: String,
+        #[serde(flatten)]
+        change: McpChange,
+    },
+    McpRemove {
+        name: String,
+    },
+    /// Hide skill `name` from the composer's slash menu, or show it (#84).
+    SkillSet {
+        name: String,
+        hidden: bool,
+    },
+}
+
+/// What `McpSet` changes; a field left out stays as it is. A new server
+/// needs `command` or `url`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct McpChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Vec<String>>,
+    /// "" switches the server back to a command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects: Option<Vec<std::path::PathBuf>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Write-only, never sent back.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env_set: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_remove: Vec<String>,
+    /// Write-only, never sent back.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub header_set: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub header_remove: Vec<String>,
 }
 
 /// What `ProviderSet` changes; a field left out stays as it is.
@@ -1487,6 +1530,10 @@ impl Request {
                 | Request::Providers
                 | Request::ProviderSet { .. }
                 | Request::ProviderAccountAdd { .. }
+                | Request::Mcp
+                | Request::McpSet { .. }
+                | Request::McpRemove { .. }
+                | Request::SkillSet { .. }
                 | Request::ProviderSuggest
                 | Request::ProviderInstall { .. }
                 | Request::DictationSetup

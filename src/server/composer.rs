@@ -210,7 +210,11 @@ impl Server {
         json!({
             "ok": true,
             "provider": agent.spec.provider,
-            "commands": agent.commands,
+            "commands": agent
+                .commands
+                .iter()
+                .filter(|c| !self.skill_hidden(&c.name))
+                .collect::<Vec<_>>(),
         })
     }
 

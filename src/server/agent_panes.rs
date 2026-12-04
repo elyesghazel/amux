@@ -417,6 +417,7 @@ impl Server {
         let mut env = self.agent_env(id, parent);
         let (allocation, warning) = self.worktree_environment(agent.spec.cwd.as_deref(), &mut env);
         let preview = super::ports::new_cap(&mut env)?;
+        agent.mcp = self.mcp_launch(&agent)?;
         agent.start_with_profile(
             id,
             &env,
@@ -707,8 +708,10 @@ impl Server {
             None => None,
         };
         let runtime = self.prompt_dir();
+        let mcp = self.mcp_launch(self.panes[&pane].agent.as_deref().unwrap())?;
         let agent = self.agent_mut(pane)?;
         agent.spec.project_settings = trusted;
+        agent.mcp = mcp;
         if let Some((profile, binding, preset_model)) = &profile {
             let mut spec = agent.spec.clone();
             spec.model = profile.model.clone().or_else(|| preset_model.clone());
