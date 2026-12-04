@@ -18,7 +18,7 @@ use anyhow::{Result, anyhow};
 use serde::Serialize;
 use tauri::http::{Request, Response, StatusCode, header};
 use tauri::ipc::CapabilityBuilder;
-use tauri::webview::{NewWindowResponse, PermissionKind, PermissionResponse};
+use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use crate::target::{self, BrowserLimit, Catalog, Target};
@@ -98,6 +98,30 @@ struct State {
     wanted: u64,
     windows: u64,
     page_switched: Option<Instant>,
+    /// The user's own switch is still on its way.
+    user_pending: bool,
+}
+
+/// Who asked for a switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum By {
+    /// A click in the tray, on the app's own page or on a notification.
+    User,
+    /// A daemon's page.
+    Page,
+}
+
+impl State {
+    /// Count a new switch and return its number, unless a page asks while the
+    /// user's own is still on its way.
+    fn request(&mut self, by: By) -> Option<u64> {
+        if by == By::Page && self.user_pending {
+            return None;
+        }
+        self.user_pending = by == By::User;
+        self.wanted += 1;
+        Some(self.wanted)
+    }
 }
 
 pub struct Shell {
@@ -235,16 +259,16 @@ pub fn start(app: &AppHandle, catalog_start: Result<usize, String>, offer: Offer
     *shell.offer.lock().unwrap_or_else(|e| e.into_inner()) = offer;
     match catalog_start {
         Ok(at) => {
-            open(app, Content::Page(Page::Connecting(at)))?;
-            connect(app, at);
+            open(app, Content::Page(Page::Connecting(at)), By::User)?;
+            connect(app, at, By::User)?;
         }
-        Err(why) => open(app, Content::Page(Page::Choose(why)))?,
+        Err(why) => open(app, Content::Page(Page::Choose(why)), By::User)?,
     }
     Ok(())
 }
 
 /// Switch to the environment `name`, if it is one.
-pub fn switch(app: &AppHandle, name: &str) -> Result<()> {
+pub fn switch(app: &AppHandle, name: &str, by: By) -> Result<()> {
     let shell = app.state::<Shell>();
     let at = shell
         .find(name)
@@ -254,22 +278,28 @@ pub fn switch(app: &AppHandle, name: &str) -> Result<()> {
     }
     let shown = matches!(&shell.state().window, Some((_, Content::Daemon(n))) if *n == at);
     if !shown {
-        connect(app, at);
+        return connect(app, at, by);
+    }
+    // The user picking what is on screen calls off a switch on its way.
+    if by == By::User {
+        let mut state = shell.state();
+        state.request(by);
+        state.user_pending = false;
     }
     Ok(())
 }
 
 /// Ask the daemon off the main thread, then show it or say why not.
-fn connect(app: &AppHandle, at: usize) {
+fn connect(app: &AppHandle, at: usize, by: By) -> Result<()> {
     let shell = app.state::<Shell>();
-    let Ok(url) = shell.targets[at].url.clone() else {
-        return;
-    };
+    let url = shell.targets[at].url.clone().map_err(|e| anyhow!(e))?;
     let wanted = {
         let mut state = shell.state();
-        state.wanted += 1;
+        let wanted = state
+            .request(by)
+            .ok_or_else(|| anyhow!("another switch is on its way"))?;
         state.health.entry(at).or_default().checking = true;
-        state.wanted
+        wanted
     };
     let app = app.clone();
     thread::spawn(move || {
@@ -287,12 +317,13 @@ fn connect(app: &AppHandle, at: usize) {
                 if state.wanted != wanted {
                     return;
                 }
+                state.user_pending = false;
             }
             let content = match result {
                 Ok(_) => Content::Daemon(at),
                 Err(e) => Content::Page(Page::Unreachable(at, e)),
             };
-            if let Err(e) = open(&handle, content) {
+            if let Err(e) = open(&handle, content, by) {
                 eprintln!("perch-desktop: can't open a window: {e:#}");
             }
         });
@@ -300,6 +331,7 @@ fn connect(app: &AppHandle, at: usize) {
             eprintln!("perch-desktop: can't reach the window thread: {e}");
         }
     });
+    Ok(())
 }
 
 /// Measure the environments whose report is old.
@@ -368,7 +400,7 @@ fn store_id(url: &Url) -> [u8; 16] {
 }
 
 /// Put `content` in a new window and close the one before.
-fn open(app: &AppHandle, content: Content) -> Result<()> {
+fn open(app: &AppHandle, content: Content, by: By) -> Result<()> {
     let shell = app.state::<Shell>();
     let offer = *shell.offer.lock().unwrap_or_else(|e| e.into_inner());
     let (label, before) = {
@@ -381,7 +413,12 @@ fn open(app: &AppHandle, content: Content) -> Result<()> {
         (label, before)
     };
     let old = before.as_ref().and_then(|(l, _)| app.get_webview_window(l));
-    let built = build(app, &shell, &label, &content, offer);
+    // A daemon moving the window must not pull it over what the user is doing.
+    let focus = by == By::User
+        || old
+            .as_ref()
+            .is_some_and(|w| w.is_focused().unwrap_or(false));
+    let built = build(app, &shell, &label, &content, offer, focus);
     let window = match built {
         Ok(window) => window,
         Err(e) => {
@@ -408,7 +445,9 @@ fn open(app: &AppHandle, content: Content) -> Result<()> {
         }
         let _ = old.destroy();
     }
-    let _ = window.set_focus();
+    if focus {
+        let _ = window.set_focus();
+    }
     if offer.tray {
         // The count and the list belonged to the page before.
         tray::reset(app);
@@ -422,24 +461,31 @@ fn build(
     label: &str,
     content: &Content,
     offer: Offer,
+    focus: bool,
 ) -> Result<WebviewWindow> {
     let builder = match content {
         Content::Daemon(at) => {
             let target = &shell.targets[*at];
             let mut url = target.url.clone().map_err(|e| anyhow!(e))?;
             let daemon = url.clone();
-            {
-                let mut used = shell.used.lock().unwrap_or_else(|e| e.into_inner());
-                if std::mem::replace(&mut used[*at], true) {
-                    url.set_fragment(None);
-                }
+            if shell.used.lock().unwrap_or_else(|e| e.into_inner())[*at] {
+                url.set_fragment(None);
             }
+            let loaded = *at;
             let popup_daemon = daemon.clone();
             let daemon_url = daemon.clone();
             let limit = BrowserLimit::new(Duration::from_secs(1));
             let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
                 .title(format!("perch - {}", target.name))
                 .initialization_script(marker(offer))
+                // Only a page that loaded has had the pairing code.
+                .on_page_load(move |window, payload| {
+                    if payload.event() == PageLoadEvent::Finished
+                        && let Some(shell) = window.try_state::<Shell>()
+                    {
+                        shell.used.lock().unwrap_or_else(|e| e.into_inner())[loaded] = true;
+                    }
+                })
                 .on_navigation(move |url| target::may_navigate(&daemon, url))
                 // `target=_blank` and `window.open` never get a Tauri window.
                 .on_new_window(move |url, _| {
@@ -482,6 +528,7 @@ fn build(
         }
     };
     let window = builder
+        .focused(focus)
         .inner_size(1280.0, 800.0)
         .min_inner_size(360.0, 480.0)
         .on_download(|_, _| false)
@@ -494,7 +541,7 @@ fn build(
 
 /// A link of the app's own page was followed.
 fn retry(app: &AppHandle, name: &str) {
-    if let Err(e) = switch(app, name) {
+    if let Err(e) = switch(app, name, By::User) {
         eprintln!("perch-desktop: {e:#}");
     }
 }
@@ -544,7 +591,7 @@ pub fn notice_clicked(app: &AppHandle, from: &str, script: &str) {
             eprintln!("perch-desktop: can't pass a notification click to the page: {e}");
         }
     } else if let Some(at) = (0..shell.targets.len()).find(|at| is_from(*at))
-        && let Err(e) = switch(app, &shell.targets[at].name)
+        && let Err(e) = switch(app, &shell.targets[at].name, By::User)
     {
         eprintln!("perch-desktop: {e:#}");
     }
@@ -631,7 +678,7 @@ pub fn switch_environment(
             return Err("switching too fast".to_string());
         }
     }
-    switch(&app, &name).map_err(|e| format!("{e:#}"))
+    switch(&app, &name, By::Page).map_err(|e| format!("{e:#}"))
 }
 
 fn page_may_switch(last: &mut Option<Instant>, now: Instant) -> bool {
@@ -916,6 +963,21 @@ mod tests {
             start + Duration::from_millis(1999)
         ));
         assert!(page_may_switch(&mut last, start + PAGE_SWITCH_GAP));
+    }
+
+    #[test]
+    fn a_page_can_not_override_the_users_switch() {
+        let mut state = State::default();
+        let page = state.request(By::Page).unwrap();
+        let user = state.request(By::User).unwrap();
+        assert!(user > page);
+        assert_eq!(state.request(By::Page), None);
+        assert_eq!(state.wanted, user);
+        // The user may change their mind.
+        assert!(state.request(By::User).is_some());
+        // Once it has arrived, pages may ask again.
+        state.user_pending = false;
+        assert!(state.request(By::Page).is_some());
     }
 
     #[test]

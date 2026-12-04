@@ -315,7 +315,7 @@ fn clicked(app: &AppHandle, id: &str) {
     }
     if let Some(name) = id.strip_prefix(ENV) {
         show_window(app);
-        if let Err(e) = shell::switch(app, name) {
+        if let Err(e) = shell::switch(app, name, shell::By::User) {
             eprintln!("perch-desktop: {e:#}");
         }
         // The click ticked the entry; the tick follows what is shown.
