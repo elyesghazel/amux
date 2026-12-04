@@ -228,7 +228,7 @@ export interface AgentHost {
 
 /** A provider's name for people. */
 export function providerName(provider: string): string {
-  return provider === "claude" ? "Claude" : provider === "codex" ? "Codex" : provider;
+  return provider === "claude" ? "Claude" : provider === "codex" ? "Codex" : provider === "acp" ? "ACP" : provider;
 }
 
 /** When a usage limit resets, as local time. */
@@ -807,6 +807,8 @@ export function ChatView({
           <span>
             {agent.provider === "codex"
               ? "This folder is not trusted in perch: Codex runs read-only, without its .codex/config.toml, hooks and exec policies."
+              : agent.provider === "acp"
+              ? "This folder is not trusted in perch: perch refuses the agent's file writes and asks for every edit."
               : "Project settings of this folder are not loaded (hooks, permission rules, MCP servers): it is not trusted in perch."}
           </span>
           <button type="button" className="button" disabled={!host.live} onClick={() => void trust()}>
@@ -1382,6 +1384,8 @@ function rawSuggestionLabel(s: unknown, tool: string): string {
       return `add directory ${(Array.isArray(o.directories) ? o.directories : []).map(str).join(", ")} (${where})`;
     case "setMode":
       return `switch to ${str(o.mode)} mode (${where})`;
+    case "acpAllowAlways":
+      return "allow this always, as the agent offers it";
     case "acceptForSession":
       // What Codex's session approval cache covers per request type.
       if (tool === "shell") return "allow this command now and again without asking until the Codex session ends";

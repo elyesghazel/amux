@@ -30,6 +30,12 @@ const CODEX: ModeOption[] = [
   { id: "default", label: "Auto", note: "Works in the folder, asks to go beyond it", icon: "bolt", tag: "default" },
 ];
 
+// ACP agents (#78): perch answers their permission requests itself.
+const ACP: ModeOption[] = [
+  { id: "default", label: "Ask", note: "Asks whenever the agent asks", icon: "shield", tag: "default" },
+  { id: "acceptEdits", label: "Accept edits", note: "Edits in the folder run, the rest still asks", icon: "pencil" },
+];
+
 const BYPASS_OPTION: ModeOption = {
   id: BYPASS,
   label: "Bypass",
@@ -39,11 +45,11 @@ const BYPASS_OPTION: ModeOption = {
 
 /** The modes a provider offers that ask before risky tools; Bypass is apart. */
 export function safeModes(provider: string): ModeOption[] {
-  return provider === "codex" ? CODEX : CLAUDE;
+  return provider === "codex" ? CODEX : provider === "acp" ? ACP : CLAUDE;
 }
 
 function offersBypass(provider: string): boolean {
-  return provider !== "codex";
+  return provider !== "codex" && provider !== "acp";
 }
 
 export function modeLabel(provider: string, mode: string | null | undefined): string {

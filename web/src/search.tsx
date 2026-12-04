@@ -182,6 +182,7 @@ export function SearchView({
             <option value="">All providers</option>
             <option value="claude">Claude</option>
             <option value="codex">Codex</option>
+            <option value="acp">ACP agents</option>
           </select>
           <select value={filters.where} onChange={(e) => set({ where: e.target.value })} aria-label="Where">
             <option value="">Everywhere</option>

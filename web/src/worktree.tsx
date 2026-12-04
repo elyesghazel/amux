@@ -22,8 +22,9 @@ type Preset = Presets["presets"][number];
 /** The line under a preset's name: what it starts. */
 function presetNote(p: Preset): string {
   if (!p.agent) return p.command.join(" ") || "shell";
-  const provider = p.agent === "codex" ? "codex" : "claude";
-  return `${provider === "codex" ? "Codex" : "Claude"}, ${modeLabel(provider, p.permission_mode)}`;
+  const provider = p.agent === "codex" || p.agent === "acp" ? p.agent : "claude";
+  const name = provider === "codex" ? "Codex" : provider === "acp" ? "ACP" : "Claude";
+  return `${name}, ${modeLabel(provider, p.permission_mode)}`;
 }
 
 function Head({ title, note, onClose }: { title: string; note: string; onClose(): void }) {
