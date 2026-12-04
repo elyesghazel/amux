@@ -29,7 +29,7 @@ use crate::auth::{self, PairingStore, Scope};
 use crate::config::ConnectorConfig;
 
 pub use http::{Request, Response};
-pub use rpc::Tool;
+pub use rpc::{Call, Tool};
 
 /// The most connected clients.
 const MAX_CLIENTS: usize = 16;

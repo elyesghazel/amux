@@ -30,6 +30,7 @@ use super::cron::Cron;
 use super::state::Server;
 use super::{ClientId, ServerEvent, agent, worktree};
 
+mod mcp;
 mod prompt;
 mod publish;
 mod source;
@@ -574,7 +575,7 @@ impl Server {
                     return Err(format!("'{cron}' never runs"));
                 }
             }
-            WatcherSource::Webhook => {}
+            WatcherSource::Webhook | WatcherSource::Mcp => {}
         }
         let filter = &mut spec.filter;
         for author in filter.authors.iter_mut() {
@@ -812,7 +813,7 @@ impl Server {
         }
         if matches!(
             w.spec.source,
-            WatcherSource::Webhook | WatcherSource::Schedule { .. }
+            WatcherSource::Webhook | WatcherSource::Schedule { .. } | WatcherSource::Mcp
         ) {
             return Err("this source is not polled".into());
         }
@@ -895,7 +896,7 @@ impl Server {
             return;
         };
         match &w.spec.source {
-            WatcherSource::Webhook => {}
+            WatcherSource::Webhook | WatcherSource::Mcp => {}
             WatcherSource::Schedule { cron } => {
                 let secs = (now / 1000) as i64;
                 // The clock went back: start from now.

@@ -62,6 +62,7 @@ pub fn requires_approval(source: &WatcherSource) -> bool {
         WatcherSource::Mail { .. }
             | WatcherSource::GithubIssues { .. }
             | WatcherSource::GithubReviewComments { .. }
+            | WatcherSource::Mcp
     )
 }
 
@@ -177,7 +178,9 @@ pub fn fetch(
         }
         WatcherSource::Mail { dir } => mail(dir),
         WatcherSource::Files { dir, pattern } => files(dir, pattern.as_deref()),
-        WatcherSource::Webhook | WatcherSource::Schedule { .. } => Ok(Vec::new()),
+        WatcherSource::Webhook | WatcherSource::Schedule { .. } | WatcherSource::Mcp => {
+            Ok(Vec::new())
+        }
     }
 }
 

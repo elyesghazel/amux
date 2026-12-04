@@ -171,6 +171,9 @@ devices (needs perch serve and remote access on, or [server] listen):
   perch devices ls            paired devices
   perch devices revoke ID|LABEL
                              revoke a device and drop its connections
+  perch connector link|ls|revoke ID|LABEL
+                             sign in Claude web or ChatGPT to the remote
+                             MCP connector ([connector] in config.toml)
   perch --version
 
 inside: prefix (ctrl+b) then ? for keys, d to detach, a to launch an agent.
@@ -287,6 +290,10 @@ fn real_main() -> Result<()> {
         Some("devices") => {
             attach_only("devices")?;
             return pairing::devices(&args[1..]);
+        }
+        Some("connector") => {
+            attach_only("connector")?;
+            return pairing::connector(&args[1..]);
         }
         Some("remote") => {
             attach_only("remote")?;

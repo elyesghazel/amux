@@ -26,6 +26,7 @@ impl Server {
             | Request::Pair { .. }
             | Request::Devices
             | Request::Revoke { .. }
+            | Request::Connector { .. }
             | Request::RemoteStatus
             | Request::RemoteSet { .. }
             | Request::AgentsPurge { .. }
@@ -70,6 +71,7 @@ impl Server {
             Request::Pair { .. }
             | Request::Devices
             | Request::Revoke { .. }
+            | Request::Connector { .. }
             | Request::RemoteStatus
             | Request::RemoteSet { .. } => {
                 err("pairing and devices are managed over the local control socket")

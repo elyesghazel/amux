@@ -27,6 +27,7 @@ use crate::proto::{ClientMsg, NotifyMsg, PROTOCOL_VERSION, Request, ServerMsg};
 use crate::transport::{self, HANDSHAKE_TIMEOUT, Stream};
 
 use super::client::{CLIENT_TIMEOUT, Client};
+use super::connector::{self, Connector};
 use super::dictation;
 use super::files::{self, Files, Peer, Refusal};
 use super::remote::{self, Auth, Head, Remote};
@@ -80,6 +81,8 @@ pub struct Shared {
     /// Remote access from Settings (#64); None for the auto-started daemon.
     pub access: Option<Arc<RemoteAccess>>,
     pub files: Arc<Files>,
+    /// The remote MCP connector (#39), when `[connector] listen` is set.
+    pub connector: Option<Arc<Connector>>,
 }
 
 impl Shared {
@@ -424,6 +427,86 @@ pub fn listen_tcp(listener: TcpListener, shared: Shared, remote: Arc<Remote>) ->
         stop: Some(stop),
         thread: Some(thread),
     })
+}
+
+/// Connections the connector serves at once; more wait in the backlog.
+const CONNECTOR_WORKERS: usize = 16;
+/// The whole of one connector request, however slowly it trickles in.
+const CONNECTOR_DEADLINE: Duration = Duration::from_secs(15);
+
+/// The remote connector's own listener (#39): loopback peers only, one
+/// request per connection.
+pub fn listen_connector(
+    listener: TcpListener,
+    connector: Arc<Connector>,
+    events: SyncSender<ServerEvent>,
+) -> Result<Listener> {
+    listener.set_nonblocking(true)?;
+    let (stop, shutdown) = mpsc::channel();
+    let thread = accept_loop(
+        move || {
+            let (stream, peer) = listener.accept()?;
+            Ok(peer.ip().is_loopback().then_some(stream))
+        },
+        move |stream| {
+            let _ = serve_connector(stream, &connector, &events);
+        },
+        CONNECTOR_WORKERS,
+        shutdown,
+    );
+    Ok(Listener {
+        path: None,
+        stop: Some(stop),
+        thread: Some(thread),
+    })
+}
+
+/// Reads until a deadline, so a trickling client can't hold a worker.
+struct Deadline<'a> {
+    stream: &'a TcpStream,
+    until: Instant,
+}
+
+impl io::Read for Deadline<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        io::Read::read(&mut self.stream, buf)
+    }
+}
+
+fn serve_connector(
+    stream: TcpStream,
+    connector: &Connector,
+    events: &SyncSender<ServerEvent>,
+) -> io::Result<()> {
+    stream.set_nonblocking(false)?;
+    stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
+    let reader = Deadline {
+        stream: &stream,
+        until: Instant::now() + CONNECTOR_DEADLINE,
+    };
+    let response = match Connector::read(reader) {
+        Ok(request) => {
+            let tool = |call: connector::Call| {
+                let (reply, answer) = mpsc::channel();
+                events
+                    .try_send(ServerEvent::Connector(call, reply))
+                    .map_err(|_| "perch is busy; try again".to_string())?;
+                answer
+                    .recv_timeout(HANDSHAKE_TIMEOUT)
+                    .map_err(|_| "perch did not answer in time".to_string())?
+            };
+            connector.handle(&request, &tool)
+        }
+        Err(response) => response,
+    };
+    response.write(&stream)?;
+    let _ = stream.shutdown(Shutdown::Write);
+    Ok(())
 }
 
 fn serve_connection(stream: UnixStream, id: ClientId, shared: &Shared) -> Result<()> {
@@ -882,6 +965,14 @@ fn legacy(mut stream: UnixStream, shared: &Shared) -> Result<()> {
                           pane, such as a tmux server, counts as inside)",
             })
         }
+        Ok(Request::Connector { .. }) if peer_in_pane(&stream, shared) => {
+            json!({
+                "ok": false,
+                "error": "refused inside a perch pane: an agent must not link or revoke connector \
+                          clients. Run perch connector from a shell outside perch",
+            })
+        }
+        Ok(Request::Connector { action, client }) => connector_request(shared, &action, client),
         Ok(ref req) if req.refused_in_pane() && peer_in_pane(&stream, shared) => {
             json!({"ok": false, "error": super::worktree::in_pane_error(req)})
         }
@@ -928,6 +1019,35 @@ fn legacy(mut stream: UnixStream, shared: &Shared) -> Result<()> {
     };
     writeln!(stream, "{reply}")?;
     Ok(())
+}
+
+/// `perch connector link|ls|revoke` (#39).
+fn connector_request(shared: &Shared, action: &str, client: Option<String>) -> Value {
+    let Some(connector) = &shared.connector else {
+        return json!({
+            "ok": false,
+            "error": "the connector is off: set [connector] listen and public_url in config.toml \
+                      and run perch serve",
+        });
+    };
+    let result = match (action, client) {
+        ("link", _) => connector.link(),
+        ("ls", _) => Ok(json!({ "clients": connector.list(), "url": connector.url() })),
+        ("revoke", Some(client)) => connector.revoke(&client).map(|revoked| match revoked {
+            true => json!({ "client": client }),
+            false => json!({ "ok": false, "error": format!("no client '{client}'") }),
+        }),
+        _ => Err(anyhow::anyhow!("use link, ls or revoke <client>")),
+    };
+    match result {
+        Ok(mut value) => {
+            if value.get("ok").is_none() {
+                value["ok"] = json!(true);
+            }
+            value
+        }
+        Err(error) => json!({"ok": false, "error": format!("{error:#}")}),
+    }
 }
 
 /// Pairing, devices and remote access (#64), answered on the connection's
@@ -1210,6 +1330,7 @@ mod tests {
             events,
             ids: Arc::default(),
             access: None,
+            connector: None,
             files: Arc::new(Files::new(&crate::config::ServerConfig::default())),
         };
         let actor = thread::spawn(move || {

@@ -6,8 +6,6 @@ mod agent_panes;
 mod agents;
 mod claude;
 mod client;
-// Not wired into the daemon yet (#39).
-#[allow(dead_code)]
 mod connector;
 mod continuation;
 mod cron;
@@ -86,6 +84,8 @@ enum ServerEvent {
     Watcher(Box<watchers::Job>),
     /// `POST /hook/<id>` from the TCP listener.
     Webhook(watchers::Hook, Sender<u16>, watchers::HookPermit),
+    /// A tool call of a remote MCP client (#39).
+    Connector(connector::Call, Sender<Result<Value, String>>),
     /// A search finished for a client's `request{id}`.
     SearchDone(ClientId, u64, Value),
 }
@@ -152,6 +152,18 @@ fn serve_at(
         (Some(listen), Some(_)) => Some(remote::parse_listen(listen)?),
         _ => None,
     };
+    // The remote MCP connector (#39): `perch serve` only, its own listener.
+    let connector = match (&cfg.connector.listen, &devices) {
+        (Some(listen), Some(devices)) => {
+            let addr = connector::parse_listen(listen)?;
+            let store = connector::store_path(devices, &env);
+            Some((
+                addr,
+                Arc::new(connector::Connector::open(&cfg.connector, addr, &store)?),
+            ))
+        }
+        _ => None,
+    };
     ipc::ensure_socket_dir(&socket)?;
     let lifetime_lock = ipc::lock(&socket.with_extension("serve.lock"), true)?;
     // Persona files of a daemon that was killed (#34); the lock makes this
@@ -191,6 +203,7 @@ fn serve_at(
         events: events.clone(),
         ids: Arc::new(AtomicU64::new(1)),
         access: None,
+        connector: connector.as_ref().map(|(_, c)| Arc::clone(c)),
     };
     let access = match (&remote, &devices) {
         (Some(remote), Some(devices)) => {
@@ -219,6 +232,22 @@ fn serve_at(
             return Err(error);
         }
     };
+    let mut connector_listener = None;
+    if let Some((addr, connector)) = &connector {
+        let opened = TcpListener::bind(addr)
+            .with_context(|| format!("binding [connector] listen = \"{addr}\""))
+            .and_then(|tcp| listen::listen_connector(tcp, Arc::clone(connector), events.clone()));
+        match opened {
+            Ok(opened) => connector_listener = Some(opened),
+            Err(error) => {
+                listener.stop();
+                if let Some(access) = &access {
+                    access.shutdown();
+                }
+                return Err(error);
+            }
+        }
+    }
     let claude = match claude::write_claude_files(&socket, &cfg.agents) {
         Ok(claude) => claude,
         Err(error) => {
@@ -250,6 +279,9 @@ fn serve_at(
     }
     let final_reply = run(&mut server, rx, remote.as_deref());
     files.stop();
+    if let Some(mut connector) = connector_listener {
+        connector.stop();
+    }
     listener.stop();
     if let Some(access) = &access {
         access.shutdown();
@@ -404,6 +436,9 @@ fn run(
             Ok(ServerEvent::Watcher(job)) => server.watcher_done(*job),
             Ok(ServerEvent::Webhook(hook, reply, _permit)) => {
                 let _ = reply.send(server.webhook(hook));
+            }
+            Ok(ServerEvent::Connector(call, reply)) => {
+                let _ = reply.send(server.connector_call(call));
             }
             Ok(ServerEvent::Request(Request::Search(search), reply)) => {
                 if let Some(response) =

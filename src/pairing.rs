@@ -207,6 +207,59 @@ pub fn devices(args: &[String]) -> Result<()> {
     }
 }
 
+/// `perch connector link|ls|revoke` (#39).
+pub fn connector(args: &[String]) -> Result<()> {
+    let (action, client) = match args.first().map(String::as_str) {
+        Some("link") => ("link", None),
+        None | Some("ls" | "list") => ("ls", None),
+        Some("revoke" | "rm") => (
+            "revoke",
+            Some(
+                args.get(1)
+                    .context("usage: perch connector revoke ID|LABEL")?
+                    .clone(),
+            ),
+        ),
+        Some(other) => bail!("unknown connector command '{other}' (link, ls, revoke)"),
+    };
+    let reply = ipc::request(&Request::Connector {
+        action: action.into(),
+        client,
+    })?;
+    match action {
+        "link" => {
+            println!(
+                "add a custom connector with this URL: {}",
+                reply["url"].as_str().unwrap_or("-")
+            );
+            println!(
+                "when it asks, enter this one-time code (valid for 5 minutes, once): {}",
+                reply["code"].as_str().unwrap_or("-")
+            );
+        }
+        "revoke" => println!("revoked {}", reply["client"].as_str().unwrap_or("-")),
+        _ => {
+            println!("connector URL: {}", reply["url"].as_str().unwrap_or("-"));
+            let clients = reply["clients"].as_array().cloned().unwrap_or_default();
+            if clients.is_empty() {
+                println!("no connected clients");
+            }
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            for client in clients {
+                let text = |key: &str| client[key].as_str().unwrap_or("-").to_owned();
+                let last_used = client["last_used"]
+                    .as_u64()
+                    .map_or_else(|| "never".into(), |at| ago(now, at));
+                println!("{:<24} {:<24} {}", text("id"), text("label"), last_used);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn ago(now: u64, at: u64) -> String {
     match now.saturating_sub(at) {
         0..60 => "just now".into(),

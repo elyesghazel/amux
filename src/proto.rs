@@ -981,6 +981,14 @@ pub enum Request {
     Revoke {
         device: String,
     },
+    /// The remote MCP connector (#39): `link` issues a sign-in code, `ls`
+    /// lists clients, `revoke` removes `client`. Local socket only, never
+    /// from inside a pane.
+    Connector {
+        action: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client: Option<String>,
+    },
     /// Whether other devices can connect, how, and the paired devices (#64).
     RemoteStatus,
     /// Turn remote access on or off, or change how devices reach it (#64).
@@ -1300,6 +1308,8 @@ pub enum WatcherSource {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pattern: Option<String>,
     },
+    /// Tasks handed over by a remote MCP client (#39).
+    Mcp,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

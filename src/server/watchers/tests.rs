@@ -796,3 +796,80 @@ fn a_plain_description_becomes_a_disabled_draft() {
     );
     assert_eq!(missing.len(), 1);
 }
+
+fn mcp_call(h: &mut Harness, client: &str, name: &str, arguments: Value) -> Result<Value, String> {
+    h.server.connector_call(super::super::connector::Call {
+        client: client.into(),
+        label: format!("{client} (claude.ai)"),
+        name: name.into(),
+        arguments,
+    })
+}
+
+#[test]
+fn remote_tasks_wait_for_approval_and_stay_with_their_client() {
+    let mut h = harness("watch-mcp", false);
+    let dir = h.dir.clone();
+    // No target yet.
+    let none = mcp_call(&mut h, "c1", "hand_task", json!({"task": "x"})).unwrap_err();
+    assert!(none.contains("no target"), "{none}");
+    let mut auto = spec(&dir, WatcherSource::Mcp, "hello");
+    auto.gate = WatcherGate::Auto;
+    assert!(h.server.watcher_save(auto, false).is_err());
+    let mut s = spec(&dir, WatcherSource::Mcp, "hello");
+    s.name = "inbox".into();
+    let id = save(&mut h, s);
+    assert_eq!(
+        mcp_call(&mut h, "c1", "list_targets", json!({})).unwrap()["targets"],
+        json!(["inbox"])
+    );
+    let long = "x".repeat(super::mcp::MAX_TASK + 1);
+    assert!(mcp_call(&mut h, "c1", "hand_task", json!({"task": long})).is_err());
+    assert!(
+        mcp_call(
+            &mut h,
+            "c1",
+            "hand_task",
+            json!({"task": "x", "target": "nope"})
+        )
+        .is_err()
+    );
+    let handed = mcp_call(
+        &mut h,
+        "c1",
+        "hand_task",
+        json!({"task": "Write the notes", "title": "Notes"}),
+    )
+    .unwrap();
+    let item = handed["id"].as_u64().unwrap();
+    assert_eq!(handed["status"], "pending");
+    let meta = items(&h).pop().unwrap();
+    assert_eq!((meta.watcher, meta.status), (id, ItemStatus::Pending));
+    assert_eq!(meta.author.as_deref(), Some("c1 (claude.ai)"));
+    assert!(meta.prompt.contains("Write the notes") && meta.prompt.contains("<external-"));
+    let status = mcp_call(&mut h, "c1", "task_status", json!({"id": item})).unwrap();
+    assert_eq!(
+        (status["title"].clone(), status["status"].clone()),
+        (json!("Notes"), json!("pending"))
+    );
+    // Another client sees nothing of it.
+    assert!(mcp_call(&mut h, "c2", "task_status", json!({"id": item})).is_err());
+    assert_eq!(
+        mcp_call(&mut h, "c2", "list_tasks", json!({})).unwrap()["tasks"],
+        json!([])
+    );
+    assert_eq!(
+        mcp_call(&mut h, "c1", "list_tasks", json!({})).unwrap()["tasks"][0]["id"],
+        item
+    );
+    // Approved in perch, it runs, and its client reads the reply.
+    decide(&mut h, item, ItemStatus::Pending, true);
+    wait(&mut h, item, ItemStatus::Done);
+    let done = mcp_call(&mut h, "c1", "task_status", json!({"id": item})).unwrap();
+    assert_eq!(done["status"], "done", "{done}");
+    assert!(done["ended_ms"].is_u64(), "{done}");
+    // Off watchers are no targets.
+    let rev = h.server.watcher(id).unwrap().spec.rev;
+    h.server.watcher_enable(id, false, rev).unwrap();
+    assert!(mcp_call(&mut h, "c1", "hand_task", json!({"task": "y"})).is_err());
+}
