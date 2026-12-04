@@ -71,7 +71,7 @@ function costText(agent: AgentMeta): string | null {
 }
 
 /** The time now, ticking once a second while a turn runs. */
-function useNow(running: number | undefined): number {
+export function useNow(running: number | undefined): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (running === undefined) return;
@@ -99,28 +99,35 @@ function RunTime({ meters }: { meters: AgentMeters }) {
   );
 }
 
-function Bar({ meters }: { meters: AgentMeters }) {
+/** Past the share from which the pane offers a new thread (#57): amber. */
+function pastContinue(meters: AgentMeters | undefined, continueAt: number | undefined): boolean {
+  const used = contextPercent(meters);
+  return !!continueAt && used !== null && used >= continueAt;
+}
+
+function Bar({ meters, warn }: { meters: AgentMeters; warn: boolean }) {
   const used = contextPercent(meters);
   if (used === null) return null;
   const at = percent(meters.compact_at, meters.context_window);
   return (
-    <span className={`m-bar${nearCompaction(meters) ? " near" : ""}`} aria-hidden="true">
+    <span className={`m-bar${warn || nearCompaction(meters) ? " near" : ""}`} aria-hidden="true">
       <span className="m-fill" style={{ width: `${used}%` }} />
       {at !== null && <span className="m-mark" style={{ left: `${at}%` }} />}
     </span>
   );
 }
 
-function Context({ meters }: { meters: AgentMeters }) {
+function Context({ meters, continueAt }: { meters: AgentMeters; continueAt?: number }) {
   const { context_tokens: tokens, context_window: window } = meters;
   if (tokens === undefined) return null;
   const used = contextPercent(meters);
+  const warn = pastContinue(meters, continueAt);
   const title = window
     ? `Context: ${tokens.toLocaleString()} of ${window.toLocaleString()} tokens`
     : `Context: ${tokens.toLocaleString()} tokens (window not reported)`;
   return (
-    <span className="m-ctx" title={title}>
-      <Bar meters={meters} />
+    <span className={`m-ctx${warn ? " warn" : ""}`} title={warn ? `${title}. Past ${continueAt}%: a new thread keeps more detail` : title}>
+      <Bar meters={meters} warn={warn} />
       <span>
         {used === null ? `context ${tokenCount(tokens)}` : `context ${used}%`}
         {window ? (
@@ -145,11 +152,12 @@ function Compacted({ meters }: { meters: AgentMeters }) {
 }
 
 /** The sidebar's hint: how full an agent's context is. */
-export function ContextHint({ meters }: { meters: AgentMeters | undefined }) {
+export function ContextHint({ meters, continueAt }: { meters: AgentMeters | undefined; continueAt?: number }) {
   const used = contextPercent(meters);
   if (used === null) return null;
+  const warn = pastContinue(meters, continueAt) || nearCompaction(meters!);
   return (
-    <span className={`ag-ctx${nearCompaction(meters!) ? " near" : ""}`} title={`Context ${used}% full`}>
+    <span className={`ag-ctx${warn ? " near" : ""}`} title={`Context ${used}% full`}>
       {used}%<span className="sr"> context used</span>
     </span>
   );
@@ -166,7 +174,7 @@ export function Meters({ agent, className }: { agent: AgentMeta; className: stri
   }
   return (
     <span className={`meters ${className}`}>
-      <Context meters={m} />
+      <Context meters={m} continueAt={agent.continue_at} />
       {at !== null && (
         <span className="m-at" title={`Compacts on its own at about ${tokenCount(m.compact_at!)} tokens`}>
           compacts at ~{at}%

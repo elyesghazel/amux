@@ -1,10 +1,18 @@
 // Sidebar: search, views, what needs you, and the project > workspace > agent
 // tree with one state ring per agent.
 
-import { type ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { visible } from "./agent";
 import { Icon, ProviderMark } from "./icons";
-import { type Activity, type InboxItem, type ProjectView, activity, activityLabel, parkedNote } from "./model";
+import {
+  type Activity,
+  type AgentNode,
+  type InboxItem,
+  type ProjectView,
+  activity,
+  activityLabel,
+  parkedNote,
+} from "./model";
 import type { PaneId, PaneMeta } from "./protocol";
 import { ContextHint } from "./meters";
 import { BypassBadge } from "./modes";
@@ -161,7 +169,28 @@ interface TreeProps {
   onPane(ws: number, pane: PaneId): void;
 }
 
+/** A workspace's agents split into the ones to list and the settled ones
+ * (continued in another thread, #57), each with the helpers below it. */
+export function splitSettled(agents: AgentNode[]): { shown: AgentNode[]; settled: AgentNode[] } {
+  const shown: AgentNode[] = [];
+  const settled: AgentNode[] = [];
+  let under: number | null = null;
+  for (const node of agents) {
+    if (under !== null && node.depth > under) {
+      settled.push(node);
+      continue;
+    }
+    under = null;
+    if (node.pane.agent?.settled) {
+      under = node.depth;
+      settled.push(node);
+    } else shown.push(node);
+  }
+  return { shown, settled };
+}
+
 export function AgentTree({ projects, selectedWs, focused, onWorkspace, onPane }: TreeProps) {
+  const [openSettled, setOpenSettled] = useState<Set<string>>(() => new Set());
   if (projects.length === 0) {
     return (
       <nav className="tree">
@@ -171,7 +200,11 @@ export function AgentTree({ projects, selectedWs, focused, onWorkspace, onPane }
   }
   return (
     <nav className="tree" aria-label="Workspaces">
-      {projects.map((project) => (
+      {projects.map((project) => {
+        const parts = project.workspaces.map((w) => ({ w, ...splitSettled(w.agents) }));
+        const settled = parts.flatMap(({ w, settled }) => settled.map((node) => ({ ws: w.ws.id, node })));
+        const showSettled = openSettled.has(project.key);
+        return (
         <section key={project.key} className="proj">
           <h3 className="proj-h" title={project.title}>
             <Icon name="folder" />
@@ -179,7 +212,7 @@ export function AgentTree({ projects, selectedWs, focused, onWorkspace, onPane }
             {/^[/~]/.test(project.title) && <span className="path">{shortPath(project.title)}</span>}
           </h3>
           <ul>
-            {project.workspaces.map((w) => {
+            {parts.map(({ w, shown }) => {
               const selected = w.ws.id === selectedWs;
               return (
                 <li key={w.ws.id} className={`wt${selected ? " active" : ""}`}>
@@ -207,12 +240,16 @@ export function AgentTree({ projects, selectedWs, focused, onWorkspace, onPane }
                       </span>
                     )}
                     <span className="wt-meta">
-                      {w.agents.length === 1 ? activityLabel[w.activity] : `${w.agents.length} panes`}
+                      {shown.length === 1
+                        ? activityLabel[w.activity]
+                        : shown.length === 0 && w.agents.length > 0
+                          ? "settled"
+                          : `${shown.length} panes`}
                     </span>
                   </button>
-                  {w.agents.length > 0 && (
+                  {shown.length > 0 && (
                     <ul className="agents">
-                      {w.agents.map(({ pane, depth }) => {
+                      {shown.map(({ pane, depth }) => {
                         const state = activity(pane);
                         const current = selected && pane.id === focused;
                         const note =
@@ -231,7 +268,7 @@ export function AgentTree({ projects, selectedWs, focused, onWorkspace, onPane }
                               <BypassBadge mode={pane.agent?.permission_mode} />
                               <span className="ag-msg">{note || activityLabel[state]}</span>
                               {note && <span className="sr">{activityLabel[state]}</span>}
-                              <ContextHint meters={pane.agent?.meters} />
+                              <ContextHint meters={pane.agent?.meters} continueAt={pane.agent?.continue_at} />
                             </button>
                           </li>
                         );
@@ -242,8 +279,48 @@ export function AgentTree({ projects, selectedWs, focused, onWorkspace, onPane }
               );
             })}
           </ul>
+          {settled.length > 0 && (
+            <>
+              <button
+                type="button"
+                className="settled-h"
+                aria-expanded={showSettled}
+                onClick={() =>
+                  setOpenSettled((open) => {
+                    const next = new Set(open);
+                    if (!next.delete(project.key)) next.add(project.key);
+                    return next;
+                  })
+                }
+                title="Threads continued in a new one"
+              >
+                <Icon name="chevDown" className="cv" />
+                Settled
+                <span className="faint">{settled.length}</span>
+              </button>
+              {showSettled && (
+                <ul className="agents settled-list">
+                  {settled.map(({ ws, node: { pane } }) => (
+                    <li key={pane.id}>
+                      <button
+                        type="button"
+                        className={`ag sub is-settled${ws === selectedWs && pane.id === focused ? " selected" : ""}`}
+                        onClick={() => onPane(ws, pane.id)}
+                        title={pane.agent?.continued_to ? `Continued in ${visible(pane.agent.continued_to.title)}` : pane.title}
+                      >
+                        <Avatar pane={pane} />
+                        <span className="ag-name">{pane.title}</span>
+                        <span className="ag-msg">{visible(pane.last_message || "") || "settled"}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
         </section>
-      ))}
+        );
+      })}
     </nav>
   );
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type AgentHost, AgentLogs, PermissionAnswer } from "./agent";
 import { Connection, type Status } from "./connection";
+import { type ContinueDraft, continueDraft } from "./continuation";
 import { Inbox, type InboxActions } from "./inbox";
 import { type Dismissal, activity, activityLabel, buildTree, dismissal, inboxItems, workspaceOf } from "./model";
 import { Overview } from "./overview";
@@ -160,6 +161,10 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
   const [focusByWs, setFocusByWs] = useState<Map<number, PaneId>>(new Map());
   const [permission, setPermission] = useState(notificationPermission);
   const [notice, setNotice] = useState<string | null>(null);
+  // The home view's draft for continuing a thread (#57), and the panes whose
+  // brief this window asked for: their draft opens once the brief is ready.
+  const [draft, setDraft] = useState<ContinueDraft | null>(null);
+  const askedBrief = useRef(new Set<PaneId>());
 
   const conn = useRef<Connection | null>(null);
   const layoutBox = useRef<HTMLDivElement>(null);
@@ -531,6 +536,34 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     document.title = rings ? `(${rings}) perch` : "perch";
   }, [rings]);
 
+  /** Open the home view with pane's ready brief; nothing is sent from here. */
+  const continueIn = useCallback(
+    (pane: PaneId) => {
+      const meta = panesRef.current.get(pane);
+      const next = meta ? continueDraft(meta) : null;
+      if (!next) {
+        setNotice("The handoff brief is not ready");
+        return;
+      }
+      setDraft(next);
+      setDeskView("home");
+      setPhoneView("home");
+    },
+    [],
+  );
+
+  // A brief this window asked for opens as a draft once it is ready; one that
+  // failed or was cancelled is forgotten.
+  useEffect(() => {
+    for (const pane of [...askedBrief.current]) {
+      const brief = panes.get(pane)?.agent?.brief;
+      if (brief?.state === "ready") {
+        askedBrief.current.delete(pane);
+        continueIn(pane);
+      } else if (!brief) askedBrief.current.delete(pane);
+    }
+  }, [panes, continueIn]);
+
   const agents: AgentHost = useMemo(
     () => ({
       logs: agentLogs,
@@ -548,8 +581,16 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
         const result = await command({ op: "agent_set_mode", pane, mode, confirm_bypass: confirmBypass || undefined });
         return "Err" in result ? result.Err : null;
       },
+      brief: async (pane) => {
+        const result = await command({ op: "agent_brief", pane });
+        if (!("Err" in result)) askedBrief.current.add(pane);
+        return result;
+      },
+      continueIn,
+      paneOf: (agent) => [...panesRef.current.values()].find((p) => p.agent?.id === agent)?.id ?? null,
+      openPane,
     }),
-    [agentLogs, live, files, command],
+    [agentLogs, live, files, command, continueIn, openPane],
   );
 
   const host: PaneHost = useMemo(
@@ -659,7 +700,8 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     }
   }
 
-  /** Home's Send: an agent pane in the chosen folder with the first prompt. */
+  /** Home's Send: an agent pane in the chosen folder with the first prompt,
+   * or the thread continued from a brief (#57). Only ever from a click. */
   async function startFromHome(start: HomeStart): Promise<string | null> {
     expectSpawn.current = true;
     const result = await command({
@@ -671,11 +713,14 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       area: newArea(),
       permission_mode: start.mode ?? undefined,
       confirm_bypass: start.mode === "bypassPermissions" || undefined,
+      model: start.model ?? undefined,
+      continue_from: start.continueFrom,
     });
     if ("Err" in result) {
       expectSpawn.current = false;
       return result.Err;
     }
+    if (start.continueFrom !== undefined) setDraft(null);
     setDeskView("panes");
     if (phone) setPhoneView("term");
     return null;
@@ -743,6 +788,28 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
             opens: true,
             run: openNewWorktree,
           },
+        ]
+      : []),
+    ...(current?.agent && !current.agent.limit && !current.agent.settled
+      ? [
+          current.agent.brief?.state === "ready"
+            ? {
+                id: "continue",
+                group: "Agent",
+                label: "Continue in new thread",
+                hint: "open the handoff brief as a draft",
+                opens: true,
+                run: () => continueIn(current.id),
+              }
+            : {
+                id: "continue",
+                group: "Agent",
+                label: "Continue in new thread",
+                hint: current.agent.brief ? "the handoff brief is on its way" : "asks the agent for a handoff brief first",
+                run: () => {
+                  if (!current.agent?.brief) void agents.brief(current.id).then((r) => "Err" in r && setNotice(r.Err));
+                },
+              },
         ]
       : []),
     ...(workspace
@@ -950,7 +1017,17 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
         onKey={pressKey}
         onOpen={openPane}
         onWorkspace={(id) => setWsId(id)}
-        home={<Home projects={projects} env={env} onStart={startFromHome} onOpen={(_, pane) => openPane(pane)} />}
+        home={
+          <Home
+            key={draft?.from ?? "new"}
+            projects={projects}
+            env={env}
+            draft={draft}
+            onDiscard={() => setDraft(null)}
+            onStart={startFromHome}
+            onOpen={(_, pane) => openPane(pane)}
+          />
+        }
         inbox={inbox}
         overview={overview}
         schedules={schedulesView}
@@ -1126,8 +1203,11 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
           </div>
           {(deskView === "home" || (deskView === "panes" && !workspace && live)) && (
             <Home
+              key={deskView === "home" && draft ? draft.from : "new"}
               projects={projects}
               env={env}
+              draft={deskView === "home" ? draft : null}
+              onDiscard={() => setDraft(null)}
               onStart={startFromHome}
               onOpen={(_, pane) => openPane(pane)}
             />

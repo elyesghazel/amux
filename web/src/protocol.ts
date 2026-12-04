@@ -84,6 +84,33 @@ export interface AgentMeta {
   parked?: string[];
   /** Context, tokens, cost and run time, as far as they are known. */
   meters?: AgentMeters;
+  /** Context use in percent from which the pane offers "Continue in new thread" (#57). */
+  continue_at?: number;
+  /** The handoff brief asked for with `agent_brief`. */
+  brief?: AgentBrief;
+  /** The thread this one was continued in. */
+  continued_to?: AgentLink;
+  /** The thread this one continues. */
+  continued_from?: AgentLink;
+  /** Continued in another thread and not prompted since: listed under Settled. */
+  settled?: boolean;
+}
+
+/** A handoff brief (#57). The text is the agent's, untrusted: show it as text
+ * and never send it without the person pressing Send. */
+export interface AgentBrief {
+  state: "waiting" | "writing" | "ready";
+  since_ms: number;
+  text?: string;
+  /** The id of the `brief` event, once ready. */
+  event?: number;
+}
+
+/** The other end of a "continued in" / "continued from" link, by agent id. */
+export interface AgentLink {
+  agent: string;
+  provider: string;
+  title: string;
 }
 
 export interface AgentCompaction {
@@ -198,7 +225,12 @@ export type Command =
       /** Start in this mode instead of the preset's; Bypass needs `confirm_bypass`. */
       permission_mode?: string;
       confirm_bypass?: boolean;
+      /** Model for the new agent (checked by the daemon). */
+      model?: string;
+      /** Continue this agent pane's thread with its ready brief (#57). */
+      continue_from?: PaneId;
     }
+  | { op: "agent_brief"; pane: PaneId }
   | { op: "agent_set_mode"; pane: PaneId; mode: string; confirm_bypass?: boolean }
   | { op: "agent_prompt"; pane: PaneId; text: string }
   | { op: "agent_interrupt"; pane: PaneId }

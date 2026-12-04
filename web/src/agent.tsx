@@ -19,7 +19,9 @@ import { Icon } from "./icons";
 import { Markdown } from "./md";
 import { BYPASS, ModePicker, modeLabel, nextSafeMode } from "./modes";
 import type { AgentDecision, AgentEvent, AgentLimit, PaneId, PaneMeta, PendingPermission, ReplyResult } from "./protocol";
-import { compactedHow, compactionSizes } from "./meters";
+import { compactedHow, compactionSizes, contextPercent, useNow } from "./meters";
+import { offersContinue, pastContinueAt } from "./continuation";
+import { visible } from "./visible";
 
 const KEEP_EVENTS = 2000;
 /** How many events a window opened at an older event (a search result) loads
@@ -188,6 +190,14 @@ export interface AgentHost {
   resume(pane: PaneId): Promise<ReplyResult>;
   /** Switch the permission mode (#62); resolves to an error to show, or null. */
   setMode(pane: PaneId, mode: string, confirmBypass: boolean): Promise<string | null>;
+  /** Ask for a handoff brief (#57): written after the running turn, never
+   * interrupting it. */
+  brief(pane: PaneId): Promise<ReplyResult>;
+  /** Open the home view with the pane's ready brief; nothing is sent. */
+  continueIn(pane: PaneId): void;
+  /** The pane agent `id` runs in, while it is open. */
+  paneOf(agent: string): PaneId | null;
+  openPane(pane: PaneId): void;
 }
 
 /** A provider's name for people. */
@@ -211,16 +221,7 @@ function useLog(logs: AgentLogs, pane: PaneId): Log | undefined {
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
-// Bidi embeddings, overrides and isolates, zero-width spaces and joiners,
-// direction marks and the byte order mark: they change how the text around
-// them reads (`rm -rf ~ #<U+202E>txt.exe`) without showing themselves.
-const INVISIBLE = /[\u202A-\u202E\u2066-\u2069\u200B-\u200F\uFEFF]/g;
-
-/** `text` with invisible formatting characters shown as `<U+XXXX>`. Use it
- * for every string an agent sent before it is rendered. */
-export function visible(text: string): string {
-  return text.replace(INVISIBLE, (c) => `<U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}>`);
-}
+export { visible };
 
 type Change = { path: string; kind: string; diff: string; movedTo: string };
 
@@ -327,7 +328,9 @@ type Item =
   | { type: "limit"; id: number; event: AgentEvent }
   | { type: "handoff"; id: number; event: AgentEvent }
   | { type: "mode"; id: number; event: AgentEvent }
-  | { type: "compaction"; id: number; event: AgentEvent };
+  | { type: "compaction"; id: number; event: AgentEvent }
+  | { type: "brief"; id: number; event: AgentEvent }
+  | { type: "link"; id: number; event: AgentEvent };
 
 /** Pair tool calls with their results and permission requests with answers. */
 function toItems(events: AgentEvent[]): Item[] {
@@ -394,6 +397,14 @@ function toItems(events: AgentEvent[]): Item[] {
         break;
       case "mode":
         items.push({ type: "mode", id: e.id, event: e });
+        break;
+      case "brief":
+        // Waiting and writing show in the bar above the composer.
+        if (e.state !== "waiting" && e.state !== "writing") items.push({ type: "brief", id: e.id, event: e });
+        break;
+      case "continued_to":
+      case "continued_from":
+        items.push({ type: "link", id: e.id, event: e });
         break;
     }
   }
@@ -496,7 +507,9 @@ export function ChatView({
 
   // Every attachment has to be through, or removed: none is dropped silently.
   const waiting = attached.list.some((a) => !a.path);
-  const sendable = !waiting && (text.trim() !== "" || attached.list.length > 0);
+  // The brief turn runs: a prompt now would land in it, the daemon refuses it.
+  const briefing = agent.brief?.state === "writing";
+  const sendable = !waiting && !briefing && (text.trim() !== "" || attached.list.length > 0);
 
   async function send(event?: FormEvent) {
     event?.preventDefault();
@@ -661,6 +674,7 @@ export function ChatView({
                 ? { pane, paths: touchedFiles(item.name, item.input, meta.cwd) }
                 : undefined
             }
+            host={host}
             open={item.type === "permission" && open.has(str(item.event.request_id))}
             answer={
               item.type === "permission" && open.has(str(item.event.request_id))
@@ -706,6 +720,7 @@ export function ChatView({
           ))}
         </div>
       )}
+      <ContinueBar meta={meta} host={host} />
       <form className="composer" onSubmit={send}>
         <AttachmentList list={attached.list} onRemove={(key) => attached.remove([key])} />
         {host.files && (
@@ -738,7 +753,13 @@ export function ChatView({
           rows={Math.min(6, Math.max(1, text.split("\n").length))}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={key}
-          placeholder={agent.running ? `Message ${agent.provider}` : `Message ${agent.provider} (restarts it)`}
+          placeholder={
+            briefing
+              ? "Writing the handoff brief: Stop it to send something else"
+              : agent.running
+                ? `Message ${agent.provider}`
+                : `Message ${agent.provider} (restarts it)`
+          }
           aria-label={`Prompt for ${meta.title}`}
           enterKeyHint="send"
         />
@@ -769,14 +790,121 @@ export function ChatView({
   );
 }
 
+/** "Continued in" / "Continued from": the other thread, opened on a click
+ * while it is still open. Its title is the agent's pane title: text only. */
+function ThreadLink({ item, host }: { item: Extract<Item, { type: "link" }>; host: AgentHost }) {
+  const e = item.event;
+  const to = e.kind === "continued_to";
+  const other = host.paneOf(str(e.agent));
+  const name = `${visible(str(e.title))}, ${providerName(str(e.provider))}`;
+  const at = typeof e.ts === "number" ? new Date(e.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+  const link =
+    other !== null ? (
+      <button type="button" className="link-btn" onClick={() => host.openPane(other)}>
+        {name}
+      </button>
+    ) : (
+      <b title="That thread is closed">{name}</b>
+    );
+  return (
+    <div className={`thread-link ${to ? "to" : "from"}`} data-event={item.id} role="separator">
+      {to ? (
+        <>
+          Continued in {link} &rarr;
+          <span className="faint">{at ? `${at}, ` : ""}with its handoff brief. This thread is settled.</span>
+        </>
+      ) : (
+        <>
+          &larr; Continued from {link}
+          <span className="faint">its brief is the first message; the old thread is under Settled</span>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Above the composer (17, 18): the context meter turned amber past the
+ * threshold with the offer to continue, then the brief while it is asked for,
+ * written and ready. */
+function ContinueBar({ meta, host }: { meta: PaneMeta; host: AgentHost }) {
+  const agent = meta.agent!;
+  const used = contextPercent(agent.meters);
+  const brief = agent.brief;
+  // Ticks every second while the brief is written, for its timer.
+  useNow(brief?.state === "writing" ? brief.since_ms : undefined);
+  const [asking, setAsking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!brief && !offersContinue(agent, used)) return null;
+  const m = agent.meters;
+  const at = m?.compact_at && m.context_window ? Math.round((m.compact_at / m.context_window) * 100) : null;
+
+  async function ask() {
+    setAsking(true);
+    setError(null);
+    const failed = failure(await host.brief(meta.id));
+    setAsking(false);
+    if (failed) setError(failed);
+  }
+
+  return (
+    <div className="continue-bar" role="status" aria-live="polite">
+      {used !== null && (
+        <span className={`continue-ctx${pastContinueAt(agent, used) ? " warn" : ""}`}>ctx {used}%</span>
+      )}
+      {!brief && (
+        <>
+          <span className="continue-note">
+            {at !== null ? `auto-compacts at ~${at}%, ` : ""}a fresh thread keeps more detail
+          </span>
+          <span className="spacer" />
+          <button type="button" className="button" disabled={!host.live || asking} onClick={() => void ask()}>
+            Continue in new thread
+          </button>
+        </>
+      )}
+      {brief?.state === "waiting" && (
+        <>
+          <span className="spacer" />
+          <span className="continue-live">
+            <span className="sd working" aria-hidden="true" />
+            Handoff brief after this turn
+          </span>
+        </>
+      )}
+      {brief?.state === "writing" && (
+        <>
+          <span className="spacer" />
+          <span className="continue-live">
+            <span className="sd working" aria-hidden="true" />
+            Writing handoff brief
+            <span className="faint mono">{elapsed(brief.since_ms)}</span>
+          </span>
+        </>
+      )}
+      {brief?.state === "ready" && (
+        <>
+          <span className="continue-note">Handoff brief ready: it opens as a draft, nothing is sent</span>
+          <span className="spacer" />
+          <button type="button" className="button primary" onClick={() => host.continueIn(meta.id)}>
+            Open in new thread
+          </button>
+        </>
+      )}
+      {error && <span className="error">{error}</span>}
+    </div>
+  );
+}
+
 function ChatItem({
   item,
+  host,
   open,
   answer,
   parked,
   files,
 }: {
   item: Item;
+  host: AgentHost;
   open: boolean;
   answer: React.ReactNode;
   /** The pane's current parking, shown under its own `limit` event. */
@@ -890,6 +1018,31 @@ function ChatItem({
         </div>
       );
     }
+    case "brief": {
+      const e = item.event;
+      if (e.state === "ready") {
+        return (
+          <details className="brief-card" data-event={item.id}>
+            <summary>
+              <Icon name="file" />
+              Handoff brief
+              <span className="faint">
+                {e.truncated === true ? "cut to its first 16 KB, " : ""}written by the agent, opens as the new thread's draft
+              </span>
+            </summary>
+            <pre className="brief-text">{visible(str(e.text))}</pre>
+          </details>
+        );
+      }
+      return (
+        <div className="notice warn" data-event={item.id}>
+          {e.state === "cancelled" ? "Handoff brief cancelled" : "No handoff brief"}
+          {str(e.reason) ? `: ${visible(str(e.reason))}` : ""}
+        </div>
+      );
+    }
+    case "link":
+      return <ThreadLink item={item} host={host} />;
     case "handoff": {
       const e = item.event;
       return (

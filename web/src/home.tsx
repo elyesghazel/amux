@@ -1,11 +1,14 @@
 // Home: what shows when nothing is open (screens 01-03). One big prompt box
 // with the folder and model pickers, then the recent threads. Sending starts
-// an agent pane in that folder and opens it.
+// an agent pane in that folder and opens it. Continuing a thread (19) opens
+// it with the agent's handoff brief as an editable draft: text only, and
+// sent only when the person presses Send.
 
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Icon, Logo, ProviderMark } from "./icons";
 import { type ProjectView, activity, basename } from "./model";
-import { ModePicker } from "./modes";
+import { ModePicker, modeLabel } from "./modes";
+import type { ContinueDraft } from "./continuation";
 import type { PaneId, PaneMeta } from "./protocol";
 import { Avatar, shortPath } from "./sidebar";
 import { visible } from "./agent";
@@ -16,6 +19,10 @@ export interface HomeStart {
   mode?: string | null;
   cwd: string | null;
   prompt: string;
+  /** A model for the new agent, carried over from the continued thread. */
+  model?: string | null;
+  /** Continue this pane's thread (#57). */
+  continueFrom?: PaneId;
 }
 
 interface Folder {
@@ -28,6 +35,9 @@ interface HomeProps {
   env: string;
   onStart(start: HomeStart): Promise<string | null>;
   onOpen(ws: number, pane: PaneId): void;
+  /** Continue a thread from its brief; the parent remounts Home per draft. */
+  draft?: ContinueDraft | null;
+  onDiscard?(): void;
 }
 
 const providers = [
@@ -48,12 +58,18 @@ function recentFolders(projects: ProjectView[]): Folder[] {
   return [...seen.values()].slice(0, 8);
 }
 
-export function Home({ projects, env, onStart, onOpen }: HomeProps) {
+export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeProps) {
   const folders = useMemo(() => recentFolders(projects), [projects]);
-  const [text, setText] = useState("");
-  const [folder, setFolder] = useState<Folder | null>(null);
-  const [provider, setProvider] = useState<"claude" | "codex">("claude");
-  const [mode, setMode] = useState<string | null>(null);
+  // The brief goes in as the value of a textarea: text, never markup, with
+  // invisible characters shown.
+  const [text, setText] = useState(() => (draft ? visible(draft.text) : ""));
+  const [folder, setFolder] = useState<Folder | null>(() =>
+    draft?.cwd ? { path: draft.cwd, branch: draft.branch } : null,
+  );
+  const [provider, setProvider] = useState<"claude" | "codex">(draft?.provider ?? "claude");
+  // Auto and Bypass are not in a draft's mode: the person picks them again.
+  const [mode, setMode] = useState<string | null>(draft?.mode ?? null);
+  const model = draft && provider === draft.provider ? draft.model : null;
   const [open, setOpen] = useState<"folder" | "model" | null>(null);
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
@@ -68,7 +84,14 @@ export function Home({ projects, env, onStart, onOpen }: HomeProps) {
     if (!prompt || busy) return;
     setBusy(true);
     setError(null);
-    const err = await onStart({ provider, mode, cwd: chosen?.path ?? null, prompt });
+    const err = await onStart({
+      provider,
+      mode,
+      cwd: chosen?.path ?? null,
+      prompt,
+      model,
+      continueFrom: draft?.from,
+    });
     setBusy(false);
     if (err) setError(err);
     else {
@@ -107,18 +130,29 @@ export function Home({ projects, env, onStart, onOpen }: HomeProps) {
         <span className="home-mark">
           <Logo />
         </span>
-        <h1 className="home-h">
-          What should an agent work on?
-          <span>It starts in the folder below. You can close the app, it keeps running on {env}.</span>
-        </h1>
+        {draft ? (
+          <h1 className="home-h">
+            Continue in a new thread
+            <span>
+              Brief from {draft.title}
+              {draft.cwd ? ` in ${basename(draft.cwd)}` : ""}, written by the agent: check it, edit anything, then
+              Send. The old thread stays as it is until then.
+            </span>
+          </h1>
+        ) : (
+          <h1 className="home-h">
+            What should an agent work on?
+            <span>It starts in the folder below. You can close the app, it keeps running on {env}.</span>
+          </h1>
+        )}
         <div className="cmp home-cmp">
           <textarea
             ref={box}
             className="cmp-t"
             value={text}
-            rows={4}
+            rows={draft ? 14 : 4}
             placeholder="Describe the task. Shift+Enter for a new line."
-            aria-label="Task for the new agent"
+            aria-label={draft ? "Handoff brief for the new thread" : "Task for the new agent"}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={onKey}
           />
@@ -148,6 +182,7 @@ export function Home({ projects, env, onStart, onOpen }: HomeProps) {
             >
               <ProviderMark provider={provider} />
               {provider === "claude" ? "Claude" : "Codex"}
+              {model && <span className="mono faint">{model}</span>}
               <Icon name="chevDown" className="cv" />
             </button>
             <ModePicker
@@ -247,8 +282,26 @@ export function Home({ projects, env, onStart, onOpen }: HomeProps) {
             </div>
           )}
         </div>
+        {draft && (
+          <div className="home-cont">
+            <span>
+              From {draft.title}. Folder, model and mode carried over
+              {draft.branch ? `; it works on ${draft.branch} in the same folder` : ""}.
+            </span>
+            {draft.was && (
+              <span className="home-was">
+                It ran in {modeLabel(draft.provider, draft.was)}: this one starts in {modeLabel(draft.provider, draft.mode)}.
+                Pick {modeLabel(draft.provider, draft.was)} again to use it.
+              </span>
+            )}
+            <span className="spacer" />
+            <button type="button" className="button quiet" onClick={onDiscard}>
+              Discard
+            </button>
+          </div>
+        )}
         {error && <p className="home-err">{error}</p>}
-        {recent.length > 0 && (
+        {!draft && recent.length > 0 && (
           <section className="home-rec" aria-label="Recent threads">
             <div className="home-rec-h">
               Recent<span className="spacer" />
