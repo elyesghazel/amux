@@ -225,13 +225,23 @@ pub fn provider_name(p: &str) -> String {
     match p {
         "claude" => "Claude".into(),
         "codex" => "Codex".into(),
+        "acp" => "ACP".into(),
         other => clean(other),
     }
 }
 
 /// The modes a provider offers that ask before risky tools (web/src/modes.tsx).
 pub fn safe_modes(provider: &str) -> &'static [(&'static str, &'static str, &'static str)] {
-    if provider == "codex" {
+    if provider == "acp" {
+        &[
+            ("default", "Ask", "Asks whenever the agent asks"),
+            (
+                "acceptEdits",
+                "Accept edits",
+                "Edits in the folder run, the rest still asks",
+            ),
+        ]
+    } else if provider == "codex" {
         &[
             (
                 "untrusted",
@@ -264,7 +274,7 @@ pub fn safe_modes(provider: &str) -> &'static [(&'static str, &'static str, &'st
 }
 
 pub fn offers_bypass(provider: &str) -> bool {
-    provider != "codex"
+    provider != "codex" && provider != "acp"
 }
 
 pub fn mode_label(provider: &str, mode: &str) -> String {

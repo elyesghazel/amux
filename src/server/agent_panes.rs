@@ -117,6 +117,8 @@ impl Server {
             .map_or_else(|| "this folder".into(), |d| d.display().to_string());
         let what = if spec.provider == "codex" {
             "Codex runs read-only, without its project config"
+        } else if spec.provider == "acp" {
+            "perch refuses the agent's file writes and asks for every edit"
         } else {
             "its project settings are not loaded"
         };
@@ -1592,6 +1594,22 @@ pub(super) mod tests {
         "/src/server/testdata/fake-codex.py"
     );
 
+    pub const FAKE_ACP: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/server/testdata/fake-acp.py"
+    );
+
+    pub fn fake_acp_preset(log: &Path) -> Preset {
+        Preset {
+            name: "fake-acp".into(),
+            command: vec![FAKE_ACP.into(), "acp".into()],
+            agent: Some("acp".into()),
+            permission_mode: Some("default".into()),
+            env: [("FAKE_CLAUDE_LOG".to_string(), log.display().to_string())].into(),
+            ..Preset::default()
+        }
+    }
+
     pub fn fake_codex_preset(log: &Path) -> Preset {
         Preset {
             name: "fake-codex".into(),
@@ -1610,6 +1628,7 @@ pub(super) mod tests {
         cfg.presets.retain(|p| p.agent.is_none());
         cfg.presets.push(fake_preset(&dir.join("fake.log")));
         cfg.presets.push(fake_codex_preset(&dir.join("fake.log")));
+        cfg.presets.push(fake_acp_preset(&dir.join("fake.log")));
         cfg
     }
 
@@ -1731,6 +1750,10 @@ pub(super) mod tests {
 
         pub fn new_codex(&mut self, prompt: Option<&str>) -> PaneId {
             self.new_agent_of(Some("codex"), "fake-codex", prompt)
+        }
+
+        pub fn new_acp(&mut self, prompt: Option<&str>) -> PaneId {
+            self.new_agent_of(Some("acp"), "fake-acp", prompt)
         }
 
         pub fn new_agent_of(

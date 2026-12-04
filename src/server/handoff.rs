@@ -45,6 +45,7 @@ pub fn provider_name(provider: &str) -> &str {
     match provider {
         "claude" => "Claude",
         "codex" => "Codex",
+        "acp" => "the ACP agent",
         other => other,
     }
 }

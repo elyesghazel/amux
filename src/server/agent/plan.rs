@@ -95,6 +95,22 @@ pub fn from_codex(params: &Value, now: u64) -> Option<AgentPlan> {
     Some(plan)
 }
 
+/// An ACP `plan` session update.
+pub fn from_acp(update: &Value, now: u64) -> Option<AgentPlan> {
+    plan(
+        &update["entries"],
+        |entry| {
+            Some(AgentPlanItem {
+                text: text(&entry["content"])?,
+                active: None,
+                status: status(&entry["status"])?,
+            })
+        },
+        "acp",
+        now,
+    )
+}
+
 /// What is stored and shown: an empty plan is no plan, and one too large
 /// loses items from the end.
 pub fn keep(mut plan: AgentPlan) -> Option<AgentPlan> {

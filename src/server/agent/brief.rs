@@ -118,7 +118,9 @@ impl AgentPane {
     /// A provider turn runs (Claude: the agent is busy; Codex: a turn was
     /// started, not just a prompt queued while it starts).
     pub fn turn_running(&mut self) -> bool {
-        if self.spec.provider == "codex" {
+        if self.spec.provider == "acp" {
+            self.busy && self.acp_turn_active()
+        } else if self.spec.provider == "codex" {
             self.busy && self.codex_turn_active()
         } else {
             self.busy

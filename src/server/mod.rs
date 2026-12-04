@@ -523,6 +523,7 @@ fn run(
 
 #[cfg(test)]
 mod model_tests;
+mod acp_tests;
 #[cfg(test)]
 mod modes_tests;
 #[cfg(test)]

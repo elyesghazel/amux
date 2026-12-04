@@ -30,6 +30,7 @@ use super::profiles;
 
 use super::ServerEvent;
 
+mod acp;
 pub mod brief;
 mod codex;
 mod meters;
@@ -91,6 +92,8 @@ pub const ELEVATED_MODES: &[&str] = &["auto", "bypassPermissions"];
 pub fn provider_modes(provider: &str) -> &'static [&'static str] {
     if provider == "codex" {
         codex::CODEX_MODES
+    } else if provider == "acp" {
+        acp::ACP_MODES
     } else {
         CLAUDE_MODES
     }
@@ -113,7 +116,7 @@ pub fn stricter_mode(provider: &str, mode: &str) -> String {
 }
 
 /// The agent providers perch can drive.
-pub const PROVIDERS: &[&str] = &["claude", "codex"];
+pub const PROVIDERS: &[&str] = &["claude", "codex", "acp"];
 
 fn validate_model(model: Option<&str>) -> Result<(), String> {
     if let Some(model) = model
@@ -246,6 +249,9 @@ impl AgentSpec {
         if self.provider == "codex" {
             return codex::validate(self);
         }
+        if self.provider == "acp" {
+            return acp::validate(self);
+        }
         if let Some(arg) = self.program[1..].iter().find(|a| forbidden_arg(a)) {
             return Err(format!(
                 "agent commands can't carry '{arg}': perch sets the permission mode, prompt tool and \
@@ -276,6 +282,10 @@ impl AgentSpec {
         if self.provider == "codex" {
             // Codex resumes over the protocol (`thread/resume`), not argv.
             return codex::argv(self);
+        }
+        if self.provider == "acp" {
+            // The agent's own ACP command; sessions load over the protocol.
+            return self.program.clone();
         }
         let mut argv = self.program.clone();
         argv.extend(
@@ -336,10 +346,13 @@ pub(super) fn forbidden_arg(arg: &str) -> bool {
 }
 
 /// Claude's session ids are UUIDs. perch keeps and passes on only ids made of
-/// letters, digits and `-`, at most 64 long, so one from a misbehaving agent
+/// letters, digits, `-` and `_` (OpenCode's ACP ids), at most 64 long, so one from a misbehaving agent
 /// can't become another argument or a path.
 pub fn valid_session_id(id: &str) -> bool {
-    (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// A random id for an agent, stable across daemon restarts. Fails when the
@@ -422,6 +435,8 @@ pub struct AgentPane {
     stderr: Arc<Mutex<VecDeque<u8>>>,
     /// The `codex app-server` session state; None for Claude.
     codex: Option<codex::Codex>,
+    /// The ACP session state; None for other providers.
+    acp: Option<acp::Acp>,
     /// The preset the current provider runs from (the pane's label at first).
     pub preset: String,
     /// Providers the thread ran on before (#55), one entry per provider.
@@ -494,6 +509,7 @@ impl AgentPane {
             next_number: 1,
             stderr: Arc::default(),
             codex: None,
+            acp: None,
             preset: String::new(),
             parked: Vec::new(),
             limit: None,
@@ -525,6 +541,7 @@ impl AgentPane {
     /// this pane (#55).
     pub fn reset_protocol(&mut self) {
         self.codex = None;
+        self.acp = None;
         // A brief is the old provider's: the new one never saw its thread.
         self.brief = None;
         self.limit_hit = None;
@@ -714,6 +731,9 @@ impl AgentPane {
         if self.spec.provider == "codex" {
             return self.codex_start();
         }
+        if self.spec.provider == "acp" {
+            return self.acp_start();
+        }
         self.send(&json!({
             "type": "control_request",
             "request_id": "perch-init",
@@ -778,8 +798,12 @@ impl AgentPane {
         } else {
             std::borrow::Cow::Owned(format!("{context}{text}"))
         };
-        if self.spec.provider == "codex" {
-            self.codex_prompt(&sent)?;
+        if self.spec.provider == "codex" || self.spec.provider == "acp" {
+            if self.spec.provider == "acp" {
+                self.acp_prompt(&sent)?;
+            } else {
+                self.codex_prompt(&sent)?;
+            }
             self.memory.drop_candidate();
             self.busy = true;
             self.meters.begin_turn(super::agent_panes::now_ms());
@@ -913,6 +937,9 @@ impl AgentPane {
         if self.spec.provider == "codex" {
             return self.codex_interrupt();
         }
+        if self.spec.provider == "acp" {
+            return self.acp_cancel();
+        }
         let id = format!("perch-{}", self.next_request);
         self.next_request += 1;
         self.send(&json!({
@@ -925,6 +952,9 @@ impl AgentPane {
     /// Claude: switch the running session's permission mode
     /// (`set_permission_mode`); it applies from the next tool call.
     pub fn set_permission_mode(&mut self, mode: &str) -> Result<(), String> {
+        if self.spec.provider == "acp" {
+            return self.acp_set_mode(mode);
+        }
         let id = format!("perch-{}", self.next_request);
         self.next_request += 1;
         self.send(&json!({
@@ -1021,6 +1051,9 @@ impl AgentPane {
         if self.spec.provider == "codex" {
             return self.codex_respond(request_id, &response);
         }
+        if self.spec.provider == "acp" {
+            return self.acp_respond(request_id, &response);
+        }
         self.send(&json!({
             "type": "control_response",
             "response": {"subtype": "success", "request_id": request_id, "response": response},
@@ -1044,6 +1077,9 @@ impl AgentPane {
     pub fn ingest(&mut self, message: Value) -> Vec<Value> {
         if self.spec.provider == "codex" {
             return self.codex_ingest(message);
+        }
+        if self.spec.provider == "acp" {
+            return self.acp_ingest(message);
         }
         let mut out = Vec::new();
         let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
@@ -1929,6 +1965,7 @@ pub fn suggestion_label(s: &Value) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+        "acpAllowAlways" => "allow this always, as the agent offers it".into(),
         "acceptForSession" => "allow this, and the same command or later changes to the same files, without asking until the Codex session ends".into(),
         "setMode" => format!(
             "switch to {} mode ({destination})",

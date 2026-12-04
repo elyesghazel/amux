@@ -176,6 +176,10 @@ impl AgentPane {
             self.codex_read_limits();
             return;
         }
+        // ACP has no usage report.
+        if self.spec.provider == "acp" {
+            return;
+        }
         let id = format!("{USAGE_REQUEST}{}", self.next_request);
         self.next_request += 1;
         // `skip_behaviors`: only the plan's windows, no scan of local
