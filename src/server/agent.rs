@@ -413,6 +413,9 @@ pub struct AgentPane {
     /// Restart in the spec's mode once the turn ends: Bypass was left
     /// mid-turn (#62), and only a new process surely runs without it.
     pub relaunch: bool,
+    /// Set while the running turn was started by the user or a room (#36):
+    /// its reply may bring other members of the room in.
+    pub room: Option<super::rooms::RoomTurn>,
     /// The handoff brief asked for (#57).
     pub brief: Option<Brief>,
     /// `[agents] handoff_at` as a percentage, None when off (#57).
@@ -460,6 +463,7 @@ impl AgentPane {
             main_model: None,
             window_model: None,
             relaunch: false,
+            room: None,
             brief: None,
             continue_at: None,
             run_args: Vec::new(),
@@ -1615,7 +1619,12 @@ const RESET: &str = "\x1b[0m";
 pub fn render(event: &Value) -> String {
     let text = |key: &str| plain(str_at(event, key).unwrap_or(""));
     match str_at(event, "kind").unwrap_or("") {
-        "user" => format!("\x1b[1;36m> {RESET}{}", text("text")),
+        "user" | "room_user" => format!("\x1b[1;36m> {RESET}{}", text("text")),
+        "room_reply" => format!(
+            "\x1b[1;35m@{}{RESET} {}",
+            plain(event["from"]["handle"].as_str().unwrap_or("")),
+            text("text")
+        ),
         "text" => text("text"),
         "reasoning" => format!("{DIM}{}{RESET}", text("text")),
         "tool_use" => format!(

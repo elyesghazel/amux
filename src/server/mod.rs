@@ -19,6 +19,7 @@ mod reaper;
 mod remote;
 mod remote_access;
 mod resume;
+mod rooms;
 mod schedules;
 mod search;
 mod session;

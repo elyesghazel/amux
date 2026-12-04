@@ -50,7 +50,9 @@ impl Server {
             | Request::CloseWorkspace { .. }
             | Request::Search(_)
             | Request::ProfileMention { .. }
-            | Request::Memory(_) => (None, None),
+            | Request::Memory(_)
+            | Request::RoomSay { .. }
+            | Request::Profiles => (None, None),
         };
         if let Err(e) = self.verify_caller(from, token) {
             return err(e);
@@ -146,6 +148,15 @@ impl Server {
                 Err(error) => err(error),
             },
             Request::Memory(_) => err("agent memory requires an attached client"),
+            Request::RoomSay {
+                thread,
+                handles,
+                text,
+            } => match self.room_say(thread, &handles, &text) {
+                Ok(panes) => json!({ "ok": true, "panes": panes }),
+                Err(error) => err(error),
+            },
+            Request::Profiles => json!({ "ok": true, "profiles": self.profile_list() }),
             Request::Presets => {
                 let presets: Vec<Value> = self
                     .cfg

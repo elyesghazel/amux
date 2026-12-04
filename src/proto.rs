@@ -1110,6 +1110,15 @@ pub enum Request {
     },
     /// Agent memory is only available to attached full-scope clients.
     Memory(MemoryRequest),
+    /// One message in a thread to one or more named profiles (#36). Their
+    /// replies show in the thread, and they may bring each other in.
+    RoomSay {
+        thread: PaneId,
+        handles: Vec<String>,
+        text: String,
+    },
+    /// The profiles that can be mentioned: handle, name and avatar only.
+    Profiles,
 }
 
 impl Request {
@@ -1122,6 +1131,8 @@ impl Request {
             Request::AgentsPurge { .. }
                 | Request::Search(_)
                 | Request::ProfileMention { .. }
+                | Request::RoomSay { .. }
+                | Request::Profiles
                 | Request::ScheduleSave { .. }
                 | Request::ScheduleDelete { .. }
                 | Request::ScheduleRun { .. }

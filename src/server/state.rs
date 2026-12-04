@@ -111,6 +111,9 @@ pub(super) struct Server {
     pub(super) worktree_conflicts_running: bool,
     pub(super) worktree_envs: super::worktree_env::WorktreeEnvironments,
     pub(super) profile_dir: PathBuf,
+    /// Agent turns each room has left before it waits for the user (#36), by
+    /// the thread's agent id. Memory only: after a restart a room waits.
+    pub(super) rooms: std::collections::HashMap<String, u8>,
 }
 
 impl Server {
@@ -160,6 +163,7 @@ impl Server {
             worktree_conflicts_running: false,
             worktree_envs: Default::default(),
             profile_dir: crate::config::config_dir().join("profiles"),
+            rooms: Default::default(),
         }
     }
 
@@ -597,12 +601,8 @@ impl Server {
                 })?;
             }
             Command::AgentPrompt { pane, text } => {
-                if self.client_in_pane(client) {
-                    self.check_in_pane_prompt(pane)?;
-                    self.agent_prompt(pane, &text)?;
-                } else {
-                    self.user_agent_prompt(pane, &text)?;
-                }
+                let outside = !self.client_in_pane(client);
+                self.client_prompt(pane, &text, outside)?;
             }
             Command::AgentThread {
                 pane,
@@ -697,6 +697,7 @@ impl Server {
                     "files".into(),
                     "worktrees".into(),
                     "usage".into(),
+                    "rooms".into(),
                     "threads".into(),
                 ],
             },

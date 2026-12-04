@@ -23,6 +23,8 @@ impl Server {
     /// Ask agent pane `pane` for a handoff brief. The caller made sure the
     /// client is full scope and outside every pane.
     pub fn agent_brief(&mut self, pane: PaneId) -> Result<(), String> {
+        // The brief turn is perch's, not the room's (#36).
+        self.room_stop(pane);
         let agent = self.active_agent_mut(pane)?;
         if agent.limit.is_some() {
             return Err(

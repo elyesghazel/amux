@@ -143,7 +143,13 @@ pub fn items(events: &[Value]) -> Vec<Item> {
     for e in events {
         let id = e["id"].as_u64().unwrap_or(0);
         match s(e, "kind") {
-            "user" => out.push(Item::User(s(e, "text").into())),
+            "user" | "room_user" => out.push(Item::User(s(e, "text").into())),
+            // A mentioned profile's reply (#36).
+            "room_reply" => out.push(Item::Text(format!(
+                "**@{}**\n\n{}",
+                s(&e["from"], "handle"),
+                s(e, "text")
+            ))),
             "text" => out.push(Item::Text(s(e, "text").into())),
             "reasoning" => out.push(Item::Reasoning(s(e, "text").into())),
             "tool_use" => {

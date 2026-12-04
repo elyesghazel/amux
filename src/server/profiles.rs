@@ -12,7 +12,7 @@ use tempfile::NamedTempFile;
 use crate::layout::{PaneId, inner};
 use crate::proto::AgentProfileMeta;
 
-use super::agent::{AgentPane, MAX_PROMPT, new_agent_id};
+use super::agent::{AgentPane, new_agent_id};
 use super::state::Server;
 
 const MAX_PROFILE_BYTES: usize = 64 * 1024;
@@ -94,7 +94,7 @@ impl Binding {
         )
     }
 
-    fn is(&self, thread: &str, handle: &str) -> bool {
+    pub(super) fn is(&self, thread: &str, handle: &str) -> bool {
         self.thread == thread && self.handle == handle
     }
 }
@@ -181,8 +181,13 @@ impl Profile {
     }
 
     pub fn meta(&self, binding: &Binding) -> AgentProfileMeta {
+        self.listed(&binding.handle)
+    }
+
+    /// What clients may know of the profile `handle`.
+    pub fn listed(&self, handle: &str) -> AgentProfileMeta {
         AgentProfileMeta {
-            handle: binding.handle.clone(),
+            handle: handle.into(),
             name: self.name.clone(),
             avatar: self.avatar.clone(),
         }
@@ -259,39 +264,38 @@ fn valid_label(text: &str, max_chars: usize) -> bool {
 }
 
 impl Server {
-    pub(super) fn profile_mention(
+    /// The open session `handle` has in the thread with agent id `thread`.
+    pub(super) fn profile_pane(&self, thread: &str, handle: &str) -> Option<PaneId> {
+        self.panes.iter().find_map(|(&id, pane)| {
+            pane.agent
+                .as_deref()
+                .and_then(|agent| agent.profile.as_ref())
+                .is_some_and(|binding| binding.is(thread, handle))
+                .then_some(id)
+        })
+    }
+
+    /// The session of `handle` in `thread`: the open pane, else the closed
+    /// one brought back, else a new one.
+    pub(super) fn profile_session(
         &mut self,
         thread: PaneId,
-        handle: String,
-        text: &str,
+        handle: &str,
     ) -> Result<PaneId, String> {
-        if text.trim().is_empty() || text.len() > MAX_PROMPT {
-            return Err("a profile mention needs a prompt of at most 64 KiB".into());
-        }
         let host = self.active_agent_mut(thread)?;
-        if host.profile.is_some() {
-            return Err("mention profiles from the main thread in the workspace".into());
-        }
         let thread_id = host.id.clone();
         let dir = host
             .spec
             .workdir()
             .ok_or("the thread's folder is missing")?;
         let wi = self.ws_of(thread).ok_or("the thread is not open")?;
-        let profile = Profile::load(&self.profile_dir, &handle)?;
-        let open = self.panes.iter().find(|(_, pane)| {
-            pane.agent
-                .as_deref()
-                .and_then(|agent| agent.profile.as_ref())
-                .is_some_and(|binding| binding.is(&thread_id, &handle))
-        });
-        if let Some((&id, _)) = open {
-            self.agent_prompt(id, text)?;
+        let profile = Profile::load(&self.profile_dir, handle)?;
+        if let Some(id) = self.profile_pane(&thread_id, handle) {
             return Ok(id);
         }
         let area = inner(self.nominal(wi));
         let size = (area.height.max(10), area.width.max(20));
-        if let Some(pane) = self.reopen_profile(&thread_id, &handle, size)? {
+        if let Some(pane) = self.reopen_profile(&thread_id, handle, size)? {
             if let Some(session) = self.panes.get_mut(&pane) {
                 session.parent = Some(thread);
             }
@@ -304,9 +308,6 @@ impl Server {
                     "text": format!("@{handle} is back in this thread; the prompt resumes its session."),
                 })],
             );
-            self.agent_prompt(pane, text).map_err(|error| {
-                format!("profile pane {pane} reopened, but its prompt was not sent: {error}")
-            })?;
             return Ok(pane);
         }
 
@@ -320,7 +321,7 @@ impl Server {
         spec.project_settings = self.folder_trusted(&spec);
         let binding = Binding {
             thread: thread_id,
-            handle,
+            handle: handle.into(),
         };
         let meta = profile.meta(&binding);
         let mut agent = AgentPane::new(new_agent_id()?, spec);
@@ -330,9 +331,6 @@ impl Server {
         let pane =
             self.spawn_structured_agent(&preset, agent, size, Some(thread), Some(&profile))?;
         self.place_profile(wi, thread, pane);
-        self.agent_prompt(pane, text).map_err(|error| {
-            format!("profile pane {pane} started, but its prompt was not sent: {error}")
-        })?;
         Ok(pane)
     }
 

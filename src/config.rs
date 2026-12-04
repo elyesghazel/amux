@@ -272,6 +272,9 @@ pub struct AgentsConfig {
     /// Settle or archive idle agent threads after this many days. Zero disables each rule.
     pub settle_after_days: u16,
     pub archive_after_days: u16,
+    /// Turns mentioned profiles may start for each other before the room
+    /// waits for you (#36). 0: only you bring agents in; at most 20.
+    pub room_turns: u8,
 }
 
 impl AgentsConfig {
@@ -297,6 +300,7 @@ impl Default for AgentsConfig {
             handoff_at: 70,
             settle_after_days: 0,
             archive_after_days: 0,
+            room_turns: 4,
         }
     }
 }

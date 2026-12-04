@@ -10,7 +10,7 @@
 # (FAKE_BRIEF=tool asks for a tool first, =html writes markup and a bidi
 # override, =empty writes nothing, =limit hits a usage limit; FAKE_BRIEF_DELAY waits that many seconds
 # before answering); anything else is echoed.
-import json, os, subprocess, sys, time, uuid
+import json, os, re, subprocess, sys, time, uuid
 
 args = sys.argv[1:]
 def arg(flag):
@@ -175,6 +175,13 @@ for line in sys.stdin:
             out({"type": "result", "subtype": "success", "is_error": True,
                  "result": "You've hit your limit", "session_id": session,
                  "duration_ms": 5, "total_cost_usd": 0.0})
+        elif re.search(r"loop @[a-z0-9-]+ @[a-z0-9-]+", text):
+            # Two room members handing back and forth for ever (#36).
+            to, back = re.search(r"loop (@[a-z0-9-]+) (@[a-z0-9-]+)", text).groups()
+            finish(f"{to}\nloop {back} {to}")
+        elif re.search(r"(?m)^say .+$", text):
+            # Reply with the rest of the line; a literal \n breaks lines.
+            finish(re.search(r"(?m)^say (.+)$", text).group(1).replace("\\n", "\n"))
         elif text == "limit" or text.startswith("limit "):
             # Claude Code 2.1: a rejected rate_limit_event, then the turn's
             # assistant message carrying error "rate_limit" and api_error

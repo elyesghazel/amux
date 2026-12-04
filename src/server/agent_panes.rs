@@ -638,6 +638,7 @@ impl Server {
         }
         let resumed = agent.session_id.clone();
         agent.relaunch = false;
+        agent.room = None;
         agent.start_with_profile(
             pane,
             &env,
@@ -681,18 +682,28 @@ impl Server {
         ))
     }
 
+    /// A prompt from anywhere but a room. It stops the room's agents from
+    /// handing over to each other until the user speaks again (#36).
     pub fn agent_prompt(&mut self, pane: PaneId, text: &str) -> Result<(), String> {
+        self.room_stop(pane);
         self.send_agent_prompt(pane, text, None)
     }
 
     pub(super) fn user_agent_prompt(&mut self, pane: PaneId, text: &str) -> Result<(), String> {
+        self.room_stop(pane);
         self.send_agent_prompt(pane, text, Some(true))
     }
 
     /// A handoff brief a person sends on: it gets the folder's memory, but an
     /// agent wrote it, so nothing in it is saved.
     pub(super) fn brief_agent_prompt(&mut self, pane: PaneId, text: &str) -> Result<(), String> {
+        self.room_stop(pane);
         self.send_agent_prompt(pane, text, Some(false))
+    }
+
+    /// Start or add to a turn, leaving the room as it is.
+    pub(super) fn send_prompt(&mut self, pane: PaneId, text: &str) -> Result<(), String> {
+        self.send_agent_prompt(pane, text, None)
     }
 
     /// `person`: sent by a client outside panes; true when the words are theirs.
@@ -734,6 +745,7 @@ impl Server {
     }
 
     pub fn agent_interrupt(&mut self, pane: PaneId) -> Result<(), String> {
+        self.room_stop(pane);
         self.active_agent_mut(pane)?.interrupt()?;
         self.brief_stopped(pane);
         Ok(())
@@ -943,10 +955,7 @@ impl Server {
             let result = match typed {
                 Typed::Prompt(text) => match self.typed_answer(pane, &text, outside) {
                     Some(result) => result,
-                    None if !outside => self
-                        .check_in_pane_prompt(pane)
-                        .and_then(|()| self.agent_prompt(pane, &text)),
-                    None => self.user_agent_prompt(pane, &text),
+                    None => self.client_prompt(pane, &text, outside),
                 },
                 Typed::Interrupt => self.agent_interrupt(pane),
             };
@@ -1009,7 +1018,7 @@ impl Server {
                 agent.meters.end_turn(ts);
                 activity = true;
             }
-            activity |= event["kind"] == "user";
+            activity |= event["kind"] == "user" || event["kind"] == "room_user";
             let request = event["request_id"].as_str().unwrap_or("").to_string();
             if event["kind"] == "permission"
                 && let Some(pending) = agent
@@ -1142,6 +1151,7 @@ impl Server {
         self.agent_emit(pane, events.clone());
         self.memory_finished(pane, &events);
         self.agent_state(pane, &events, before != after || metered);
+        self.room_turn(pane, &events);
         if events.iter().any(|e| e["kind"] == "limit") {
             self.auto_fallback(pane);
             // Not handed over: parked until the limit resets (#31).
@@ -1248,6 +1258,7 @@ impl Server {
             return;
         }
         agent.memory.drop_candidate();
+        agent.room = None;
         let (code, stderr) = agent.reap();
         let mut events: Vec<Value> = agent
             .pending
