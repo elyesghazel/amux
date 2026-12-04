@@ -758,6 +758,27 @@ made) holds its transfer slot until the daemon stops, and stopping waits for it 
 `perch download`); cross-origin app clients (no CORS headers); a `.perch-part-*` file can stay behind if
 the daemon itself dies mid-upload; uploads are not deleted when the agent is closed.
 
+### Dictation (#63)
+
+| Request | Does |
+|---|---|
+| `GET /dictate` | `{"ok":true,"available":bool,"reason":..,"engine":..,"models":[{"id":..,"installed":bool}],"max_seconds":n}` |
+| `PUT /dictate?model=<size>&language=<auto\|de\|en>` | Transcribe the body (a 16 kHz mono 16-bit WAV with a 44-byte header, `Content-Length` required). Answers `{"ok":true,"text":..}` |
+
+- Paired full-scope devices over TCP only, with the `Host`, `Origin`, token and cookie rules of the file
+  requests; a `PUT` counts as a write. The Unix socket does not serve it.
+- At most `[dictation] max_seconds` (300, never above 600) and the bytes that makes; 2 transcriptions at
+  once, 1 per device.
+- The engine and its arguments come from `config.toml` alone, run without a shell; a client picks a model
+  size and a language from fixed lists. It runs in its own process group, which is killed on timeout (four
+  times the length, 60 to 900 s), when the client goes away, when the device is revoked and when the
+  daemon stops. A process it starts that leaves that group is not followed.
+- The recording lies in a 0700 folder next to the socket (file 0600) while the engine reads it, is removed
+  before the answer, and what a crash left is removed at the next start. The transcript is not stored or
+  logged; the log gets the device and the length. Its control and invisible characters are dropped.
+- The engine is trusted like any program in `config.toml`; its stderr is discarded.
+- Audio is untrusted input to that engine's WAV reader; only the fixed header is accepted.
+
 ## 4. CLI, hooks, MCP
 
 - `cli.rs` and `mcp.rs` only call `ipc::request`, so they stay unchanged: `PERCH_SOCKET` now points at the daemon.
@@ -927,7 +948,7 @@ The TUI keeps working after each step.
 8. **Web frontend embedded** (`rust-embed`).
    Check: the iPhone attaches over `tailscale serve`, types into Claude and sees a ring.
 9. **Tauri around the same bundle**, with native notifications on `ring`.
-   The window navigates to the daemon URL (environment or `--url`), so the page runs on the daemon's own origin: cookie pairing, CSP and the Origin/Host allowlists apply unchanged and no Tauri origin is allowed by default (`[server] allowed_origins` stays the explicit opt-in). The page is remote content with no Tauri capabilities, downloads or webview permissions, navigation stays on the daemon origin, only new-window http(s) links go to the system browser (at most one per second).
+   The window navigates to the daemon URL (environment or `--url`), so the page runs on the daemon's own origin: cookie pairing, CSP and the Origin/Host allowlists apply unchanged and no Tauri origin is allowed by default (`[server] allowed_origins` stays the explicit opt-in). The page is remote content with no Tauri capabilities, no downloads and no webview permission but the microphone (dictation, #63), navigation stays on the daemon origin, only new-window http(s) links go to the system browser (at most one per second).
    Check: the Windows laptop pairs and attaches to the VPS.
 
 ## 7. Risks

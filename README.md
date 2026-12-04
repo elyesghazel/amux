@@ -245,12 +245,41 @@ cargo build --release
 
 `npm run build` type-checks, bundles with Vite and gzips the assets.
 
+### Dictation
+
+Every message box in the web client and desktop app has a mic button: hold
+`Ctrl+Space` to talk or tap it to toggle, `Esc` cancels; on a phone, press and
+hold the mic and slide away to cancel. The text lands in the box and is only
+sent when you send it, unless "send after dictation" is on in Settings.
+
+The recording is transcribed on the daemon's host, by default with
+`whisper-cli` from [whisper.cpp](https://github.com/ggml-org/whisper.cpp) on
+the daemon's `PATH`, using `ggml-<size>.bin` models (`tiny`, `base`, `small`,
+`medium`, `large-v3`) that you put in `~/.local/share/perch/whisper/`. perch
+downloads neither. The mic shows up for paired full-scope devices only.
+
+```toml
+[dictation]
+enabled = true
+max_seconds = 300                     # at most 600
+# models_dir = "/srv/models/whisper"
+# Another engine, as an argument list (no shell). It prints the text.
+# command = ["/usr/local/bin/transcribe", "{audio}", "--model", "{model}", "--lang", "{language}"]
+```
+
+perch keeps the audio in a private runtime folder only while the engine runs
+and neither stores nor logs the transcript. What a custom engine does with it
+is up to that engine.
+
 ### Desktop app
 
 `desktop/` is a Tauri 2 window onto that same web client. It doesn't bundle
 the web UI: it opens the URL of a daemon, local or remote, so app and daemon
 never drift apart. It is its own Cargo workspace, so a `cargo build` at the
 repository root never builds it.
+
+Dictation records through the webview. On Linux, WebKitGTK does that with
+GStreamer, so the base, good and bad plugin packages have to be installed.
 
 Linux needs the WebKitGTK development files (Debian/Ubuntu:
 `libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev`, Arch: `webkit2gtk-4.1`):
@@ -278,8 +307,11 @@ browser tab (the device token goes into the daemon's HttpOnly cookie) and the
 daemon's CSP and Origin/Host checks stay exactly as they are; no extra origin
 has to be allowed. The page is treated as remote content: it gets no Tauri
 commands (no capabilities, no shell or file plugins), its downloads and
-permission requests (camera, microphone, location, notifications) are refused,
-and it can't navigate away from the daemon's origin. A web link that asks for a
+permission requests (camera, screen capture, location, notifications) are
+refused except for the microphone, which dictation needs and which the
+daemon's page gets without a further prompt from the app (the system's own
+microphone setting still applies), and it can't navigate away from the daemon's
+origin. A web link that asks for a
 new window opens in the system browser, at most one per second; any other
 attempt to leave is dropped. The daemon's cookie lasts 30 days, so the app
 stays paired across restarts and has to pair again after that, or once its
