@@ -5453,7 +5453,7 @@ button.mode-chip[aria-expanded="true"] {
   flex-wrap: wrap;
   gap: 8px;
 }
-.widget-form {
+.widget-fields {
   display: grid;
   gap: 8px;
   justify-items: start;
@@ -5477,14 +5477,15 @@ button.mode-chip[aria-expanded="true"] {
 .widget-range input {
   flex: 1;
 }
-.widget-bars {
+.md .widget-bars {
   display: grid;
   gap: 6px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
-.widget-bars li {
+.md .widget-bars li {
+  margin: 0;
   display: grid;
   grid-template-columns: minmax(60px, 30%) 1fr auto;
   align-items: center;
@@ -5514,6 +5515,17 @@ button.mode-chip[aria-expanded="true"] {
 .widget-progress progress {
   flex: 1;
   accent-color: var(--ok);
+}
+.widget-field select {
+  min-height: 2.25rem;
+  padding: 0 0.625rem;
+  border: 0;
+  border-radius: var(--r);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-s);
 }
 .widget-note {
   margin: 0;

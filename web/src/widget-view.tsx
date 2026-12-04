@@ -110,7 +110,7 @@ function Body({ widget, off, send }: { widget: Widget; off: boolean; send(text: 
 function Checklist({ items, off, send }: { items: string[]; off: boolean; send(text: string): void }) {
   const [ticked, setTicked] = useState<boolean[]>(() => items.map(() => false));
   return (
-    <form className="widget-form" onSubmit={(event) => { event.preventDefault(); send(checklistAnswer(items, ticked)); }}>
+    <form className="widget-fields" onSubmit={(event) => { event.preventDefault(); send(checklistAnswer(items, ticked)); }}>
       {items.map((item, i) => (
         <label key={item} className="widget-check">
           <input type="checkbox" checked={ticked[i]} disabled={off}
@@ -127,7 +127,7 @@ function Form({ widget, off, send }: { widget: Extract<Widget, { type: "form" }>
   const [values, setValues] = useState<FieldValue[]>(() => widget.fields.map(initialValue));
   const set = (i: number, value: FieldValue) => setValues((v) => v.map((old, j) => (j === i ? value : old)));
   return (
-    <form className="widget-form" onSubmit={(event) => { event.preventDefault(); send(formAnswer(widget.fields, values)); }}>
+    <form className="widget-fields" onSubmit={(event) => { event.preventDefault(); send(formAnswer(widget.fields, values)); }}>
       {widget.fields.map((f, i) => (
         <label key={f.name} className={f.kind === "toggle" ? "widget-check" : "widget-field"}>
           {f.kind === "toggle" ? (
