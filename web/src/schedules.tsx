@@ -31,8 +31,12 @@ interface Props {
   modes: Record<string, string | null>;
   live: boolean;
   actions: ScheduleActions;
-  /** Bumped to open an empty form (palette "New schedule"). */
-  create: number;
+  /** Set to open an empty form (palette "New schedule"). */
+  create: boolean;
+  onCreated(): void;
+  /** One schedule's detail: just its card, all runs. */
+  only?: number;
+  /** The watchers, listed above the schedules. */
   children?: ReactNode;
 }
 
@@ -95,7 +99,7 @@ function dateTime(ms: number): string {
   return new Date(ms).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
-export function Schedules({ schedules, presets, modes, live, actions, create, children }: Props) {
+export function Schedules({ schedules, presets, modes, live, actions, create, onCreated, only, children }: Props) {
   const [editing, setEditing] = useState<ScheduleSpec | null>(null);
   const blank = (): ScheduleSpec => ({
     name: "",
@@ -106,7 +110,9 @@ export function Schedules({ schedules, presets, modes, live, actions, create, ch
     enabled: true,
   });
   useEffect(() => {
-    if (create > 0) setEditing(blank());
+    if (!create) return;
+    setEditing(blank());
+    onCreated();
     // Only a new request opens the form.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [create]);
@@ -114,9 +120,11 @@ export function Schedules({ schedules, presets, modes, live, actions, create, ch
   if (schedules === null) {
     return <p className="empty muted">This perch has no schedules (update the daemon).</p>;
   }
+  const shown = only === undefined ? schedules : schedules.filter((s) => s.id === only);
   return (
     <div className="schedules">
-      <div className="sched-bar">
+      {children}
+      {only === undefined && <div className="sched-bar">
         <span className="faint">
           {schedules.length === 0 ? "No schedules yet." : `${schedules.length} schedule${schedules.length > 1 ? "s" : ""}`}
         </span>
@@ -129,7 +137,7 @@ export function Schedules({ schedules, presets, modes, live, actions, create, ch
           <Icon name="plus" />
           New schedule
         </button>
-      </div>
+      </div>}
       {editing && (
         <ScheduleForm
           initial={editing}
@@ -145,11 +153,10 @@ export function Schedules({ schedules, presets, modes, live, actions, create, ch
         />
       )}
       <ul className="sched-list">
-        {schedules.map((s) => (
-          <ScheduleCard key={s.id} schedule={s} live={live} actions={actions} onEdit={setEditing} />
+        {shown.map((s) => (
+          <ScheduleCard key={s.id} schedule={s} live={live} actions={actions} onEdit={setEditing} detail={only !== undefined} />
         ))}
       </ul>
-      {children}
     </div>
   );
 }
@@ -159,7 +166,9 @@ function ScheduleCard({
   live,
   actions,
   onEdit,
+  detail,
 }: {
+  detail: boolean;
   schedule: ScheduleMeta;
   live: boolean;
   actions: ScheduleActions;
@@ -167,7 +176,7 @@ function ScheduleCard({
 }) {
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
-  const [all, setAll] = useState(false);
+  const [all, setAll] = useState(detail);
   async function act(p: Promise<string | null>) {
     setError(null);
     setError(await p);

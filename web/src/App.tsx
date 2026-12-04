@@ -6,12 +6,12 @@ import { type AgentHost, AgentLogs, PermissionAnswer, visible } from "./agent";
 import { Connection, type Status } from "./connection";
 import { type ContinueDraft, continueDraft } from "./continuation";
 import { Inbox, type InboxActions } from "./inbox";
-import { WatcherApproval, Watchers, waitingWatcherItems } from "./watchers";
+import { WatcherApproval, type WatcherCreate, Watchers, waitingWatcherItems } from "./watchers";
 import { Usage, resetTime, useNow } from "./usage-view";
 import { usageRows } from "./usage";
 import { desktopNotify } from "./tray";
 import { useTray } from "./use-tray";
-import { type Dismissal, activity, activityLabel, buildTree, dismissal, inboxItems, workspaceOf } from "./model";
+import { type Dismissal, activity, activityLabel, buildTree, dismissal, inboxItems, moreUrgent, workspaceOf } from "./model";
 import { Overview } from "./overview";
 import { type ScheduleActions, Schedules } from "./schedules";
 import { Palette, type PaletteItem, PauseAll, Settings } from "./palette";
@@ -49,7 +49,10 @@ import { usePrefs } from "./prefs";
 import { Home, type HomeStart } from "./home";
 import { Icon, type IconName, Logo } from "./icons";
 import { SearchView } from "./search";
-import { type DeskView, Sidebar, shortPath } from "./sidebar";
+import { type DeskView, Sidebar, type SidebarProps, shortPath } from "./sidebar";
+import { type WatchSelection, roomRows, watchRows } from "./side-rows";
+import { askMention } from "./mention-ask";
+import { useMemoryCount } from "./memory";
 import { EnvStatus, Machines, useEnvironments } from "./env-view";
 import { environmentLabel } from "./environments";
 import { type TermEvents, Terminals } from "./terminal";
@@ -232,7 +235,11 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
   const [phoneView, setPhoneView] = useState<PhoneView>(openHome ? "home" : "inbox");
   const [deskView, setDeskView] = useState<DeskView>(openHome ? "home" : "panes");
   const [schedules, setSchedules] = useState<ScheduleMeta[] | null>(null);
-  const [newSchedule, setNewSchedule] = useState(0);
+  const [newSchedule, setNewSchedule] = useState(false);
+  const [newWatcher, setNewWatcher] = useState<WatcherCreate | null>(null);
+  // The watcher or schedule whose detail is open; null: all of them.
+  const [watching, setWatching] = useState<WatchSelection | null>(null);
+  const [clients, setClients] = useState<number | null>(null);
   const [watchers, setWatchers] = useState<WatcherMeta[] | null>(null);
   const [dialog, setDialog] = useState<
     "palette" | "settings" | "setup" | "worktree" | "close-ws" | "pause-all" | null
@@ -443,6 +450,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
             setWorkspaces(message.workspaces);
             setPanes(new Map(message.panes.map((p) => [p.id, p])));
             setUsage(message.usage ?? []);
+            setClients(message.clients ?? null);
             break;
           case "snapshot_begin":
             terms
@@ -682,6 +690,11 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
     [request, command],
   );
   const approvals = useMemo(() => waitingWatcherItems(watchers), [watchers]);
+  // Asked again after a memory notice changes and after Settings closes.
+  const memoryNotices = [...panes.values()]
+    .map((p) => (p.agent?.memory_notice ? `${p.agent.memory_notice.id}:${p.agent.memory_notice.state}` : ""))
+    .join("");
+  const memories = useMemoryCount(request, live && features.includes("rooms"), `${memoryNotices} ${dialog === "settings"}`);
   const inboxCount = items.length + approvals.length;
   const inbox = (
     <Inbox items={items} live={live} actions={inboxActions}>
@@ -974,6 +987,37 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
     if (phone) setPhoneView(next === "panes" ? "term" : next);
   }
 
+  /** The watchers view: one item's detail, or all of them. */
+  function showWatchers(selection: WatchSelection | null) {
+    setWatching(selection);
+    show("watchers");
+  }
+
+  function newWatch(kind: WatcherCreate) {
+    showWatchers(null);
+    if (watchers) setNewWatcher(kind);
+    else setNewSchedule(true);
+  }
+
+  /** A room starts with a mention in a thread: the focused one, if it is one. */
+  async function newRoom() {
+    const meta = focused === null ? undefined : panesRef.current.get(focused);
+    const thread = meta?.agent && !meta.agent.profile && !meta.agent.settled ? meta : undefined;
+    if (!thread) {
+      show("home");
+      setNotice("A room starts in a thread: open or start one, then press + on Rooms or type @name on a new line");
+      return;
+    }
+    const result = await request({ op: "profiles" });
+    if ("Err" in result) return setNotice(result.Err);
+    if (!profilesOf(result.Ok).length) {
+      setNotice("No agent profiles yet: add one to bring it into a room");
+      return;
+    }
+    openPane(thread.id);
+    askMention(thread.id);
+  }
+
   function askToCloseWorkspace() {
     if (!workspace) return;
     setClosingWs(workspace.id);
@@ -1211,11 +1255,11 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
     ),
     { id: "overview", icon: "grid" as const, group: "View", label: "Overview", hint: "all agents", run: () => show("overview") },
     {
-      id: "schedules", icon: "clock" as const,
+      id: "watchers", icon: "clock" as const,
       group: "View",
-      label: "Schedules",
-      hint: schedules ? `${schedules.length} scheduled` : "",
-      run: () => show("schedules"),
+      label: "Watchers",
+      hint: schedules ? `${(watchers?.length ?? 0) + schedules.length} watching` : "",
+      run: () => showWatchers(null),
     },
     ...(schedules
       ? [
@@ -1225,8 +1269,8 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
             label: "New schedule",
             hint: "an agent on a cron schedule",
             run: () => {
-              show("schedules");
-              setNewSchedule((n) => n + 1);
+              showWatchers(null);
+              setNewSchedule(true);
             },
           },
           ...schedules.map((s) => ({
@@ -1391,22 +1435,45 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
     </>
   );
   const overview = <Overview projects={projects} live={live} actions={inboxActions} />;
-  const schedulesView = (
-    <Schedules
-      schedules={schedules}
-      presets={(presets?.presets ?? []).filter((p) => p.agent).map((p) => p.name)}
-      modes={Object.fromEntries((presets?.presets ?? []).map((p) => [p.name, p.permission_mode ?? null]))}
-      live={live}
-      actions={scheduleActions}
-      create={newSchedule}
-    >
-      {watchers && (
-        <Watchers watchers={watchers} presets={(presets?.presets ?? [])
-          .filter((p) => p.agent && !["bypass", "bypassPermissions", "danger-full-access"].includes(p.permission_mode ?? ""))
-          .map((p) => p.name)}
-          live={live} request={request} open={inboxActions.open} />
+  // A detail whose watcher or schedule is gone falls back to the list.
+  const detail = watching &&
+    (watching.kind === "watcher" ? watchers : schedules)?.some((item) => item.id === watching.id)
+    ? watching : null;
+  const watcherList = watchers && detail?.kind !== "schedule" && (
+    <Watchers key={detail?.id ?? "all"} watchers={watchers} presets={(presets?.presets ?? [])
+      .filter((p) => p.agent && !["bypass", "bypassPermissions", "danger-full-access"].includes(p.permission_mode ?? ""))
+      .map((p) => p.name)}
+      live={live} request={request} open={inboxActions.open}
+      only={detail?.id} create={newWatcher} onCreated={() => setNewWatcher(null)} />
+  );
+  const watchersView = (
+    <>
+      {detail && (
+        <div className="watch-back">
+          <button type="button" className="button quiet" onClick={() => setWatching(null)}>
+            <Icon name="back" />
+            All watchers
+          </button>
+        </div>
       )}
-    </Schedules>
+      {detail?.kind === "watcher" ? (
+        <div className="schedules">{watcherList}</div>
+      ) : (
+        <Schedules
+          key={detail?.id ?? "all"}
+          schedules={schedules}
+          presets={(presets?.presets ?? []).filter((p) => p.agent).map((p) => p.name)}
+          modes={Object.fromEntries((presets?.presets ?? []).map((p) => [p.name, p.permission_mode ?? null]))}
+          live={live}
+          actions={scheduleActions}
+          create={newSchedule}
+          onCreated={() => setNewSchedule(false)}
+          only={detail?.id}
+        >
+          {watcherList}
+        </Schedules>
+      )}
+    </>
   );
   const diffPanel = (ws: number) => (
     <DiffPanel ws={ws} live={live} request={request} onClose={() => setDiffOpen(false)} onPr={notePr} />
@@ -1432,22 +1499,51 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
       Enable notifications
     </button>
   );
-  const footer = (
-    <>
-      {notify}
-      <StatusLine status={status} />
-    </>
-  );
-  const deskFooter = (
-    <>
-      <button type="button" className="foot-btn" onClick={() => setDialog("settings")}>
-        <Icon name="sliders" />
-        Settings
-      </button>
-      <span className="spacer" />
-      {notify}
-    </>
-  );
+  const sidebar: SidebarProps = {
+    env: machine,
+    machines: envs.list.length ? <Machines envs={envs} live={status.kind === "live"} /> : undefined,
+    live: status.kind === "live",
+    projects,
+    items,
+    approvals: approvals.map(({ watcher, item, status }) => ({
+      key: `${item.id}-${status}`,
+      name: watcher.name,
+      title: item.title,
+    })),
+    view: deskView,
+    selectedWs: wsId,
+    focused,
+    onWorkspace: (id) => {
+      setWsId(id);
+      show("panes");
+    },
+    onPane: (_, pane) => openPane(pane),
+    archived,
+    onRestore: restore,
+    onView: (view) => (view === "watchers" ? showWatchers(null) : show(view)),
+    onSearch: () => setDialog("palette"),
+    onNewTask: () => show("home"),
+    memories,
+    onMemory: () => {
+      setSettingsAt("memory");
+      setDialog("settings");
+    },
+    rooms: features.includes("rooms") ? roomRows(projects, activity, moreUrgent) : null,
+    onNewRoom: () => void newRoom(),
+    watch: watchers || schedules
+      ? {
+          rows: watchRows(watchers, schedules, now),
+          selected: detail,
+          onOpen: (row) => showWatchers({ kind: row.kind, id: row.id }),
+          onNew: () => newWatch("form"),
+          onDescribe: watchers ? () => newWatch("describe") : undefined,
+        }
+      : null,
+    onSettings: () => setDialog("settings"),
+    clients: status.kind === "live" ? clients : null,
+    footer: notify,
+    prs,
+  };
 
   if (phone) {
     return (
@@ -1456,8 +1552,9 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
           view={phoneView}
           onView={setPhoneView}
           env={machine}
-          machines={envs.list.length ? <Machines envs={envs} live={status.kind === "live"} /> : undefined}
-          projects={projects}
+          sidebar={
+            <Sidebar {...sidebar} footer={<>{notify}{status.kind !== "live" && <StatusLine status={status} />}</>} />
+          }
           inboxCount={inboxCount}
           wsId={wsId}
           focused={focused}
@@ -1468,9 +1565,6 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
           onCtrl={setCtrl}
           onKey={pressKey}
           onOpen={openPane}
-          onWorkspace={(id) => setWsId(id)}
-          archived={archived}
-          onRestore={restore}
           home={
             <Home
               key={draft?.from ?? "new"}
@@ -1485,12 +1579,11 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
           inbox={inbox}
           usage={usagePill}
           overview={overview}
-          schedules={schedulesView}
+          watchers={watchersView}
           search={search}
           diff={canDiff && diffOpen && workspace ? diffPanel(workspace.id) : undefined}
           onPalette={() => setDialog("palette")}
           banners={banners}
-          footer={footer}
           dialogs={dialogs}
         />
       </DictationEnv.Provider>
@@ -1505,8 +1598,8 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
       ? "Inbox"
       : deskView === "overview"
         ? "All agents"
-        : deskView === "schedules"
-          ? "Schedules"
+        : deskView === "watchers"
+          ? "Watchers"
         : deskView === "search"
           ? "Search"
           : (wsLabel ?? "No workspace");
@@ -1574,26 +1667,12 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
         </header>
         <div className="body">
           <Sidebar
-            env={machine}
-            machines={envs.list.length ? <Machines envs={envs} live={status.kind === "live"} /> : undefined}
-            live={status.kind === "live"}
-            projects={projects}
-            items={items}
-            view={deskView}
-            selectedWs={wsId}
-            focused={focused}
+            {...sidebar}
             onWorkspace={(id) => {
               setWsId(id);
               setDeskView("panes");
             }}
-            onPane={(_, pane) => openPane(pane)}
-            archived={archived}
-            onRestore={restore}
-            onView={setDeskView}
-            schedules={schedules ? schedules.length : null}
-            onSearch={() => setDialog("palette")}
-            footer={deskFooter}
-            prs={prs}
+            onView={(view) => (view === "watchers" ? showWatchers(null) : setDeskView(view))}
           />
 
           <section className="main">
@@ -1645,13 +1724,13 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
             )}
             {deskView === "inbox" && inbox}
             {deskView === "overview" && overview}
-            {deskView === "schedules" && (
+            {deskView === "watchers" && (
               <div className="view-head">
-                <span className="view-title">Schedules</span>
-                <span className="faint">Scheduled agents and watchers</span>
+                <span className="view-title">Watchers</span>
+                <span className="faint">Watchers and scheduled agents</span>
               </div>
             )}
-            {deskView === "schedules" && schedulesView}
+            {deskView === "watchers" && watchersView}
             {deskView === "search" && search}
             <div className="layout" ref={layoutBox} hidden={deskView !== "panes" || !workspace}>
               <DictationShown.Provider value={deskView === "panes"}>

@@ -23,6 +23,7 @@ import { Icon } from "./icons";
 import { Markdown } from "./md";
 import { type WidgetAnswer, WidgetContext } from "./widget-view";
 import { MemoryCard } from "./memory";
+import { mentionAsks, takeMention, withMention } from "./mention-ask";
 import { mentionedHandles, type Profile, profileOf } from "./mentions";
 import { ComposerMenu, useComposerMenu } from "./composer-menu";
 import type { SlashCommand } from "./completions";
@@ -590,6 +591,18 @@ export function ChatView({
       box.current?.setSelectionRange(at, at);
     });
   });
+  // "New room" in the sidebar: start a mention in this thread's box.
+  const asks = useSyncExternalStore(mentionAsks.subscribe, mentionAsks.count);
+  useEffect(() => {
+    if (!room || !takeMention(pane)) return;
+    const next = withMention(box.current?.value ?? "");
+    setText(next);
+    setCaret(next.length);
+    requestAnimationFrame(() => {
+      box.current?.focus();
+      box.current?.setSelectionRange(next.length, next.length);
+    });
+  }, [asks, pane, room]);
   const [preview, setPreview] = useState<{ file: PreviewSelection | null; attempt: number } | null>(null);
   const previewTrigger = useRef<HTMLButtonElement | null>(null);
   const shownPreview = host.files ? preview : null;

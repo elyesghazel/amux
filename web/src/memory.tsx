@@ -32,6 +32,27 @@ function parse(reply: ReplyResult): MemoryView | string {
   return payload;
 }
 
+/** How many memories are saved, for the sidebar; null when this client may not
+ * read them. Asked again when `changed` does. */
+export function useMemoryCount(
+  request: (req: Request) => Promise<ReplyResult>,
+  ready: boolean,
+  changed: string,
+): number | null {
+  const [count, setCount] = useState<number | null>(null);
+  useEffect(() => {
+    if (!ready) return setCount(null);
+    let active = true;
+    void request({ op: "memory", action: "list" }).then((reply) => {
+      if (!active) return;
+      const result = parse(reply);
+      setCount(typeof result === "string" || !result.available ? null : result.entries.length);
+    });
+    return () => { active = false; };
+  }, [ready, changed, request]);
+  return count;
+}
+
 export function MemoryCard({ notice, pane, live, send }: {
   notice: MemoryNotice;
   pane: PaneId;

@@ -828,6 +828,7 @@ kbd {
   flex-direction: column;
   min-height: 0;
   padding: 0.5rem 0.5rem 0;
+  /* Only the middle scrolls; the whole bar does on a very short window. */
   overflow-y: auto;
   scrollbar-width: none;
   border-right: 1px solid var(--line);
@@ -1032,12 +1033,13 @@ kbd {
 }
 
 .side-foot {
-  position: sticky;
-  bottom: 0;
+  position: relative;
   display: flex;
+  flex: none;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.25rem;
-  margin: auto -0.5rem 0;
+  gap: 0.25rem 0.5rem;
+  margin: 0 -0.5rem;
   padding: 0.5rem;
   border-top: 1px solid var(--line);
   background: var(--chrome);
@@ -3262,9 +3264,6 @@ kbd {
   display: flex;
   flex-direction: column;
 }
-.phone-agents .tree {
-  padding: 0 0.5rem 0.75rem;
-}
 .phone-agents .ag {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -3296,16 +3295,6 @@ kbd {
 }
 .phone-agents .wt-h {
   height: 2.25rem;
-}
-.phone-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.75rem;
-  margin-top: auto;
-  padding: 0.75rem 1rem;
-  border-top: 1px solid var(--line);
-  font-size: var(--fs-s);
 }
 .phone-term {
   flex: 1;
@@ -6711,4 +6700,214 @@ input[type="radio"] {
 .ship-new {
   font-size: 0.6875rem;
   overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------- grouped sidebar (#99) */
+
+.sidebar > .mx,
+.sidebar > .search,
+.sidebar > .nav {
+  flex: none;
+}
+.side-scroll {
+  flex: 1 1 0;
+  min-height: 7rem;
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding-bottom: 0.5rem;
+}
+.side-scroll .tree {
+  padding-bottom: 0;
+}
+.sidebar .group-h {
+  flex: none;
+}
+.sidebar .group-h h2 {
+  margin: 0;
+  font: inherit;
+}
+.side-add {
+  width: 1.5rem;
+  height: 1.5rem;
+  margin-left: auto;
+}
+.side-add[aria-current="page"] {
+  background: var(--sel);
+  color: var(--text);
+}
+.side-none {
+  margin: 0;
+  padding: 0.125rem 0.5rem;
+  color: var(--text-3);
+  font-size: var(--fs-s);
+}
+.sidebar > .needs-list {
+  flex: 0 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 3.5rem;
+  max-height: 30%;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.needs-list > * {
+  flex: none;
+}
+.needs-list.quiet .group-h {
+  color: var(--text-3);
+}
+.side-watch {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 6rem;
+  max-height: 34%;
+  margin: 0 -0.5rem;
+  padding: 0 0.5rem 0.25rem;
+  border-top: 1px solid var(--line);
+}
+.side-watch > .group-h {
+  margin-top: 0.375rem;
+}
+.side-watch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.srow {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  height: var(--row);
+  padding: 0 0.5rem;
+  border-radius: var(--r);
+  text-align: left;
+  white-space: nowrap;
+  min-width: 0;
+}
+.srow:hover {
+  background: var(--hover);
+}
+.srow.selected {
+  background: var(--sel);
+}
+.srow-name {
+  flex: 0 1 auto;
+  min-width: 3rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+.srow-meta {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-3);
+  font-size: var(--fs-s);
+}
+.srow.needs .srow-meta {
+  color: var(--need);
+}
+.srow .sd.failed {
+  background: var(--bad);
+}
+.srow-new .icon {
+  width: 0.75rem;
+  height: 0.75rem;
+  color: var(--text-3);
+}
+.srow-new .srow-name {
+  color: var(--text-3);
+  font-size: var(--fs-s);
+}
+.settled-more .icon {
+  width: 0.875rem;
+  height: 0.875rem;
+  margin: 0 0.125rem;
+  color: var(--text-3);
+}
+.side-foot .foot-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+.side-foot .foot-btn:disabled {
+  opacity: 0.45;
+}
+.side-clients {
+  white-space: nowrap;
+}
+.side-archived {
+  position: absolute;
+  right: 0.5rem;
+  bottom: 100%;
+  left: 0.5rem;
+  max-height: 16rem;
+  margin-bottom: 0.25rem;
+  padding: 0.25rem;
+  overflow-y: auto;
+  border-radius: var(--r);
+  background: var(--float);
+  box-shadow: var(--shadow);
+  z-index: 5;
+}
+.side-archived ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.watch-back {
+  padding: 0.75rem 0.75rem 0;
+}
+
+/* The phone shows the same groups as one scrolling column. */
+.phone-agents .sidebar {
+  flex: 1 0 auto;
+  overflow: visible;
+  border: 0;
+  background: none;
+}
+.phone-agents .side-scroll {
+  flex: none;
+  min-height: 0;
+  overflow: visible;
+}
+.phone-agents .sidebar > .needs-list,
+.phone-agents .side-watch {
+  flex: none;
+  max-height: none;
+  min-height: 0;
+}
+.phone-agents .tree {
+  padding: 0;
+}
+.phone-agents .side-watch {
+  margin-top: 0.75rem;
+}
+.phone-agents .side-foot {
+  margin-top: auto;
+}
+.phone-agents .srow,
+.phone-agents .nav-row {
+  height: 2.75rem;
+}
+.phone-agents .search {
+  height: 2.75rem;
+}
+.phone-agents .search kbd {
+  display: none;
+}
+.phone-agents .side-add {
+  width: 2.25rem;
+  height: 2.25rem;
+}
+.phone-agents .sidebar .group-h {
+  height: 2.25rem;
 }

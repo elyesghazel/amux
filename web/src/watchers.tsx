@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 
 import { visible } from "./agent";
 import type { PaneId, ReplyResult, Request, WatcherItem, WatcherMeta, WatcherSource, WatcherSpec } from "./protocol";
@@ -125,12 +125,19 @@ export function WatcherApproval({
   );
 }
 
-export function Watchers({ watchers, presets, live, request, open }: {
+/** What the sidebar asked for: the empty form, or the one-sentence draft. */
+export type WatcherCreate = "form" | "describe";
+
+export function Watchers({ watchers, presets, live, request, open, only, create, onCreated }: {
   watchers: WatcherMeta[];
   presets: string[];
   live: boolean;
   request: WatcherRequest;
   open(pane: PaneId): void;
+  /** One watcher's detail: just its card, items open. */
+  only?: number;
+  create?: WatcherCreate | null;
+  onCreated?(): void;
 }) {
   const [editing, setEditing] = useState<WatcherSpec | null>(null);
   const [description, setDescription] = useState("");
@@ -139,6 +146,22 @@ export function Watchers({ watchers, presets, live, request, open }: {
   const [error, setError] = useState("");
   const [missing, setMissing] = useState<string[]>([]);
   const [hook, setHook] = useState<{ path: string; secret: string } | null>(null);
+
+  useEffect(() => {
+    if (!create) return;
+    setError("");
+    setMissing([]);
+    if (create === "describe") {
+      setEditing(null);
+      setDrafting(true);
+    } else {
+      setDrafting(false);
+      setEditing(blank(presets[0] ?? ""));
+    }
+    onCreated?.();
+    // Only a new request opens a form.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [create]);
 
   async function draft(event: FormEvent) {
     event.preventDefault();
@@ -187,9 +210,10 @@ export function Watchers({ watchers, presets, live, request, open }: {
   }
 
   const idle = live && !busy && !editing && !drafting;
+  const shown = only === undefined ? watchers : watchers.filter((watcher) => watcher.id === only);
   return (
     <section className="watchers" aria-label="Watchers">
-      <div className="sched-bar watcher-bar">
+      {only === undefined && <div className="sched-bar watcher-bar">
         <h2>Watchers</h2>
         <div className="actions">
           <button type="button" className="button quiet" disabled={!idle} onClick={() => {
@@ -202,7 +226,7 @@ export function Watchers({ watchers, presets, live, request, open }: {
             setEditing(blank(presets[0] ?? ""));
           }}>New watcher</button>
         </div>
-      </div>
+      </div>}
       {drafting && (
         <form className="sched-form" onSubmit={(event) => void draft(event)}>
           <label>What should trigger an agent?
@@ -231,10 +255,10 @@ export function Watchers({ watchers, presets, live, request, open }: {
           <button type="button" className="button quiet" onClick={() => setHook(null)}>Hide secret</button>
         </div>
       )}
-      {watchers.length === 0 && !editing && !drafting && <p className="muted">No watchers yet.</p>}
+      {shown.length === 0 && !editing && !drafting && <p className="muted">No watchers yet.</p>}
       <ul className="sched-list">
-        {watchers.map((watcher) => (
-          <WatcherCard key={watcher.id} watcher={watcher} disabled={!idle} act={act}
+        {shown.map((watcher) => (
+          <WatcherCard key={watcher.id} watcher={watcher} disabled={!idle} act={act} detail={only !== undefined}
             edit={() => void edit(watcher)} open={open} />
         ))}
       </ul>
@@ -242,8 +266,9 @@ export function Watchers({ watchers, presets, live, request, open }: {
   );
 }
 
-function WatcherCard({ watcher, disabled, act, edit, open }: {
+function WatcherCard({ watcher, disabled, act, edit, open, detail }: {
   watcher: WatcherMeta;
+  detail: boolean;
   disabled: boolean;
   act(req: Request): Promise<void>;
   edit(): void;
@@ -282,7 +307,7 @@ function WatcherCard({ watcher, disabled, act, edit, open }: {
         ) : <button type="button" className="button quiet" disabled={disabled} onClick={() => setConfirm(true)}>Delete</button>}
       </div>
       {watcher.items.length > 0 && (
-        <details>
+        <details open={detail || undefined}>
           <summary>Recent items</summary>
           <ul className="runs">
             {watcher.items.map((item) => <RecentItem key={item.id} item={item} open={open} />)}

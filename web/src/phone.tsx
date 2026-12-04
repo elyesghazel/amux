@@ -3,21 +3,19 @@
 
 import { type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
 import { Icon, type IconName, Logo } from "./icons";
-import { type ProjectView, activity, activityLabel } from "./model";
+import { activity, activityLabel } from "./model";
 import { PaneBox, type PaneHost } from "./panes";
 import type { PaneId, PaneMeta } from "./protocol";
-import { AgentTree } from "./sidebar";
 import { BypassBadge } from "./modes";
 
-export type PhoneView = "home" | "inbox" | "overview" | "schedules" | "agents" | "search" | "term";
+export type PhoneView = "home" | "inbox" | "overview" | "watchers" | "agents" | "search" | "term";
 
 interface PhoneProps {
   view: PhoneView;
   onView(view: PhoneView): void;
   env: string;
-  /** The desktop app's environments, on top of the agent tree. */
-  machines?: ReactNode;
-  projects: ProjectView[];
+  /** The sidebar's groups, shown under the Agents tab (#99). */
+  sidebar: ReactNode;
   inboxCount: number;
   wsId: number | null;
   focused: PaneId | null;
@@ -29,21 +27,17 @@ interface PhoneProps {
   onCtrl(armed: boolean): void;
   onKey(key: Key): void;
   onOpen(pane: PaneId): void;
-  archived: PaneMeta[];
-  onRestore(pane: PaneMeta): void;
-  onWorkspace(ws: number): void;
   home: ReactNode;
   inbox: ReactNode;
   /** The usage pill (#65), with its popover. */
   usage?: ReactNode;
   overview: ReactNode;
-  schedules: ReactNode;
+  watchers: ReactNode;
   search: ReactNode;
   /** The open diff panel (#41), shown over the terminal. */
   diff?: ReactNode;
   onPalette(): void;
   banners: ReactNode;
-  footer: ReactNode;
   dialogs: ReactNode;
 }
 
@@ -68,7 +62,7 @@ export function Phone(props: PhoneProps) {
     { id: "inbox", label: "Inbox", icon: "inbox", count: props.inboxCount },
     { id: "home", label: "New", icon: "plus" },
     { id: "overview", label: "Overview", icon: "grid" },
-    { id: "schedules", label: "Schedules", icon: "clock" },
+    { id: "watchers", label: "Watchers", icon: "clock" },
     { id: "agents", label: "Agents", icon: "users" },
     { id: "search", label: "History", icon: "chat" },
     { id: "term", label: "Terminal", icon: "term" },
@@ -78,7 +72,7 @@ export function Phone(props: PhoneProps) {
     home: "New task",
     inbox: "Inbox",
     overview: "Overview",
-    schedules: "Schedules",
+    watchers: "Watchers",
     agents: "Agents",
     search: "History",
     term: "Terminal",
@@ -122,28 +116,10 @@ export function Phone(props: PhoneProps) {
       {view === "home" && props.home}
       {view === "inbox" && props.inbox}
       {view === "overview" && props.overview}
-      {view === "schedules" && props.schedules}
+      {view === "watchers" && props.watchers}
       {view === "search" && props.search}
 
-      {view === "agents" && (
-        <div className="phone-agents">
-          {props.machines}
-          <AgentTree
-            projects={props.projects}
-            selectedWs={props.wsId}
-            focused={props.focused}
-            onWorkspace={(ws) => {
-              props.onWorkspace(ws);
-              props.onView("term");
-            }}
-            onPane={(_, pane) => props.onOpen(pane)}
-            archived={props.archived}
-            onRestore={props.onRestore}
-          />
-          <footer className="phone-footer">{props.footer}</footer>
-        </div>
-      )}
-
+      {view === "agents" && <div className="phone-agents">{props.sidebar}</div>}
       {view === "term" && props.diff}
       {view === "term" && !props.diff && (
         <div className="phone-term">
