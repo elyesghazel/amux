@@ -359,6 +359,30 @@ only that agent.
     run time stays, and so does `cost`, labelled with the provider that reported it until the new one
     reports its own.
   - Only agent panes have meters. Terminal panes running an agent report none.
+- Continue in a new thread (#57): `AgentMeta.continue_at` is `[agents] handoff_at` (default 70, 0 turns it
+  off); from that context percentage clients turn the meter amber and offer "Continue in new thread".
+  - `cmd{op:"agent_brief", pane}` (full scope, refused from inside a pane, refused while parked at a usage
+    limit) asks the same agent for one short brief turn with a fixed prompt (goal, done with commits,
+    decisions and why, open items, files, branch, pitfalls; no tools). A running turn is never interrupted:
+    the brief is `waiting` and sent once the agent is idle. While it is `writing`, every tool request is
+    denied at once, and a prompt is refused; a prompt while `waiting` cancels it. Stop, an exit or a
+    handoff end it with no brief. `AgentMeta.brief?:{state: waiting|writing|ready, since_ms, text?,
+    event?}`; `brief{state, text?, truncated?, reason?}` events mark each step (ready, failed, cancelled).
+    The brief prompt is not a `user` event. The text is cut at 16 KB.
+  - The brief is the agent's output: untrusted. Clients put it into the home view's prompt box as text
+    (invisible characters marked), with folder, model and a mode, and send nothing until the person does.
+  - `cmd{op:"new_agent", ..., continue_from}` needs that pane's ready brief and a non-empty prompt. The
+    daemon carries nothing over: folder, model, mode and prompt are what the client sends, checked like any
+    new agent (Bypass still needs `confirm_bypass`). The web client starts the new thread in Ask when the
+    old one ran in Auto or Bypass (Codex: Auto) and names the old mode, so those are always picked again. A
+    new thread in the old agent's folder is split into its workspace (same worktree and branch), another
+    folder gets a workspace of its own. Both get `AgentLink{agent, provider, title}`s
+    (`AgentMeta.continued_to` / `continued_from`) and `continued_to` / `continued_from` events; the old one
+    is `settled` (listed under Settled) until it is prompted again. Links are stored as JSON in
+    `agents.links` (store v7) and survive restarts; a ready brief does not.
+  - Limits: in a mode that runs tools without asking (Accept edits for edits, Auto, Bypass, Codex Auto inside
+    its folder) the "no tools" in the prompt is a request the provider may ignore; perch denies only the
+    tool requests that reach it.
 - Config: a preset with `agent = "claude"` (plus optional `model`, `permission_mode`) starts an agent pane
   wherever a preset is used (`new_workspace`, `split`, `perch spawn --preset`). The default config has
   `claude-agent` and `codex-agent`. A Claude preset's `command` may add arguments, but none that perch sets or that weaken prompting: an
@@ -371,7 +395,8 @@ only that agent.
 - `PaneMeta.agent` (left out for terminal panes): `{id, provider, session_id?, model?, permission_mode,
   last_event, untrusted?, busy, running, pending:[{request_id, number, tool_use_id, tool_name, description, input, blocked_path,
   suggestions, event, truncated?, needs_review?}], limit?:{provider, event, reason, resets_at?, resume_at?},
-  parked?:[provider], meters?}` (see Meters). `number` counts the agent's requests from 1 (the
+  parked?:[provider], meters?, continue_at?, brief?, continued_to?, continued_from?, settled?}` (see Meters and
+  Continue in a new thread). `number` counts the agent's requests from 1 (the
   terminal view answers by it). `truncated`: `input` here is clipped to 16 KiB (the `permission` event has it
   whole). `needs_review`: the input is truncated, longer than 1 KiB, has a string with a line break, or has
   more than the one-line summary shows (only a `description`, and a Codex command's `cwd`, may be left out;
@@ -487,7 +512,7 @@ only that agent.
   `PERCH_PANE_TOKEN`: nothing in it needs them (no hooks, no perch MCP server), and with `PERCH_PANE` but no
   token a `perch` call from its tools is rejected instead of acting as the pane. Prompts and agent output are
   never written to the daemon log.
-- Not from inside a pane: `agent_answer`, `new_agent`, `agent_set_mode`, `trust_folder`, `agent_handoff`, `agent_resume`, `config_set`,
+- Not from inside a pane: `agent_answer`, `new_agent`, `agent_brief`, `agent_set_mode`, `trust_folder`, `agent_handoff`, `agent_resume`, `config_set`,
   `agents_purge`, `schedule_save`, `schedule_enable`, `schedule_delete` and `schedule_run`,
   and `/allow`, `/deny`, `/always`, `/trust`, `/handoff`, `/resume` typed into an agent pane, are refused when the WebSocket peer on the local socket is a pane's process or a
   descendant of one (terminal or agent pane) or of the daemon, the same `SO_PEERCRED` + `/proc` walk as for
