@@ -1,0 +1,24 @@
+▌⠋ parser fix · Claude ─ ctx 21% · $0… │ ⠋ shell ──────── ⎇ fix-tests  /srv/app
+                                       │
+  rust                                 │
+  if input.is_empty() { return None;   │
+  }                                    │
+                                       │
+ │ file     │ change │                 │
+ ├──────────┼────────┤                 │
+ │ parse.rs │ guard  │                 │
+                                       │
+   ✓ Read src/parse.rs                 │
+   ✓ Edited src/parse.rs +3 …          │
+     - a                               │
+     + b                               │
+     + c                               │
+     + d                               │
+   ⠋ Ran cargo test parser             │
+                                       │
+  /compact  [instructions]  Clear hi…  │
+  /review  Review a change             │
+ ┃ /                                   │
+ ┃ default model  Ask                  │
+  ctrl+c stop  enter send              │
+ ● devbox   C-k palette  C-b ? keys               ⠋ 1  ● 0 need you  ✓ 0  12:00

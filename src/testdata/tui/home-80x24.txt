@@ -21,4 +21,4 @@
 
 
 
- ● devbox                                         ○ 0  ● 0 need you  ✓ 0  12:00
+ ● devbox   C-k palette  C-b ? keys               ○ 0  ● 0 need you  ✓ 0  12:00

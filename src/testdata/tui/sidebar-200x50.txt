@@ -47,4 +47,4 @@
  ● review comments   1 waits │ ┃ Answer above, or Tab to write to the agent.                                      │ ┃ Message Claude
  ○ morning digest next 12:00 │ ┃ sonnet · high  Ask                                                               │ ┃ default model  Ask
  ✓ nightly te… ran 06:00, ok │  y allow  n deny  v full input  tab write                                          │  enter send  shift+tab mode  / commands  @ files  ↑ tools  C-b m modes
- ● devbox          connected │                                                                                                                                ○ 0  ● 1 need you  ✓ 0  C-b u jump  12:00
+ ● devbox          connected │    C-k palette  C-b ? keys                                                                                                     ○ 0  ● 1 need you  ✓ 0  C-b u jump  12:00

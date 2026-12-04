@@ -17,7 +17,9 @@ use crate::app::{App, Overlay};
 use crate::config::{Config, Theme};
 use crate::event::AppEvent;
 use crate::layout::Node;
-use crate::proto::{ClientMsg, Command, PaneMeta, Ring, RingKind, ServerMsg, WorkspaceMeta};
+use crate::proto::{
+    ClientMsg, Command, PaneMeta, Request, Ring, RingKind, ServerMsg, WorkspaceMeta,
+};
 use crate::theme::{Depth, Palette};
 
 type Sent = Rc<RefCell<Vec<ClientMsg>>>;
@@ -770,4 +772,149 @@ fn the_column_follows_the_daemon() {
         "{t}"
     );
     assert!(!t.contains("@ada") && !t.contains("morning digest"), "{t}");
+}
+
+#[test]
+fn ctrl_k_searches_everything() {
+    let (mut a, sent) = full(Depth::True);
+    let none = KeyModifiers::NONE;
+    key(&mut a, &sent, KeyCode::Char('k'), KeyModifiers::CONTROL);
+    snapshot("palette-120x40", &render(&mut a, 120, 40));
+    snapshot("palette-80x24", &render(&mut a, 80, 24));
+    for c in "morning".chars() {
+        key(&mut a, &sent, KeyCode::Char(c), none);
+    }
+    key(&mut a, &sent, KeyCode::Enter, none);
+    assert!(matches!(a.overlay, crate::app::Overlay::Watch { .. }));
+    key(&mut a, &sent, KeyCode::Esc, none);
+    // `>` keeps to commands, `@` to agents and terminals.
+    assert!(a.palette_items(">").iter().all(|i| i.group == "command"));
+    assert!(
+        a.palette_items("@")
+            .iter()
+            .all(|i| matches!(i.group, "agent" | "terminal"))
+    );
+    key(&mut a, &sent, KeyCode::Char('k'), KeyModifiers::CONTROL);
+    for c in ">close workspace".chars() {
+        key(&mut a, &sent, KeyCode::Char(c), none);
+    }
+    key(&mut a, &sent, KeyCode::Enter, none);
+    let before = commands(&sent).len();
+    key(&mut a, &sent, KeyCode::Char('y'), none);
+    assert!(matches!(
+        commands(&sent)[before..],
+        [Command::CloseWorkspace {
+            remove_worktree: false,
+            force: false,
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn a_terminal_keeps_ctrl_k() {
+    let (mut a, sent) = app(Depth::True);
+    state(&mut a, vec![pane(2, "shell", None)]);
+    key(&mut a, &sent, KeyCode::Char('k'), KeyModifiers::CONTROL);
+    assert!(matches!(a.overlay, crate::app::Overlay::None));
+    assert!(sent.borrow().iter().any(|m| matches!(
+        m,
+        ClientMsg::Input { bytes, .. } if bytes == &[0x0b]
+    )));
+    key(&mut a, &sent, KeyCode::Char('b'), KeyModifiers::CONTROL);
+    key(&mut a, &sent, KeyCode::Char('k'), KeyModifiers::CONTROL);
+    assert!(matches!(a.overlay, crate::app::Overlay::Palette { .. }));
+}
+
+/// The id of the newest request `want` picks.
+fn asked(sent: &Sent, want: impl Fn(&Request) -> bool) -> u64 {
+    sent.borrow()
+        .iter()
+        .rev()
+        .find_map(|m| match m {
+            ClientMsg::Request { id, req } if want(req) => Some(*id),
+            _ => None,
+        })
+        .expect("a request")
+}
+
+fn reply(app: &mut App, id: u64, v: Value) {
+    app.handle_message(ServerMsg::Reply { id, result: Ok(v) });
+}
+
+fn draft(app: &App) -> &str {
+    &app.chats[&1].draft
+}
+
+#[test]
+fn slash_and_at_complete_above_the_input() {
+    let (mut a, sent) = working(Depth::True);
+    let none = KeyModifiers::NONE;
+    let profiles = asked(&sent, |r| matches!(r, Request::Profiles));
+    reply(
+        &mut a,
+        profiles,
+        json!({"ok": true, "profiles": [{"handle": "ada", "name": "Ada"}]}),
+    );
+    key(&mut a, &sent, KeyCode::Char('/'), none);
+    let id = asked(&sent, |r| matches!(r, Request::AgentCommands { pane: 1 }));
+    reply(
+        &mut a,
+        id,
+        json!({"ok": true, "commands": [
+            {"name": "compact", "description": "Clear history, keep a summary", "hint": "[instructions]"},
+            {"name": "review", "description": "Review a change"},
+        ]}),
+    );
+    snapshot("completions-80x24", &render(&mut a, 80, 24));
+    // Enter picks; typed out, the next Enter sends it.
+    key(&mut a, &sent, KeyCode::Enter, none);
+    assert_eq!(draft(&a), "/compact ");
+    assert!(a.completions(1).is_empty());
+    key(&mut a, &sent, KeyCode::Enter, none);
+    assert!(matches!(
+        commands(&sent).last(),
+        Some(Command::AgentPrompt { text, .. }) if text == "/compact"
+    ));
+
+    // `@`: profiles first, then the folder's files.
+    for c in "see @a".chars() {
+        key(&mut a, &sent, KeyCode::Char(c), none);
+    }
+    let id = asked(
+        &sent,
+        |r| matches!(r, Request::AgentFiles { query, .. } if query == "a"),
+    );
+    reply(&mut a, id, json!({"ok": true, "files": ["src/a.rs"]}));
+    let labels: Vec<String> = a.completions(1).into_iter().map(|c| c.label).collect();
+    assert_eq!(labels, ["@ada", "@src/a.rs"]);
+    key(&mut a, &sent, KeyCode::Esc, none);
+    assert!(a.completions(1).is_empty());
+    key(&mut a, &sent, KeyCode::Backspace, none);
+    key(&mut a, &sent, KeyCode::Char('a'), none);
+    key(&mut a, &sent, KeyCode::Down, none);
+    key(&mut a, &sent, KeyCode::Tab, none);
+    assert_eq!(draft(&a), "see @src/a.rs ");
+}
+
+#[test]
+fn a_line_naming_a_profile_goes_to_the_room() {
+    let (mut a, sent) = working(Depth::True);
+    let id = asked(&sent, |r| matches!(r, Request::Profiles));
+    reply(
+        &mut a,
+        id,
+        json!({"ok": true, "profiles": [{"handle": "ada", "name": "Ada"}]}),
+    );
+    a.handle(AppEvent::Input(Event::Paste("@ada look at this".into())));
+    let before = commands(&sent).len();
+    key(&mut a, &sent, KeyCode::Enter, KeyModifiers::NONE);
+    let id = asked(
+        &sent,
+        |r| matches!(r, Request::RoomSay { thread: 1, handles, .. } if handles == &["ada"]),
+    );
+    assert_eq!(commands(&sent).len(), before);
+    // Refused: the message comes back.
+    reply(&mut a, id, json!({"ok": false, "error": "@ada is busy"}));
+    assert_eq!(draft(&a), "@ada look at this");
 }

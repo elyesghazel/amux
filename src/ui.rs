@@ -15,6 +15,7 @@ use crate::proto::RingKind;
 use crate::settings;
 use crate::view::PaneView;
 
+mod palette;
 mod sidebar;
 use sidebar::draw_sidebar;
 
@@ -648,6 +649,9 @@ fn draw_agent_pane(f: &mut Frame, app: &App, p: &PaneView, rect: Rect) {
             },
         );
     }
+    if focused && matches!(app.overlay, Overlay::None) && app.side_sel.is_none() {
+        palette::draw_completions(f, app, p.meta.id, col, boxed.y);
+    }
     let overlay_open = !matches!(app.overlay, Overlay::None) || app.side_sel.is_some();
     if focused && !answering && !overlay_open {
         let last = draft_lines
@@ -1006,6 +1010,21 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         muted,
     ));
 
+    // Where everything else is found, when there is room for it.
+    if !app.prefix_armed && app.flash.is_none() {
+        let pre = describe(&app.cfg.prefix);
+        // A terminal's program keeps ctrl+k.
+        let palette = if app.typing_into_terminal() {
+            format!("{pre} C-k")
+        } else {
+            "C-k".to_string()
+        };
+        let hint = Span::styled(format!("   {palette} palette  {pre} ? keys"), muted);
+        let used: usize = left.iter().chain(&right).map(Span::width).sum();
+        if used + hint.width() + 2 <= area.width as usize {
+            left.push(hint);
+        }
+    }
     f.render_widget(Paragraph::new(Line::from(left)).style(bg), area);
     f.render_widget(
         Paragraph::new(Line::from(right)).alignment(Alignment::Right),
@@ -1168,6 +1187,7 @@ fn draw_overlay(f: &mut Frame, app: &App) {
                 .scroll((*scroll, 0));
             f.render_widget(p, r);
         }
+        Overlay::Palette { query, sel } => palette::draw_palette(f, app, area, query, *sel),
         Overlay::Confirm(c) => {
             let text = match c {
                 Confirm::ClosePane(id) => {
@@ -1178,6 +1198,7 @@ fn draw_overlay(f: &mut Frame, app: &App) {
                         .unwrap_or_default();
                     format!("Close '{name}'? Its process is still running.")
                 }
+                Confirm::CloseWorkspace(_) => "Close this workspace and its panes?".to_string(),
                 Confirm::Quit => "Detach from perch?".to_string(),
             };
             let r = popup(area, 52, 5);

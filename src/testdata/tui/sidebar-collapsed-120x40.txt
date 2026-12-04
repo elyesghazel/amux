@@ -37,4 +37,4 @@
  ┃ Answer above, or Tab to write to the agent.             │ ┃ Message Claude
  ┃ sonnet · high  Ask                                      │ ┃ default model  Ask
   y allow  n deny  v full input  tab write                 │  enter send  shift+tab mode  / commands  @ files  ↑ tools
- ● devbox                                                                     ○ 0  ● 1 need you  ✓ 0  C-b u jump  12:00
+ ● devbox   C-k palette  C-b ? keys                                           ○ 0  ● 1 need you  ✓ 0  C-b u jump  12:00

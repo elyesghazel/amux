@@ -37,4 +37,4 @@
                              │ ┃ Message Claude                           │
  Watchers                    │ ┃ default model  Ask                       │
    None yet                  │  ctrl+c stop  enter send  shift+tab mode   │
- ● devbox          connected │                                                            ⠋ 1  ● 0 need you  ✓ 0  12:00
+ ● devbox          connected │    C-k palette  C-b ? keys                                 ⠋ 1  ● 0 need you  ✓ 0  12:00

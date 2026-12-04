@@ -21,4 +21,4 @@
  ○ morning digest next 12:00 │te to …  │ ┃ Message Claude
  ✓ nightly te… ran 06:00, ok │         │ ┃ default model  Ask
  ● devbox          connected │t        │  enter send  shift+tab mode
- ● devbox                             ○ 0  ● 1 need you  ✓ 0  C-b u jump  12:00
+ ● devbox   C-k palette  C-b ? keys   ○ 0  ● 1 need you  ✓ 0  C-b u jump  12:00

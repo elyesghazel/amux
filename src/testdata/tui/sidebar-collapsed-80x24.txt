@@ -21,4 +21,4 @@
  ┃ Answer above, or Tab to write to …  │ ┃ Message Claude
  ┃ sonnet · high  Ask                  │ ┃ default model  Ask
   y allow  n deny  v full input        │  enter send  shift+tab mode
- ● devbox                             ○ 0  ● 1 need you  ✓ 0  C-b u jump  12:00
+ ● devbox   C-k palette  C-b ? keys   ○ 0  ● 1 need you  ✓ 0  C-b u jump  12:00

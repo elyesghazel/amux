@@ -37,4 +37,4 @@
                              │ ┃ Answer above, or Tab to write to the agent.
  Watchers                    │ ┃ default model  Ask
    None yet                  │  y allow  n deny  v full input  tab write
- ● devbox          connected │                                                ○ 0  ● 1 need you  ✓ 0  C-b u jump  12:00
+ ● devbox          connected │    C-k palette  C-b ? keys                     ○ 0  ● 1 need you  ✓ 0  C-b u jump  12:00

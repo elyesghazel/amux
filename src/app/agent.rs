@@ -320,9 +320,14 @@ impl App {
             }
             return;
         }
-        if self.chat_nav(pane, &k) {
+        if self.composer_key(pane, &k) || self.chat_nav(pane, &k) {
             return;
         }
+        let before = self
+            .chats
+            .get(&pane)
+            .map(|c| c.draft.clone())
+            .unwrap_or_default();
         let ui = self.chats.entry(pane).or_default();
         match k.code {
             KeyCode::Tab if request.is_some() => ui.typing = false,
@@ -340,7 +345,9 @@ impl App {
                 if !text.is_empty() {
                     ui.draft.clear();
                     ui.scroll = 0;
-                    self.agent_cmd(Command::AgentPrompt { pane, text });
+                    if !self.say_to_room(pane, &text) {
+                        self.agent_cmd(Command::AgentPrompt { pane, text });
+                    }
                 }
             }
             KeyCode::Backspace => {
@@ -374,6 +381,7 @@ impl App {
                 }
             }
         }
+        self.composer_changed(pane, &before);
     }
 
     /// Scrolling and the tool rows. True when the key was one of those.
@@ -418,11 +426,10 @@ impl App {
     }
 
     pub(super) fn chat_paste(&mut self, pane: PaneId, text: &str) {
-        self.chats
-            .entry(pane)
-            .or_default()
-            .draft
-            .push_str(&text.replace("\r\n", "\n"));
+        let ui = self.chats.entry(pane).or_default();
+        let before = ui.draft.clone();
+        ui.draft.push_str(&text.replace("\r\n", "\n"));
+        self.composer_changed(pane, &before);
     }
 
     /// The mode picker for the focused agent pane (or the home draft).

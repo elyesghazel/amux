@@ -37,4 +37,4 @@
                              │
  Watchers                    │
    None yet                  │
- ● devbox          connected │                                                            ○ 0  ● 0 need you  ✓ 0  12:00
+ ● devbox          connected │    C-k palette  C-b ? keys                                 ○ 0  ● 0 need you  ✓ 0  12:00

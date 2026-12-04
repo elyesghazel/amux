@@ -1,6 +1,8 @@
 //! TUI state, input handling, layout and terminal notifications.
 
 mod agent;
+mod compose;
+mod palette;
 mod sidebar;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -45,6 +47,7 @@ pub enum Action {
     ScrollMode,
     ToggleSidebar,
     FocusSidebar,
+    Palette,
     Help,
     ModePicker,
     ContinueThread,
@@ -80,6 +83,7 @@ impl Action {
             "scroll_mode" => ScrollMode,
             "toggle_sidebar" => ToggleSidebar,
             "focus_sidebar" => FocusSidebar,
+            "palette" => Palette,
             "help" => Help,
             "mode_picker" => ModePicker,
             "continue_thread" => ContinueThread,
@@ -117,6 +121,7 @@ impl Action {
             ScrollMode => "scroll back".into(),
             ToggleSidebar => "toggle sidebar".into(),
             FocusSidebar => "walk the sidebar".into(),
+            Palette => "command palette".into(),
             Help => "help".into(),
             ModePicker => "permission mode".into(),
             ContinueThread => "continue in a new thread".into(),
@@ -144,6 +149,7 @@ impl Action {
             "scroll_mode" => "scroll back",
             "toggle_sidebar" => "show / hide the sidebar",
             "focus_sidebar" => "walk the sidebar with the keys",
+            "palette" => "command palette (search everything)",
             "help" => "this help",
             "mode_picker" => "permission mode of the agent",
             "continue_thread" => "continue the agent in a new thread",
@@ -164,6 +170,7 @@ pub enum LaunchTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Confirm {
     ClosePane(PaneId),
+    CloseWorkspace(WorkspaceId),
     Quit,
 }
 
@@ -187,6 +194,11 @@ pub enum Overlay {
         sel: usize,
     },
     Confirm(Confirm),
+    /// Ctrl+K (#98).
+    Palette {
+        query: String,
+        sel: usize,
+    },
     /// The permission mode picker (screen 21).
     Mode {
         target: ModeTarget,
@@ -268,6 +280,8 @@ pub struct App {
     pub side_sel: Option<(usize, SideHit)>,
     /// What the daemon says it can do.
     features: Vec<String>,
+    /// What the agent composer completes.
+    composer: compose::Composer,
     pub watchers: Vec<WatcherMeta>,
     pub schedules: Vec<ScheduleMeta>,
     /// Fixed time and clock for snapshot tests.
@@ -321,6 +335,7 @@ impl App {
             sidebar_peek: false,
             side_sel: None,
             features: vec![],
+            composer: Default::default(),
             watchers: vec![],
             schedules: vec![],
             now_ms: None,
@@ -360,7 +375,7 @@ impl App {
         for (name, specs) in &defaults.prefix {
             if matches!(
                 name.as_str(),
-                "mode_picker" | "continue_thread" | "home" | "focus_sidebar"
+                "mode_picker" | "continue_thread" | "home" | "focus_sidebar" | "palette"
             ) {
                 self.cfg
                     .keys
@@ -369,12 +384,14 @@ impl App {
                     .or_insert_with(|| specs.clone());
             }
         }
-        if let Some(specs) = defaults.direct.get("toggle_sidebar") {
-            self.cfg
-                .keys
-                .direct
-                .entry("toggle_sidebar".into())
-                .or_insert_with(|| specs.clone());
+        for name in ["toggle_sidebar", "palette"] {
+            if let Some(specs) = defaults.direct.get(name) {
+                self.cfg
+                    .keys
+                    .direct
+                    .entry(name.into())
+                    .or_insert_with(|| specs.clone());
+            }
         }
         let mut bad = vec![];
         self.prefix_binds = build(&self.cfg.keys.prefix, &mut bad);
@@ -523,9 +540,15 @@ impl App {
             .count()
     }
 
-    fn command(&mut self, command: Command) -> u64 {
+    /// Commands and requests share their reply ids.
+    fn next_id(&mut self) -> u64 {
         let id = self.next_cmd;
         self.next_cmd += 1;
+        id
+    }
+
+    fn command(&mut self, command: Command) -> u64 {
+        let id = self.next_id();
         if !self.connected {
             self.flash("Reconnecting to daemon", true);
             return id;
@@ -788,6 +811,7 @@ impl App {
                     self.views.clear();
                     self.workspaces.clear();
                     self.watchers.clear();
+                    self.composer_reset();
                     self.schedules.clear();
                     self.side_sel = None;
                     self.zoom.clear();
@@ -879,6 +903,8 @@ impl App {
                 if self.has_feature("schedules") {
                     (self.send)(ClientMsg::ScheduleSubscribe);
                 }
+                // A pasted `@name` is known without opening the popup first.
+                self.ask_profiles();
             }
             ServerMsg::AgentEvents {
                 pane,
@@ -903,6 +929,7 @@ impl App {
                 ..
             } => self.show_ring(pane, &title, &message),
             ServerMsg::Reply { id, result } => {
+                self.composer_reply(id, &result);
                 if let Err(error) = result {
                     self.flash(error, true);
                 }
@@ -1215,6 +1242,9 @@ impl App {
             .iter()
             .find(|(s, _)| keys::matches(s, &k))
             .map(|(_, a)| *a)
+            // A program in a terminal keeps ctrl+k; the prefix opens the
+            // palette there.
+            .filter(|a| *a != Action::Palette || !self.typing_into_terminal())
         {
             self.show_key(vec![keys::caps(&k)], a.label());
             self.run(a);
@@ -1229,6 +1259,16 @@ impl App {
             return;
         }
         self.send_key(&k);
+    }
+
+    /// The keys go to a program in a terminal pane.
+    pub fn typing_into_terminal(&self) -> bool {
+        self.side_sel.is_none()
+            && !self.home_open()
+            && self.focused().is_some_and(|id| {
+                self.agent_meta(id).is_none()
+                    && self.views.get(&id).is_some_and(|p| p.meta.exited.is_none())
+            })
     }
 
     fn send_key(&mut self, k: &KeyEvent) {
@@ -1375,6 +1415,12 @@ impl App {
                 self.layout(self.area);
             }
             Action::FocusSidebar => self.focus_sidebar(),
+            Action::Palette => {
+                self.overlay = Overlay::Palette {
+                    query: String::new(),
+                    sel: 0,
+                }
+            }
             Action::Help => self.overlay = Overlay::Help { scroll: 0 },
             Action::ModePicker => self.open_mode_picker(),
             Action::ContinueThread => self.continue_thread(),
@@ -1415,6 +1461,13 @@ impl App {
                     match c {
                         Confirm::ClosePane(id) => self.close_pane(id),
                         Confirm::Quit => self.quit = true,
+                        Confirm::CloseWorkspace(ws) => {
+                            self.command(Command::CloseWorkspace {
+                                ws,
+                                remove_worktree: false,
+                                force: false,
+                            });
+                        }
                     }
                 }
                 Overlay::None
@@ -1531,6 +1584,7 @@ impl App {
             Overlay::Mode { target, sel } => self.mode_key(k, target, sel),
             Overlay::Bypass { target } => self.bypass_key(k, target),
             Overlay::Watch { watch, sel } => self.watch_key(k, watch, sel),
+            Overlay::Palette { query, sel } => self.palette_key(k, query, sel),
         };
     }
 

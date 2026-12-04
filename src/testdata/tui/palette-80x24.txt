@@ -1,0 +1,24 @@
+▌● parser fix · Claude · 1 agent ──────│ ○ ↳ Ada · Claude ─ ctx 21% · $0.31 · …
+    ╭ go to ───────────────────────────────────────────────────────────────╮
+   ✓│ › Type to search. > commands, @ agents                               │
+   ✓│                                                                      │
+    │ command   New task                                             C-b o │
+    │ command   New Claude agent                                           │
+    │ command   New Codex agent                                            │
+    │ command   New workspace                                        C-b c │
+   ✓│ command   Launch a preset                                      C-b a │
+    │ command   Continue in a new thread                             C-b N │
+ ╭─ │ command   Permission mode                                      C-b m │
+ │ e│ command   Split right                                          C-b | │
+ │ t│ command   Split down                                           C-b - │
+ │ m│ command   Zoom pane                                            C-b z │
+ │  │ command   Focus pane to the left                            C-b left │
+ │ y│ command   Focus pane to the right                          C-b right │
+ │ B│ command   Close pane                                           C-b x │
+ │ t│ command   Rename workspace                                     C-b r │
+ ╰──│ command   Close workspace                                            │
+    │ command   Next workspace                                       C-b n │
+ ┃ A╰──────────────────────────────────────────────────────────────────────╯
+ ┃ sonnet · high  Ask                  │ ┃ default model  Ask
+  y allow  n deny  v full input        │  enter send  shift+tab mode
+ ● devbox   C-k palette  C-b ? keys   ○ 0  ● 1 need you  ✓ 0  C-b u jump  12:00
