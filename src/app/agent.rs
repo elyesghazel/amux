@@ -527,8 +527,8 @@ impl App {
             {
                 let i = PROVIDERS.iter().position(|p| *p == h.provider).unwrap_or(0);
                 h.provider = PROVIDERS[(i + 1) % PROVIDERS.len()].into();
-                // Modes differ per provider; start from its default.
-                h.mode = "default".into();
+                // Modes differ per provider; start from its Ask mode.
+                h.mode = safe_default(&h.provider).into();
                 h.bypass_confirmed = false;
                 h.model = None;
             }
@@ -537,10 +537,14 @@ impl App {
             }
             KeyCode::Backspace if h.field == 1 => {
                 h.folder.pop();
+                h.folder_changed();
             }
             _ => match (plain_char(&k), h.field) {
                 (Some(c), 0) => h.prompt.push(c),
-                (Some(c), 1) => h.folder.push(c),
+                (Some(c), 1) => {
+                    h.folder.push(c);
+                    h.folder_changed();
+                }
                 _ => {}
             },
         }
@@ -549,7 +553,10 @@ impl App {
     pub(super) fn home_paste(&mut self, text: &str) {
         match self.home.field {
             0 => self.home.prompt.push_str(&text.replace("\r\n", "\n")),
-            1 => self.home.folder.push_str(&text.replace(['\n', '\r'], "")),
+            1 => {
+                self.home.folder.push_str(&text.replace(['\n', '\r'], ""));
+                self.home.folder_changed();
+            }
             _ => {}
         }
     }

@@ -558,3 +558,32 @@ fn home_starts_an_agent_with_the_chosen_mode() {
             if p == "fix it" && m == "acceptEdits" && pr == "claude"
     ));
 }
+
+#[test]
+fn a_bypass_confirm_is_for_one_folder() {
+    let (mut a, sent) = app(Depth::True);
+    render(&mut a, 120, 40);
+    for c in "fix it".chars() {
+        key(&mut a, &sent, KeyCode::Char(c), KeyModifiers::NONE);
+    }
+    a.home.field = 3;
+    key(&mut a, &sent, KeyCode::Enter, KeyModifiers::NONE);
+    a.overlay = Overlay::Mode {
+        target: crate::app::ModeTarget::Home,
+        sel: 4,
+    };
+    key(&mut a, &sent, KeyCode::Enter, KeyModifiers::NONE);
+    key(&mut a, &sent, KeyCode::Char('B'), KeyModifiers::SHIFT);
+    assert!(a.home.bypass_confirmed && a.home.mode == "bypassPermissions");
+    // Another folder: the confirm is gone and the mode is Ask again.
+    a.home.field = 1;
+    key(&mut a, &sent, KeyCode::Char('x'), KeyModifiers::NONE);
+    assert!(!a.home.bypass_confirmed);
+    assert_eq!(a.home.mode, "default");
+    a.home.field = 0;
+    key(&mut a, &sent, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(matches!(
+        commands(&sent).last(),
+        Some(Command::NewAgent { permission_mode: Some(m), confirm_bypass: false, .. }) if m == "default"
+    ));
+}
