@@ -769,6 +769,44 @@ fn tui_reconnects_and_resumes_the_existing_parser() {
     }
 }
 
+/// #68: with the daemon a subreaper, a pane's exit status still reaches the
+/// pane (the orphan reaper leaves it alone), and a closed pane is reaped.
+#[cfg(target_os = "linux")]
+#[test]
+fn pane_exit_status_survives_the_orphan_reaper_and_closed_panes_are_reaped() {
+    super::reaper::enable().unwrap();
+    let spawn = |command: &str| {
+        let (send, _events) = mpsc::sync_channel(8);
+        Session::spawn(
+            1,
+            "test",
+            SpawnSpec {
+                command: &["sh".into(), "-c".into(), command.into()],
+                cwd: None,
+                env: vec![],
+            },
+            5,
+            24,
+            20,
+            send,
+        )
+        .unwrap()
+    };
+    let mut exits = spawn("exit 3");
+    // Let the reaper thread pass over the zombie a few times.
+    thread::sleep(Duration::from_millis(2_500));
+    assert_eq!(exits.reap(), 3);
+
+    let mut closed = spawn("exec sleep 30");
+    let pid = closed.pid().unwrap();
+    closed.kill();
+    let deadline = Instant::now() + TIMEOUT;
+    while super::reaper::proc_stat(pid).is_some() {
+        assert!(Instant::now() < deadline, "the closed pane stayed a zombie");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn snapshot_waits_for_synchronized_output_across_reads() {
     let (send, _events) = mpsc::sync_channel(8);

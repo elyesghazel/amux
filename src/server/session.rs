@@ -491,9 +491,19 @@ impl Session {
             agent.kill();
         }
         if self.exited.is_none()
-            && let Some(pty) = &mut self.pty
+            && let Some(Pty {
+                mut child,
+                writer,
+                master,
+            }) = self.pty.take()
         {
-            let _ = pty.child.kill();
+            let _ = child.kill();
+            drop((writer, master));
+            // The pane is going away: reap it here, or it stays a zombie of
+            // the daemon (which the orphan reaper leaves alone).
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
         }
     }
 
