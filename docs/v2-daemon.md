@@ -538,6 +538,16 @@ only that agent.
     refused from inside a pane, like `new_agent`. So are `request{op:"new_worktree"}` and
     `request{op:"close_workspace"}` over the control socket (`perch new --worktree BRANCH`, `perch
     worktree close WS [--remove [--force]]`); `request{op:"worktrees"}` (`perch worktree ls`) only reads.
+  - Overlap check (#43): `perch worktree conflicts` (`request{op:"worktree_conflicts"}`) compares the
+    paths each tracked worktree (settled ones included) changed, committed or not, and flags every
+    workspace of the same repository that shares one: `{workspaces:[{workspace, branch, shared_paths,
+    examples, error?}]}`. It is on demand, full scope only and refused from inside a pane (it names
+    sibling worktrees' files). Changes count from the commit the worktree was created at, or from the
+    newer merge base with the main checkout's `HEAD` after a rebase or merge. A shared path is only a
+    potential conflict; renames count as both paths. git only reads (no index refresh), on a worker, one
+    scan at a time, without the global or system config (`core.excludesFile` is carried over) and without
+    lazy fetches; a worktree whose repository config declares a filter or include is reported as not
+    checked. Limits: 64 worktrees, 8192 changed paths and 1 MiB of git output each, 20 s per scan.
   - The worktree link lives in the daemon's memory: after a daemon restart the folder and branch stay,
     but no workspace refers to them.
 - Client to daemon:
