@@ -2,7 +2,7 @@ use super::*;
 use crate::proto::Request;
 use crate::server::worktree::tests::{repo, sh_git};
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn target(dir: &Path, trusted: bool) -> Target {
     Target {

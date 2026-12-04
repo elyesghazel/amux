@@ -4,7 +4,6 @@
 //! branch needs a lease naming the commit the client saw there.
 
 use std::ffi::OsStr;
-use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
