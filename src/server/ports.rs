@@ -169,9 +169,7 @@ pub fn listening(root: u32) -> Vec<Listening> {
             let Some(target) = connect_addr(addr) else {
                 continue;
             };
-            let name = std::fs::read_to_string(format!("/proc/{pid}/comm"))
-                .map(|name| name.trim().chars().filter(|c| !c.is_control()).collect())
-                .unwrap_or_default();
+            let name = process_name(*pid);
             found.push(Listening {
                 port: addr.port(),
                 name,
@@ -181,6 +179,28 @@ pub fn listening(root: u32) -> Vec<Listening> {
     }
     found.sort_by_key(|l| l.port);
     found
+}
+
+/// The program's file name (argv[0]); `comm` when that is unreadable. Node
+/// renames its main thread, so `comm` alone says "MainThread".
+#[cfg(target_os = "linux")]
+fn process_name(pid: u32) -> String {
+    let argv0 = std::fs::read(format!("/proc/{pid}/cmdline"))
+        .ok()
+        .and_then(|raw| {
+            let first = raw.split(|b| *b == 0).next()?.to_vec();
+            let text = String::from_utf8(first).ok()?;
+            let name = text.rsplit('/').next()?.to_owned();
+            (!name.is_empty()).then_some(name)
+        });
+    let name = argv0.unwrap_or_else(|| {
+        std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default()
+    });
+    name.trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(64)
+        .collect()
 }
 
 #[cfg(not(target_os = "linux"))]
