@@ -448,6 +448,22 @@ only that agent.
     Profile panes accept prompts from full-scope clients outside panes on every input path.
   - "Continue in new thread" from a profile session starts a plain agent, as the person picks it.
     User-level Claude settings (hooks, plugins) still load.
+- Rooms (#36): a thread and the profile sessions mentioned in it. `request{RoomSay{thread, handles, text}}`
+  (1-4 handles; `ProfileMention` is the same with one) and `request{Profiles}` (`{handle, name, avatar?}` only)
+  are full scope and refused from inside a pane; `welcome.features` has `rooms`. The thread records
+  `room_user{text, to}` and, for each turn a room started, `room_reply{from, agent, text, is_error}`; its own
+  agent is not prompted and does not see them. A busy member refuses the whole message.
+  - Handing over: a reply line that starts with `@handle` (outside code fences) sends that reply to the
+    member, marked as another agent's message. This also holds for a reply of the thread's own agent to a
+    prompt a client outside every pane sent while the thread has members.
+  - Threat: agent output is untrusted and now becomes a prompt, which opens #34's "profiles take input from
+    outside panes only" for text the user's room produced. Limits: only to profiles the user has mentioned in
+    that thread and that are still open, never to one in Auto or Bypass, never to a busy or archived one, and
+    at most `[agents] room_turns` (default 4, max 20, 0 off) times between two user messages. The count and
+    the mark on a running turn are memory only; any other prompt to a participant (a pane, `perch send`,
+    a schedule, an automatic resume), an interrupt, a restart of the process or of the daemon ends them.
+    A member in `acceptEdits` can edit files on such a message without asking. An injected agent can still
+    spend the allowed turns and put text in front of another member, whose own permission prompts apply.
 - Config: a preset with `agent = "claude"` (plus optional `model`, `permission_mode`) starts an agent pane
   wherever a preset is used (`new_workspace`, `split`, `perch spawn --preset`). The default config has
   `claude-agent` and `codex-agent`. A Claude preset's `command` may add arguments, but none that perch sets or that weaken prompting: an
