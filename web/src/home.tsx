@@ -18,8 +18,10 @@ import type { PaneId, PaneMeta } from "./protocol";
 import { Avatar, shortPath } from "./sidebar";
 import { visible } from "./agent";
 
+type HomeProvider = "claude" | "codex" | "acp";
+
 export interface HomeStart {
-  provider: "claude" | "codex";
+  provider: HomeProvider;
   /** A mode picked on the home prompt; null keeps the preset's. */
   mode?: string | null;
   cwd: string;
@@ -50,6 +52,8 @@ interface HomeProps {
 const providers = [
   { id: "claude", name: "Claude", note: "Anthropic" },
   { id: "codex", name: "Codex", note: "OpenAI" },
+  // An ACP agent (#78); the vetted install (#79) sets it up on a local model.
+  { id: "acp", name: "OpenCode", note: "ACP · local models" },
 ] as const;
 
 /** Folders agents and terminals already run in, most recent workspace first. */
@@ -73,7 +77,7 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
   const [folder, setFolder] = useState<Folder | null>(() =>
     draft?.cwd ? { path: draft.cwd, branch: draft.branch } : null,
   );
-  const [provider, setProvider] = useState<"claude" | "codex">(draft?.provider ?? "claude");
+  const [provider, setProvider] = useState<HomeProvider>(draft?.provider ?? "claude");
   // Auto and Bypass are not in a draft's mode: the person picks them again.
   const [modeChoice, setModeChoice] = useState<HomeModeChoice | null>(() =>
     draft?.mode ? { mode: draft.mode, provider: draft.provider, cwd: draft.cwd } : null,
@@ -85,6 +89,7 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
   const [choices, setChoices] = useState<Record<string, ModelChoice>>(() => ({
     claude: lastChoice("claude"),
     codex: lastChoice("codex"),
+    acp: lastChoice("acp"),
   }));
   const choice: ModelChoice =
     draft && provider === draft.provider && draft.model
@@ -245,7 +250,7 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
               onClick={() => setOpen(open === "model" ? null : "model")}
             >
               <ProviderMark provider={provider} />
-              {provider === "claude" ? "Claude" : "Codex"}
+              {providers.find((p) => p.id === provider)?.name}
               <Icon name="chevDown" className="cv" />
             </button>
             <ModelPicker
