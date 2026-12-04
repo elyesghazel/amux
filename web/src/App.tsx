@@ -1,6 +1,6 @@
 import { DictationEnv, DictationShown } from "./dictate";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { type AgentHost, AgentLogs, PermissionAnswer } from "./agent";
+import { type AgentHost, AgentLogs, PermissionAnswer, visible } from "./agent";
 import { Connection, type Status } from "./connection";
 import { type ContinueDraft, continueDraft } from "./continuation";
 import { Inbox, type InboxActions } from "./inbox";
@@ -921,8 +921,8 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
           id: `pane-${pane.id}`,
           group: "Agents",
           pane,
-          label: pane.title,
-          hint: `${w.label} · ${activityLabel[activity(pane)]}`,
+          label: visible(pane.title),
+          hint: `${visible(w.label)} · ${activityLabel[activity(pane)]}`,
           opens: true,
           run: () => openPane(pane.id),
         })),

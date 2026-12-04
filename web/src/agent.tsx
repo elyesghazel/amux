@@ -349,6 +349,11 @@ function editedFiles(items: Item[]): number {
     const item = items[i]!;
     if (item.type === "turn") break;
     if (item.type !== "tool" || !item.result || item.result.error) continue;
+    const changed = changedPaths(item.name, item.input);
+    if (changed) {
+      for (const path of changed) paths.add(path);
+      continue;
+    }
     if (!["Edit", "MultiEdit", "Write", "NotebookEdit"].includes(item.name)) continue;
     const input = item.input as { file_path?: unknown; notebook_path?: unknown } | null;
     const path = input?.file_path ?? input?.notebook_path;
