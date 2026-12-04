@@ -240,7 +240,7 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
               <Icon name="folder" />
               <b>{folder ? basename(folder.path) : "Pick a folder"}</b>
               {folder?.branch && (
-                <span className="faint chip-branch">
+                <span className="mono faint chip-branch">
                   <Icon name="branch" />
                   {folder.branch}
                 </span>
