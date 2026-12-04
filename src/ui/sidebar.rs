@@ -206,10 +206,10 @@ fn row_line<'a>(app: &App, row: &SideRow, w: usize) -> Line<'a> {
         SideRow::Gap => Line::default(),
         SideRow::Message(i) => {
             let (m, ring) = app.ws_message(*i).unwrap_or(("", false));
-            let st = if ring {
-                Style::default().fg(pal.attention)
-            } else {
-                muted
+            let st = match app.ws_state(*i) {
+                WsState::Attention if ring => Style::default().fg(pal.attention),
+                WsState::Done if ring => Style::default().fg(pal.done),
+                _ => muted,
             };
             Line::from(Span::styled(
                 format!("     {}", trunc(&chat_clean(m), w.saturating_sub(6))),
