@@ -62,6 +62,7 @@ A sub-agent that finishes doesn't ring, it gets a check mark: its parent collect
 - Each sub-agent is a normal Claude Code with your settings, so it asks for permissions like any other.
 - `fallback = ["codex"]` continues an agent pane on another provider when its provider hits a usage limit, without a click (off by default: the pane only offers it). The other provider gets a transcript of the conversation, including tool output the old one saw (file contents, command output), so turning it on sends that to the other vendor whenever a limit hits.
 - `auto_resume = true` (default) resumes an agent parked at a usage limit once the limit resets (when the provider says when, plus `resume_margin_secs = 60`), with a short continuation prompt in the same session; off, the pane only offers "Resume now".
+- `handoff_at = 70` (percent of the context window): from there an agent pane offers "Continue in new thread". The agent writes a short brief (goal, what is done, decisions, open items, files, branch, pitfalls) in one turn without tools, and the brief opens in the new-task box to edit; nothing is sent until you press Send. `0` turns the offer off.
 
 The same works from a shell or a script, from inside any pane:
 

@@ -5,6 +5,7 @@ mod agent_panes;
 mod agents;
 mod claude;
 mod client;
+mod continuation;
 mod cron;
 mod files;
 mod handoff;

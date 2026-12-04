@@ -147,6 +147,12 @@ pub enum Command {
         /// The user confirmed Bypass; needed for `bypassPermissions`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         confirm_bypass: bool,
+        /// Continue agent pane `continue_from`'s thread (#57): it needs a
+        /// ready brief; both threads are linked and the old one settles. The
+        /// prompt, folder, model and mode are whatever the client sends,
+        /// checked like any new agent's: nothing is carried by the daemon.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        continue_from: Option<PaneId>,
     },
     /// Switch agent pane `pane` to another permission mode (#62). Full
     /// scope, never from inside a pane; Bypass needs `confirm_bypass`.
@@ -196,6 +202,12 @@ pub enum Command {
     AgentHandoff {
         pane: PaneId,
         provider: String,
+    },
+    /// Ask agent pane `pane` for a handoff brief (#57): one short turn
+    /// without tools, sent when the agent is idle (a running turn is never
+    /// interrupted). Full scope, and never from inside a pane.
+    AgentBrief {
+        pane: PaneId,
     },
     /// Resume agent pane `pane`, parked at a usage limit, now (#31): its
     /// session continues with a short continuation prompt. Full scope, and
@@ -421,6 +433,49 @@ pub struct AgentMeta {
     /// Context, tokens, cost and run time, as far as they are known.
     #[serde(default, skip_serializing_if = "AgentMeters::is_empty")]
     pub meters: AgentMeters,
+    /// Context use in percent from which the pane offers "Continue in new
+    /// thread" (#57, `[agents] handoff_at`); absent when the offer is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continue_at: Option<u8>,
+    /// The handoff brief asked for with `agent_brief` (#57), until a new
+    /// thread continues from it or the agent gets another prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<AgentBrief>,
+    /// The thread this one was continued in (#57).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continued_to: Option<AgentLink>,
+    /// The thread this one continues (#57).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continued_from: Option<AgentLink>,
+    /// Continued in another thread and not prompted since: clients list it
+    /// under Settled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settled: bool,
+}
+
+/// A handoff brief (#57). `waiting`: asked for during a turn, sent when the
+/// agent is idle; `writing`: the agent's brief turn runs; `ready`: written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentBrief {
+    pub state: String,
+    /// When it was asked for (Unix ms).
+    pub since_ms: u64,
+    /// `ready`: the agent's brief, untrusted text (clients show it as text
+    /// and never send it on their own), and the id of its `brief` event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<u64>,
+}
+
+/// The other end of a "continued in" / "continued from" link (#57), by the
+/// agent's stable id (clients find its pane, if it is still open, by it).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentLink {
+    pub agent: String,
+    pub provider: String,
+    /// The pane's title when the link was made.
+    pub title: String,
 }
 
 /// What an agent has used. Every number but the run times is the provider's

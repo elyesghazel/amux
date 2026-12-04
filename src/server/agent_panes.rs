@@ -297,6 +297,7 @@ impl Server {
         let token = PaneToken::generate().map_err(|e| format!("pane token: {e}"))?;
         let mut agent = AgentPane::new(agent::new_agent_id()?, spec);
         agent.preset = label.to_string();
+        agent.continue_at = self.cfg.agents.continue_at();
         agent.start(id, &self.agent_env(id, parent), self.events.clone())?;
         if let Some(store) = self.store.as_mut() {
             store.add_agent(&agent.id, label, &agent.spec, now_ms());
@@ -349,6 +350,12 @@ impl Server {
         let mut agent = AgentPane::new(stored.id.clone(), spec);
         agent.preset = preset_name;
         agent.parked = parked;
+        agent.continue_at = self.cfg.agents.continue_at();
+        agent.links = stored
+            .links
+            .as_deref()
+            .and_then(|json| serde_json::from_str(json).ok())
+            .unwrap_or_default();
         // Process generations (and so Codex request ids) never repeat those
         // of the daemon before, so a stale answer can't meet a new request.
         agent.generation = now_ms();
@@ -462,7 +469,7 @@ impl Server {
     }
 
     /// Start the agent again if its process is gone, resuming its session.
-    fn ensure_running(&mut self, pane: PaneId) -> Result<(), String> {
+    pub(super) fn ensure_running(&mut self, pane: PaneId) -> Result<(), String> {
         let p = &self.panes[&pane];
         let agent = p.agent.as_deref().unwrap();
         if agent.running() {
@@ -509,6 +516,10 @@ impl Server {
 
     pub fn agent_prompt(&mut self, pane: PaneId, text: &str) -> Result<(), String> {
         self.agent_mut(pane)?;
+        if text.trim().is_empty() {
+            return Err("empty prompt".into());
+        }
+        self.brief_before_prompt(pane)?;
         self.ensure_running(pane)?;
         let agent = self.agent_mut(pane)?;
         let parked = agent.limit.is_some();
@@ -528,7 +539,9 @@ impl Server {
     }
 
     pub fn agent_interrupt(&mut self, pane: PaneId) -> Result<(), String> {
-        self.agent_mut(pane)?.interrupt()
+        self.agent_mut(pane)?.interrupt()?;
+        self.brief_stopped(pane);
+        Ok(())
     }
 
     /// Answer a request as a client that showed its whole input (tests).
@@ -779,6 +792,15 @@ impl Server {
             {
                 compaction.event = id;
             }
+            if event["kind"] == "brief"
+                && event["state"] == "ready"
+                && let Some(agent::Brief {
+                    phase: agent::BriefPhase::Ready { event, .. },
+                    ..
+                }) = agent.brief.as_mut()
+            {
+                *event = id;
+            }
             if event["kind"] == "turn_end" {
                 agent.meters.end_turn(ts);
             }
@@ -864,8 +886,9 @@ impl Server {
         let meters = agent.meters.clone();
         let events = match line {
             Line::Json(message) => {
-                let events = agent.ingest(message);
+                let mut events = agent.ingest(message);
                 agent.meters.sanitize();
+                events.extend(agent.brief_turn(&events));
                 events
             }
             Line::Invalid => Vec::new(),
@@ -899,6 +922,7 @@ impl Server {
         }
         self.run_observe(pane, &events);
         self.relaunch_when_idle(pane);
+        self.brief_when_idle(pane);
     }
 
     /// Restart an agent that left Bypass mid-turn once that turn is over.
@@ -944,6 +968,17 @@ impl Server {
                     format!("{}: {what}", first.meta.tool_name),
                 ));
             }
+        } else if let Some(brief) = events.iter().find(|e| e["kind"] == "brief") {
+            ring = Some(match brief["state"].as_str() {
+                Some("ready") => (RingKind::Done, "handoff brief ready".into()),
+                _ => (
+                    RingKind::Attention,
+                    format!(
+                        "no handoff brief: {}",
+                        brief["reason"].as_str().unwrap_or("failed")
+                    ),
+                ),
+            });
         } else if let Some(end) = events.iter().rev().find(|e| e["kind"] == "turn_end") {
             let text = end["text"].as_str().unwrap_or("").trim();
             let text = agent::clip(text.lines().last().unwrap_or(""), 200);
@@ -997,6 +1032,7 @@ impl Server {
         text.push_str(". The next prompt starts it again.");
         events.push(json!({"kind": "notice", "level": "warn", "text": text}));
         self.agent_emit(pane, events);
+        self.brief_failed(pane, "the agent stopped");
         let p = self.panes.get_mut(&pane).unwrap();
         p.working = false;
         p.state = AgentState::Exited;
@@ -1374,6 +1410,7 @@ pub(super) mod tests {
                         },
                         permission_mode: None,
                         confirm_bypass: false,
+                        continue_from: None,
                     },
                 )
                 .unwrap();
@@ -2333,6 +2370,7 @@ pub(super) mod tests {
             },
             permission_mode: None,
             confirm_bypass: false,
+            continue_from: None,
         };
         assert!(h.server.command(7, new_agent).is_err());
         assert_eq!(h.server.panes.len(), 1, "no agent was started");
@@ -2777,6 +2815,7 @@ pub(super) mod tests {
                 },
                 permission_mode: None,
                 confirm_bypass: false,
+                continue_from: None,
             };
             let none = h.server.command(0, new(None)).unwrap_err();
             assert!(none.contains("needs a folder"), "{none}");

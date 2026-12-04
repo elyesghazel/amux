@@ -209,6 +209,17 @@ pub struct AgentsConfig {
     pub auto_resume: bool,
     /// Seconds after the reported reset before perch resumes (30 to 3600).
     pub resume_margin_secs: u64,
+    /// Context use, in percent, from which an agent pane offers "Continue in
+    /// new thread" (#57): a short brief the agent writes, to start a fresh
+    /// thread from. 0 turns the offer off; values over 100 count as 100.
+    pub handoff_at: u8,
+}
+
+impl AgentsConfig {
+    /// `handoff_at` as a percentage, or None when the offer is off.
+    pub fn continue_at(&self) -> Option<u8> {
+        (self.handoff_at > 0).then_some(self.handoff_at.min(100))
+    }
 }
 
 impl Default for AgentsConfig {
@@ -224,6 +235,7 @@ impl Default for AgentsConfig {
             fallback: Vec::new(),
             auto_resume: true,
             resume_margin_secs: 60,
+            handoff_at: 70,
         }
     }
 }

@@ -17,6 +17,7 @@ use crate::proto::{
 };
 use crate::transport;
 
+use super::agent;
 use super::claude::{self, ClaudeFiles};
 use super::client::Client;
 use super::session::{Session, SpawnSpec};
@@ -418,6 +419,7 @@ impl Server {
                 | Command::TrustFolder { .. }
                 | Command::AgentHandoff { .. }
                 | Command::AgentResume { .. }
+                | Command::AgentBrief { .. }
         ) && self.client_in_pane(client)
         {
             return Err(IN_PANE.into());
@@ -507,6 +509,7 @@ impl Server {
                 area,
                 permission_mode,
                 confirm_bypass,
+                continue_from,
             } => {
                 let area = Rect::from(area);
                 let r = inner(area);
@@ -517,16 +520,48 @@ impl Server {
                 if let Some(mode) = permission_mode.filter(|m| *m != spec.permission_mode) {
                     spec.choose_mode(&mode, confirm_bypass)?;
                 }
+                // Continuing a thread (#57): its brief must be ready, and the
+                // prompt (the brief as the person sent it) must go out whole,
+                // after the link is marked.
+                let place = match continue_from {
+                    Some(from) => {
+                        self.continue_source(from)?;
+                        let text = prompt.as_deref().unwrap_or("");
+                        if text.trim().is_empty() || text.len() > agent::MAX_PROMPT {
+                            return Err(
+                                "a continued thread starts with its brief as the prompt".into()
+                            );
+                        }
+                        Some((from, self.continue_place(from, spec.workdir().as_deref())))
+                    }
+                    None => None,
+                };
                 let pane = self.spawn_structured(
                     &name,
                     spec,
                     r.height.max(10),
                     r.width.max(20),
                     None,
-                    prompt.as_deref(),
+                    if place.is_some() {
+                        None
+                    } else {
+                        prompt.as_deref()
+                    },
                 )?;
-                let wi = self.add_workspace(pane, None, area);
+                let wi = match place {
+                    Some((from, Some(wi))) if self.ws_of(from) == Some(wi) => {
+                        self.continue_split(wi, from, pane);
+                        wi
+                    }
+                    _ => self.add_workspace(pane, None, area),
+                };
                 self.own(client, pane);
+                if let Some((from, _)) = place {
+                    self.continue_link(from, pane);
+                    if let Some(text) = prompt.as_deref() {
+                        self.agent_prompt(pane, text)?;
+                    }
+                }
                 self.spawned(pane, wi, true, false);
             }
             Command::AgentPrompt { pane, text } => {
@@ -546,6 +581,7 @@ impl Server {
                 self.agent_handoff(pane, &provider, false)?
             }
             Command::AgentResume { pane } => self.agent_resume(pane, false)?,
+            Command::AgentBrief { pane } => self.agent_brief(pane)?,
             Command::AgentAnswer {
                 pane,
                 request_id,
@@ -771,6 +807,8 @@ impl Server {
         self.cfg.close_on_clean_exit = cfg.close_on_clean_exit;
         self.cfg.notify.command = cfg.notify.command;
         self.cfg.inherit_cwd = cfg.inherit_cwd;
+        self.apply_continue_at();
+        self.publish_state();
     }
 
     /// The folder of pane `focused`, without falling back to the daemon's:

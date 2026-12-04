@@ -79,7 +79,7 @@ const BUSY: std::time::Duration = std::time::Duration::from_secs(5);
 /// Schema version: 2 added `agents.legs` (#55), 3 `agents.parked_limit`
 /// (#31), 4 the schedules (#26), 5 the search index (#29), 6 `agents.meters`
 /// (#45).
-const VERSION: i64 = 6;
+const VERSION: i64 = 7;
 
 /// An agent that was open when the daemon stopped.
 pub struct StoredAgent {
@@ -96,6 +96,8 @@ pub struct StoredAgent {
     pub limit: Option<String>,
     /// The agent's meters (`proto::AgentMeters`), as JSON.
     pub meters: Option<String>,
+    /// Continued in / from another thread (#57, `agent::Links`), as JSON.
+    pub links: Option<String>,
 }
 
 pub struct Store {
@@ -184,6 +186,14 @@ impl Store {
             .exists([])?;
         if !has_meters {
             db.execute_batch("ALTER TABLE agents ADD COLUMN meters TEXT;")
+                .context("upgrading the agent store")?;
+        }
+        // Version 7 (#57): the links between a thread and its continuation.
+        let has_links = db
+            .prepare("SELECT 1 FROM pragma_table_info('agents') WHERE name = 'links'")?
+            .exists([])?;
+        if !has_links {
+            db.execute_batch("ALTER TABLE agents ADD COLUMN links TEXT;")
                 .context("upgrading the agent store")?;
         }
         // Version 5 (#29): the search index, built from the events already
@@ -290,6 +300,14 @@ impl Store {
     /// The usage limit `agent` is parked at (#31), or None once it goes on.
     /// The permission mode a client switched `agent` to (#62). A restored
     /// agent takes its preset's mode; this only lets it say what changed.
+    pub fn set_links(&mut self, agent: &str, links: &str) {
+        let result = self.db.execute(
+            "UPDATE agents SET links = ?2 WHERE id = ?1",
+            params![agent, links],
+        );
+        self.check("saving thread links", result);
+    }
+
     pub fn set_mode(&mut self, agent: &str, mode: &str) {
         let result = self.db.execute(
             "UPDATE agents SET permission_mode = ?2 WHERE id = ?1",
@@ -526,7 +544,8 @@ impl Store {
         let result = (|| {
             let mut query = self.db.prepare(
                 "SELECT id, label, provider, program, cwd, model, permission_mode, session_id,
-                        (SELECT MAX(id) FROM events WHERE agent = agents.id), legs, parked_limit, meters
+                        (SELECT MAX(id) FROM events WHERE agent = agents.id), legs, parked_limit, meters,
+                        links
                  FROM agents WHERE closed_ms IS NULL ORDER BY created_ms, id",
             )?;
             let agents = query
@@ -551,6 +570,7 @@ impl Store {
                         legs: row.get(9)?,
                         limit: row.get(10)?,
                         meters: row.get(11)?,
+                        links: row.get(12)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

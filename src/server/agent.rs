@@ -25,8 +25,11 @@ use crate::proto::{AgentDecision, AgentLimit, AgentMeta, AgentMeters, PendingPer
 
 use super::ServerEvent;
 
+pub mod brief;
 mod codex;
 mod meters;
+
+pub use brief::{Brief, BriefPhase, Links};
 
 /// Longest stdout line read from an agent; longer lines are dropped.
 pub const MAX_LINE: usize = 4 << 20;
@@ -396,6 +399,12 @@ pub struct AgentPane {
     /// Restart in the spec's mode once the turn ends: Bypass was left
     /// mid-turn (#62), and only a new process surely runs without it.
     pub relaunch: bool,
+    /// The handoff brief asked for (#57).
+    pub brief: Option<Brief>,
+    /// `[agents] handoff_at` as a percentage, None when off (#57).
+    pub continue_at: Option<u8>,
+    /// Continued in / continued from another thread (#57).
+    pub links: Links,
 }
 
 impl AgentPane {
@@ -426,6 +435,9 @@ impl AgentPane {
             main_model: None,
             window_model: None,
             relaunch: false,
+            brief: None,
+            continue_at: None,
+            links: Links::default(),
         }
     }
 
@@ -433,6 +445,8 @@ impl AgentPane {
     /// this pane (#55).
     pub fn reset_protocol(&mut self) {
         self.codex = None;
+        // A brief is the old provider's: the new one never saw its thread.
+        self.brief = None;
         self.limit_hit = None;
         self.limit = None;
         self.auto_resumed = None;
@@ -1017,6 +1031,16 @@ impl AgentPane {
                 json!({"kind": "decision", "request_id": request_id, "behavior": "lost"}),
             ];
         }
+        if self.brief_writing() {
+            // The brief turn is for writing, not for work (#57).
+            let message = "perch: no tools while writing the handoff brief; answer from what you already know";
+            let _ = self.respond(&request_id, json!({"behavior": "deny", "message": message}));
+            return vec![json!({
+                "kind": "notice",
+                "level": "info",
+                "text": format!("Denied {tool_name}: no tools while the agent writes its handoff brief."),
+            })];
+        }
         if self.pending.len() >= MAX_PENDING {
             let message = "perch: too many open permission requests";
             let _ = self.respond(&request_id, json!({"behavior": "deny", "message": message}));
@@ -1186,6 +1210,11 @@ impl AgentPane {
                 .map(|p| p.spec.provider.clone())
                 .collect(),
             meters: self.meters.clone(),
+            continue_at: self.continue_at,
+            brief: self.brief_meta(),
+            continued_to: self.links.continued_to.clone(),
+            continued_from: self.links.continued_from.clone(),
+            settled: self.links.settled,
         }
     }
 }
@@ -1596,6 +1625,34 @@ pub fn render(event: &Value) -> String {
             } else {
                 ""
             }
+        ),
+        // The brief itself is the agent's `text` above; this only marks it.
+        "brief" => match str_at(event, "state").unwrap_or("") {
+            "waiting" => format!(
+                "{DIM}[perch] handoff brief asked for: it is written after this turn{RESET}"
+            ),
+            "writing" => format!("{DIM}[perch] writing the handoff brief (no tools){RESET}"),
+            "ready" => format!(
+                "\x1b[1;36m[perch] handoff brief ready: continue in a new thread from the web or desktop app{RESET}"
+            ),
+            "cancelled" => format!(
+                "{DIM}[perch] handoff brief cancelled: {}{RESET}",
+                text("reason")
+            ),
+            _ => format!(
+                "\x1b[33m[perch] no handoff brief: {}{RESET}",
+                text("reason")
+            ),
+        },
+        "continued_to" => format!(
+            "\x1b[1;36m==== continued in a new thread: {} ({}); this thread is settled ===={RESET}",
+            text("title"),
+            text("provider")
+        ),
+        "continued_from" => format!(
+            "\x1b[1;36m==== continued from {} ({}), with its brief ===={RESET}",
+            text("title"),
+            text("provider")
         ),
         _ => String::new(),
     }
