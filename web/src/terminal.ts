@@ -23,6 +23,15 @@ export interface TermEvents {
 
 export type Renderer = "webgl" | "dom";
 
+export interface SizeInfo {
+  rows: number;
+  cols: number;
+  /** The client sizing the PTY: null for none, undefined until the daemon says. */
+  owner: number | null | undefined;
+  /** This window's own client id. */
+  me: number | null;
+}
+
 // The app palette: inset surface, off-white text, amber cursor; ANSI colours
 // follow the state colours (green done, red error, amber needs you, blue working).
 const dark: ITheme = {
@@ -85,6 +94,10 @@ export class PaneTerminal {
   private fit = new FitAddon();
   private pending: (Position & { rows: number; cols: number }) | null = null;
   private position: Position | null = null;
+  private owner: number | null | undefined;
+  /** Called when the PTY's size or its owner changes. */
+  onInfo: (info: SizeInfo) => void = () => {};
+  me: number | null = null;
   private onScheme = () => (this.term.options.theme = termTheme());
 
   constructor(
@@ -136,6 +149,7 @@ export class PaneTerminal {
   reset() {
     this.pending = null;
     this.position = null;
+    this.owner = undefined;
     this.term.reset();
   }
 
@@ -161,6 +175,7 @@ export class PaneTerminal {
       this.resizeTo(pending.rows, pending.cols);
       this.term.write(frame.bytes);
       this.position = { epoch: pending.epoch, offset: pending.offset };
+      this.report();
       return;
     }
     // Same rules as the TUI's PaneView::apply_output.
@@ -177,10 +192,16 @@ export class PaneTerminal {
   }
 
   /** The PTY changed size: every view follows it, owner or not. */
-  size(epoch: number, rows: number, cols: number) {
+  size(epoch: number, rows: number, cols: number, owner: number | null) {
     if (!this.position) return;
     this.resizeTo(rows, cols);
     this.position.epoch = epoch;
+    this.owner = owner;
+    this.report();
+  }
+
+  private report() {
+    this.onInfo({ rows: this.term.rows, cols: this.term.cols, owner: this.owner, me: this.me });
   }
 
   /** An arrow key as the pane's cursor mode expects it, optionally with Ctrl. */
@@ -216,7 +237,11 @@ export class Terminals {
   /** Called when a terminal comes or goes, or its box changes size. */
   onLayout: () => void = () => {};
 
+  /** This window's client id, from the daemon's welcome. */
+  me: number | null = null;
+
   add(term: PaneTerminal) {
+    term.me = this.me;
     this.map.get(term.pane)?.dispose();
     this.map.set(term.pane, term);
     this.onLayout();
@@ -226,6 +251,11 @@ export class Terminals {
     if (this.map.get(term.pane) === term) this.map.delete(term.pane);
     term.dispose();
     this.onLayout();
+  }
+
+  setMe(me: number) {
+    this.me = me;
+    for (const term of this.map.values()) term.me = me;
   }
 
   get(pane: PaneId): PaneTerminal | undefined {

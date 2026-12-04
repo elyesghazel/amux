@@ -330,6 +330,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
       message(message) {
         switch (message.t) {
           case "welcome":
+            terms.setMe(message.client_id);
             setEnv(message.env);
             setFiles(message.features?.includes("files") === true);
             setFeatures(message.features ?? []);
@@ -351,7 +352,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
               ?.snapshotBegin(message.epoch, message.offset, message.rows, message.cols);
             break;
           case "size":
-            terms.get(message.pane)?.size(message.epoch, message.rows, message.cols);
+            terms.get(message.pane)?.size(message.epoch, message.rows, message.cols, message.owner);
             break;
           case "ring":
             notify(message.pane, message.title, message.message);

@@ -245,6 +245,14 @@ function changedPaths(tool: string, input: unknown): string[] | null {
   return codexChanges(tool, input)?.map((c) => c.path).filter(Boolean) ?? null;
 }
 
+/** Whether a tool call created its files: those are shown as output cards,
+ * files it only read or edited as small links. */
+function createsFiles(tool: string, input: unknown): boolean {
+  const changes = codexChanges(tool, input);
+  if (changes) return changes.length > 0 && changes.every((c) => c.kind.startsWith("add"));
+  return tool === "Write";
+}
+
 /** The files a tool call read, wrote or changed that are still there to
  * download, relative to the agent's folder. */
 function touchedFiles(tool: string, input: unknown, folder: string | null): string[] {
@@ -1007,7 +1015,7 @@ function ChatItem({
       return (
         <div className="tool-with-files">
           {card}
-          <FileLinks pane={files.pane} paths={files.paths} />
+          <FileLinks pane={files.pane} paths={files.paths} cards={createsFiles(item.name, item.input)} />
         </div>
       );
     }

@@ -15,7 +15,7 @@ import { Meters } from "./meters";
 import { ModePicker } from "./modes";
 import { Avatar } from "./sidebar";
 import type { Node, PaneId, PaneMeta } from "./protocol";
-import { PaneTerminal, type TermEvents, type Terminals } from "./terminal";
+import { PaneTerminal, type SizeInfo, type TermEvents, type Terminals } from "./terminal";
 
 export interface PaneHost {
   terms: Terminals;
@@ -178,7 +178,7 @@ export function PaneBox({ pane, meta, focused, host, onFocus, bare }: PaneBoxPro
           <ChatView key={meta.id} meta={meta} host={host.agents} permissions={host.permissions} />
         </div>
       ) : (
-        <TermView pane={pane} host={host} focused={focused} onFocus={onFocus} />
+        <TermView pane={pane} host={host} focused={focused} onFocus={onFocus} footer={!bare} />
       )}
     </div>
   );
@@ -189,12 +189,16 @@ function TermView({
   host,
   focused,
   onFocus,
+  footer,
 }: {
   pane: PaneId;
   host: PaneHost;
   focused: boolean;
   onFocus(pane: PaneId): void;
+  /** Show the size line under the terminal. */
+  footer: boolean;
 }) {
+  const [info, setInfo] = useState<SizeInfo | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const term = useRef<PaneTerminal | null>(null);
   const hostRef = useRef(host);
@@ -206,6 +210,7 @@ function TermView({
     const { terms, events, fontSize } = hostRef.current;
     const t = new PaneTerminal(box.current!, pane, events, fontSize);
     term.current = t;
+    t.onInfo = setInfo;
     terms.add(t);
     const observer = new ResizeObserver(() => terms.onLayout());
     observer.observe(box.current!);
@@ -241,5 +246,20 @@ function TermView({
     }
   }, [focused]);
 
-  return <div className="term" ref={box} />;
+  return (
+    <>
+      <div className="term" ref={box} />
+      {footer && (
+        <div className="term-foot">
+          {info && <span>{`${info.cols}x${info.rows}`}</span>}
+          {info && info.owner !== undefined && <span className="term-owner">{ownerLabel(info)}</span>}
+        </div>
+      )}
+    </>
+  );
+}
+
+function ownerLabel({ owner, me }: SizeInfo): string {
+  if (owner === null) return "size owner: none";
+  return `size owner: ${owner === me ? "this window" : "another client"}`;
 }
