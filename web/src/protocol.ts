@@ -335,6 +335,7 @@ export type WatcherSource =
   | { type: "github_issues" | "github_review_comments" | "github_ci"; repo: string }
   | { type: "mail"; dir: string }
   | { type: "webhook" }
+  | { type: "mcp" }
   | { type: "schedule"; cron: string }
   | { type: "files"; dir: string; pattern?: string };
 

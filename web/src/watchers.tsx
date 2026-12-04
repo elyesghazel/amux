@@ -9,6 +9,7 @@ const sources = {
   github_ci: "GitHub CI failures",
   mail: "Maildir",
   webhook: "Webhook",
+  mcp: "Remote tasks (MCP connector)",
   schedule: "Schedule",
   files: "File changes",
 } satisfies Record<WatcherSource["type"], string>;
@@ -33,6 +34,7 @@ function newSource(type: WatcherSource["type"]): WatcherSource {
     case "schedule":
       return { type, cron: "0 9 * * *" };
     case "webhook":
+    case "mcp":
       return { type };
   }
 }
@@ -324,7 +326,7 @@ function WatcherForm({ initial, presets, missing, disabled, save, cancel }: {
   const github = "repo" in source;
   const canPoll = github || source.type === "mail" || source.type === "files";
   const asksFirst = (type: WatcherSource["type"]) =>
-    type === "mail" || type === "github_issues" || type === "github_review_comments";
+    type === "mail" || type === "github_issues" || type === "github_review_comments" || type === "mcp";
   const update = (patch: Partial<WatcherSpec>) => setSpec((current) => ({ ...current, ...patch }));
   const tokens = (text: string) => text.split(",").map((part) => part.trim()).filter(Boolean);
 
@@ -371,6 +373,10 @@ function WatcherForm({ initial, presets, missing, disabled, save, cancel }: {
       {source.type === "schedule" && <label>Cron expression
         <input required value={source.cron} onChange={(event) => update({ source: { ...source, cron: event.target.value } })} />
       </label>}
+      {source.type === "mcp" && <p className="muted">
+        Tasks from Claude web or ChatGPT signed in with <code>perch connector link</code>. The task text goes
+        where the prompt has {"{{body}}"}; every task waits for your approval.
+      </p>}
       {source.type === "webhook" && initial.source.type === "webhook" && initial.id !== undefined && (
         <label className="check"><input type="checkbox" checked={newSecret} onChange={(event) => setNewSecret(event.target.checked)} />
           Rotate webhook secret
