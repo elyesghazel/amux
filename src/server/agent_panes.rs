@@ -322,6 +322,9 @@ impl Server {
         parent: Option<PaneId>,
         profile: Option<&Profile>,
     ) -> Result<PaneId, String> {
+        if agent.profile.is_some() && self.store.is_none() {
+            return Err("agent history storage is required for profile sessions".into());
+        }
         let untrusted = (!agent.spec.project_settings).then(|| Self::untrusted_notice(&agent.spec));
         let id = self.next_pane();
         let token = PaneToken::generate().map_err(|e| format!("pane token: {e}"))?;
@@ -338,9 +341,19 @@ impl Server {
             profile.map(|p| (p, runtime.as_path())),
         )?;
         if let Some(store) = self.store.as_mut() {
-            store.add_agent(&agent.id, label, &agent.spec, created_ms);
-            if let Some(json) = agent.profile.as_ref().and_then(Binding::to_json) {
-                store.set_profile(&agent.id, &json);
+            match &agent.profile {
+                None => store.add_agent(&agent.id, label, &agent.spec, created_ms),
+                Some(binding) => {
+                    let saved = binding.to_json().is_some_and(|json| {
+                        store.add_profile_agent(&agent.id, label, &agent.spec, &json, created_ms)
+                    });
+                    if !saved {
+                        agent.kill();
+                        // Events from the terminated process may already be queued for this ID.
+                        self.claim_pane_id(id);
+                        return Err("the profile session could not be saved".into());
+                    }
+                }
             }
         }
         let mut session = Session::agent(id, label, agent, rows, cols, self.cfg.scrollback, token);

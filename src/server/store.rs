@@ -156,6 +156,13 @@ impl Store {
         // The search thread reads in parallel; a checkpoint waits for it.
         db.busy_timeout(BUSY)?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        // A newer perch may keep limits on an agent that this one would not
+        // read, and so would bring it back without them.
+        anyhow::ensure!(
+            version <= VERSION,
+            "{} was written by a newer perch (store version {version}, this one reads up to {VERSION})",
+            path.display()
+        );
         db.execute_batch(SCHEMA)
             .context("creating the agent store")?;
         // Version 2 (#55): the providers a thread was handed between.
@@ -245,11 +252,24 @@ impl Store {
     }
 
     pub fn add_agent(&mut self, id: &str, label: &str, spec: &AgentSpec, now_ms: u64) {
+        let result = self.insert_agent(id, label, spec, None, now_ms);
+        self.check("adding an agent", result);
+    }
+
+    fn insert_agent(
+        &self,
+        id: &str,
+        label: &str,
+        spec: &AgentSpec,
+        profile: Option<&str>,
+        now_ms: u64,
+    ) -> rusqlite::Result<usize> {
         let program = serde_json::to_string(&spec.program).unwrap_or_else(|_| "[]".into());
-        let result = self.db.execute(
+        self.db.execute(
             "INSERT OR REPLACE INTO agents
-             (id, label, provider, program, cwd, model, permission_mode, session_id, created_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8)",
+             (id, label, provider, program, cwd, model, permission_mode, session_id, created_ms,
+              profile)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9)",
             params![
                 id,
                 label,
@@ -259,9 +279,9 @@ impl Store {
                 spec.model,
                 spec.permission_mode,
                 now_ms as i64,
+                profile,
             ],
-        );
-        self.check("adding an agent", result);
+        )
     }
 
     pub fn set_session(&mut self, agent: &str, session: Option<&str>) {
@@ -319,17 +339,28 @@ impl Store {
         self.check("saving thread state", result) == Some(1)
     }
 
-    pub fn set_profile(&mut self, agent: &str, profile: &str) {
-        let result = self.db.execute(
-            "UPDATE agents SET profile = ?2 WHERE id = ?1",
-            params![agent, profile],
-        );
-        self.check("saving a profile session", result);
+    /// Record a profile session (#34), its row and binding in one write: a
+    /// row without the binding would come back without the profile's limits.
+    /// Whether it was saved.
+    pub fn add_profile_agent(
+        &mut self,
+        id: &str,
+        label: &str,
+        spec: &AgentSpec,
+        profile: &str,
+        now_ms: u64,
+    ) -> bool {
+        let result = self.insert_agent(id, label, spec, Some(profile), now_ms);
+        self.check("adding a profile session", result).is_some()
     }
 
-    /// The closed profile sessions, the latest closed first.
-    pub fn closed_profile_agents(&mut self) -> Vec<StoredAgent> {
-        self.load_agents("closed_ms IS NOT NULL AND profile IS NOT NULL ORDER BY closed_ms DESC")
+    /// The closed session with this binding, the latest closed one.
+    pub fn closed_profile_agent(&mut self, profile: &str) -> Option<StoredAgent> {
+        self.load_agents(
+            "closed_ms IS NOT NULL AND profile = ?1 ORDER BY closed_ms DESC LIMIT 1",
+            &[&profile],
+        )
+        .pop()
     }
 
     /// A closed agent is open again (#34): a restart brings it back.
@@ -568,6 +599,12 @@ impl Store {
             "DELETE FROM agents WHERE closed_ms < ?1 AND (profile IS NULL OR session_id IS NULL)",
             params![cutoff],
         )?;
+        // Nothing can mention a profile in a thread that is gone for good.
+        self.db.execute(
+            "DELETE FROM agents WHERE closed_ms < ?1 AND profile IS NOT NULL
+             AND json_extract(profile, '$.thread') NOT IN (SELECT id FROM agents)",
+            params![cutoff],
+        )?;
         if deleted > 0 {
             self.truncate_log(false)?;
         }
@@ -578,11 +615,15 @@ impl Store {
     /// Preset environments are not stored (they may hold secrets); the caller
     /// takes them from the preset again.
     pub fn open_agents(&mut self) -> Vec<StoredAgent> {
-        self.load_agents("closed_ms IS NULL ORDER BY created_ms, id")
+        self.load_agents("closed_ms IS NULL ORDER BY created_ms, id", &[])
     }
 
     /// The agents matching `filter`, a fixed clause of this file.
-    fn load_agents(&mut self, filter: &'static str) -> Vec<StoredAgent> {
+    fn load_agents(
+        &mut self,
+        filter: &'static str,
+        values: &[&dyn rusqlite::ToSql],
+    ) -> Vec<StoredAgent> {
         let result = (|| {
             let mut query = self.db.prepare(&format!(
                 "SELECT id, label, provider, program, cwd, model, permission_mode, session_id,
@@ -593,7 +634,7 @@ impl Store {
                  FROM agents WHERE {filter}",
             ))?;
             let agents = query
-                .query_map([], |row| {
+                .query_map(values, |row| {
                     let program: String = row.get(3)?;
                     Ok(StoredAgent {
                         id: row.get(0)?,
@@ -741,6 +782,20 @@ mod tests {
             chosen_mode: false,
             project_settings: false,
         }
+    }
+
+    #[test]
+    fn a_newer_store_is_not_opened() {
+        let dir = super::super::agent_panes::tests::scratch("store-newer");
+        let path = Store::path(&dir, "test");
+        drop(Store::open(&path).unwrap());
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", VERSION + 1)
+            .unwrap();
+        let error = Store::open(&path).err().unwrap().to_string();
+        assert!(error.contains("newer perch"), "{error}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

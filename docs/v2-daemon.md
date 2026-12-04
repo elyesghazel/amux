@@ -437,7 +437,12 @@ only that agent.
     `--append-system-prompt-file` (never on the command line or the wire) and removed with the process.
     `tools` becomes `--tools` plus `--strict-mcp-config`. The file is read at every start; without a valid
     profile the session does not start, so a restart never drops its limits. It cannot be handed off to
-    another provider. Folder trust and permission modes are those of any agent.
+    another provider. Folder trust and permission modes are those of any agent. A profile with `tools` does
+    not start from a preset whose command has `--tools`, `--agents` or `--plugin-dir`. A session that can't
+    be saved with its binding is not started, and the daemon does not open a store of a newer version.
+  - Limits: a perch from before store v8 ignores the binding and would resume such a session as a plain
+    agent. "Continue in new thread" from a profile session starts a plain agent, as the person picks it.
+    User-level Claude settings (hooks, plugins) still load.
 - Config: a preset with `agent = "claude"` (plus optional `model`, `permission_mode`) starts an agent pane
   wherever a preset is used (`new_workspace`, `split`, `perch spawn --preset`). The default config has
   `claude-agent` and `codex-agent`. A Claude preset's `command` may add arguments, but none that perch sets or that weaken prompting: an

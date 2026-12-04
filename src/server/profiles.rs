@@ -17,6 +17,9 @@ use super::state::Server;
 
 const MAX_PROFILE_BYTES: usize = 64 * 1024;
 
+/// Preset arguments that could give a profile with a tool list more tools.
+const WIDENING_FLAGS: &[&str] = &["--tools", "--agents", "--plugin-dir"];
+
 /// Where the daemon on `socket` keeps persona files.
 pub(super) fn prompt_dir(socket: &Path) -> PathBuf {
     socket.with_extension("prompts")
@@ -160,6 +163,16 @@ impl Profile {
             }
             Ok(file)
         };
+        if self.tools.is_some()
+            && let Some(flag) = argv.iter().find_map(|arg| {
+                let flag = arg.split_once('=').map_or(arg.as_str(), |(flag, _)| flag);
+                WIDENING_FLAGS.contains(&flag).then_some(flag)
+            })
+        {
+            return Err(format!(
+                "the preset's command has {flag}, which could widen a profile's tools"
+            ));
+        }
         let file = write_prompt().map_err(|error| format!("preparing profile prompt: {error}"))?;
         let path = file
             .path()
@@ -283,16 +296,15 @@ impl Server {
         handle: &str,
         size: (u16, u16),
     ) -> Result<Option<PaneId>, String> {
-        let Some(store) = self.store.as_mut() else {
-            return Ok(None);
+        let binding = Binding {
+            thread: thread.into(),
+            handle: handle.into(),
         };
-        let found = store.closed_profile_agents().into_iter().find(|stored| {
-            stored
-                .profile
-                .as_deref()
-                .and_then(Binding::from_json)
-                .is_some_and(|binding| binding.is(thread, handle))
-        });
+        let found = self
+            .store
+            .as_mut()
+            .zip(binding.to_json())
+            .and_then(|(store, json)| store.closed_profile_agent(&json));
         let Some(stored) = found else {
             return Ok(None);
         };
@@ -544,11 +556,79 @@ memory = "Tabs, not spaces."
                 [],
             )
             .unwrap();
+        let thread_id = h.server.panes[&thread].agent.as_deref().unwrap().id.clone();
+        let binding = Binding {
+            thread: thread_id,
+            handle: "reviewer".into(),
+        }
+        .to_json()
+        .unwrap();
         let mut store = Store::open(&path).unwrap();
-        let closed = store.closed_profile_agents();
-        assert_eq!(closed.len(), 1);
-        assert_eq!(closed[0].session_id.as_deref(), Some(session_id.as_str()));
-        assert_eq!(store.event_count(&closed[0].id), 0);
+        let closed = store.closed_profile_agent(&binding).unwrap();
+        assert_eq!(closed.session_id.as_deref(), Some(session_id.as_str()));
+        assert_eq!(store.event_count(&closed.id), 0);
+        // Once its thread is gone for good, so is the session.
+        h.server
+            .command(0, Command::Close { pane: thread })
+            .unwrap();
+        store
+            .db
+            .execute(
+                "UPDATE agents SET closed_ms = 1 WHERE closed_ms IS NOT NULL",
+                [],
+            )
+            .unwrap();
+        drop(store);
+        let mut store = Store::open(&path).unwrap();
+        assert!(store.closed_profile_agent(&binding).is_none());
+    }
+
+    #[test]
+    fn a_session_that_cannot_be_saved_does_not_run() {
+        let mut h = harness("profile-unsaved");
+        let thread = h.new_agent();
+        let failed_pane = h.server.next_pane();
+        h.server
+            .store
+            .as_mut()
+            .unwrap()
+            .db
+            .execute_batch(
+                "CREATE TRIGGER refuse BEFORE INSERT ON agents WHEN new.profile IS NOT NULL
+                 BEGIN SELECT RAISE(ABORT, 'full'); END;",
+            )
+            .unwrap();
+        let error = h
+            .server
+            .profile_mention(thread, "reviewer".into(), "go")
+            .unwrap_err();
+        assert!(error.contains("could not be saved"), "{error}");
+        assert_eq!(h.server.panes.len(), 1);
+        assert_ne!(h.server.next_pane(), failed_pane);
+    }
+
+    #[test]
+    fn a_profile_requires_history_storage() {
+        let mut h = harness("profile-without-store");
+        let thread = h.new_agent();
+        h.server.store = None;
+        let error = h
+            .server
+            .profile_mention(thread, "reviewer".into(), "go")
+            .unwrap_err();
+        assert!(error.contains("history storage"), "{error}");
+        assert_eq!(h.server.panes.len(), 1);
+    }
+
+    #[test]
+    fn a_preset_cannot_widen_a_profiles_tools() {
+        let h = harness("profile-widen");
+        let profile = Profile::load(&h.server.profile_dir, "reviewer").unwrap();
+        for arg in ["--tools", "--tools=Bash", "--plugin-dir", "--agents"] {
+            let mut argv = vec!["claude".to_string(), arg.to_string()];
+            let error = profile.launch(&h.dir.join("p"), &mut argv).unwrap_err();
+            assert!(error.contains("widen"), "{error}");
+        }
     }
 
     #[test]
