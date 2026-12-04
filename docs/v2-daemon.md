@@ -380,9 +380,16 @@ only that agent.
     (`AgentMeta.continued_to` / `continued_from`) and `continued_to` / `continued_from` events; the old one
     is `settled` (listed under Settled) until it is prompted again. Links are stored as JSON in
     `agents.links` (store v7) and survive restarts; a ready brief does not.
-  - Limits: in a mode that runs tools without asking (Accept edits for edits, Auto, Bypass, Codex Auto inside
-    its folder) the "no tools" in the prompt is a request the provider may ignore; perch denies only the
-    tool requests that reach it.
+  - Limits: perch denies only the tool requests that reach it. Tools the provider runs without asking (in
+    Accept edits, Auto, Bypass or Codex Auto inside its folder, by an allow rule or an "always" given
+    earlier, or read-only tools Claude allows by default) can still run in the brief turn; the "no tools"
+    in the prompt is only a request. Any prompt to the old pane, `perch send` from another pane included,
+    drops its brief (the Send then fails with "no handoff brief"). A brief turn that hits a usage limit, or
+    whose agent goes idle with no turn end (Codex could not start or resume its thread, Stop before Codex
+    began the turn), ends with no brief. If the new thread's prompt can't be sent after it started, it
+    stays, linked, and the client is told.
+  - The web client opens a ready brief by itself only in the window that asked for it, without focus and
+    never over another draft. In the brief, Enter is a new line; Ctrl/Cmd+Enter or the arrow sends.
 - Config: a preset with `agent = "claude"` (plus optional `model`, `permission_mode`) starts an agent pane
   wherever a preset is used (`new_workspace`, `split`, `perch spawn --preset`). The default config has
   `claude-agent` and `codex-agent`. A Claude preset's `command` may add arguments, but none that perch sets or that weaken prompting: an
