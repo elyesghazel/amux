@@ -230,6 +230,10 @@ export type Request =
   | { op: "schedule_get"; id: number }
   | { op: "schedule_enable"; id: number; enabled: boolean; rev: number }
   | { op: "worktree_info"; pane: PaneId }
+  | { op: "remote_status" }
+  | { op: "remote_set"; enabled: boolean; method?: RemoteMethod }
+  | { op: "pair"; label?: string; scope: "full" | "view" }
+  | { op: "revoke"; device: string }
   | ({ op: "search" } & SearchQuery);
 
 /** A schedule as created or edited (#26): an agent preset, a prompt and a
@@ -400,4 +404,41 @@ export function leaves(node: Node, out: PaneId[] = []): PaneId[] {
     leaves(node.Split.b, out);
   }
   return out;
+}
+
+/** How other devices reach the loopback listener (#64). */
+export type RemoteMethod = "tailscale" | "loopback";
+
+export interface PairedDevice {
+  id: string;
+  label: string;
+  scope: "full" | "view";
+  created: number;
+  last_used: number | null;
+}
+
+/** `remote_status` and `remote_set` replies. */
+export interface RemoteStatus {
+  ok: true;
+  enabled: boolean;
+  method: RemoteMethod | null;
+  listening: boolean;
+  listen: string | null;
+  url: string | null;
+  tailscale: { found: boolean; error?: string };
+  can_control: boolean;
+  control_error: string | null;
+  this_device: string | null;
+  devices: PairedDevice[];
+}
+
+/** A `pair` reply: a single-use code and its QR modules. */
+export interface PairCode {
+  ok: true;
+  code: string;
+  url: string;
+  pair_url: string;
+  scope: "full" | "view";
+  expires_in: number;
+  qr: { size: number; modules: string } | null;
 }

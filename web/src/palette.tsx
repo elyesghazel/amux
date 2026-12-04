@@ -4,6 +4,8 @@
 import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "./icons";
 import { type PrefsApi, ZOOM_MAX, ZOOM_MIN } from "./prefs";
+import type { ReplyResult, Request } from "./protocol";
+import { RemoteSettings, RemoteSetup } from "./remote";
 
 export interface PaletteItem {
   id: string;
@@ -157,6 +159,9 @@ export function Palette({ items, onClose }: { items: PaletteItem[]; onClose(): v
 
 interface SettingsProps {
   prefs: PrefsApi;
+  request(req: Request): Promise<ReplyResult>;
+  live: boolean;
+  env: string;
   notifications: NotificationPermission | "unsupported";
   onNotifications(): void;
   onClose(): void;
@@ -164,11 +169,13 @@ interface SettingsProps {
 
 const sections = [
   { id: "appearance", name: "Appearance", icon: "sliders" },
+  { id: "remote", name: "Remote access", icon: "globe" },
+  { id: "devices", name: "Devices", icon: "phone" },
   { id: "notifications", name: "Notifications", icon: "inbox" },
   { id: "shortcuts", name: "Shortcuts", icon: "search" },
 ] as const;
 
-export function Settings({ prefs, notifications, onNotifications, onClose }: SettingsProps) {
+export function Settings({ prefs, request, live, env, notifications, onNotifications, onClose }: SettingsProps) {
   const first = useRef<HTMLButtonElement>(null);
   useEffect(() => first.current?.focus(), []);
   return (
@@ -242,6 +249,8 @@ export function Settings({ prefs, notifications, onNotifications, onClose }: Set
             </button>
           </div>
         </div>
+            <h3 id="set-remote">Remote access</h3>
+            <RemoteSettings request={request} live={live} env={env} />
             <h3 id="set-notifications">Notifications</h3>
         <div className="setting">
           <span>Notifications</span>
@@ -267,6 +276,50 @@ export function Settings({ prefs, notifications, onNotifications, onClose }: Set
             Close
           </button>
         </div>
+      </div>
+    </Dialog>
+  );
+}
+
+const WIZARD_STEPS = [
+  "Where perch runs",
+  "Agent accounts",
+  "First workspace",
+  "Defaults",
+  "Remote access",
+  "Phone and notifications",
+];
+
+/** The setup wizard's remote access step (47), on its own until the wizard
+ * (#35) has the other steps. */
+export function RemoteSetupDialog({
+  request,
+  live,
+  env,
+  onClose,
+}: {
+  request(req: Request): Promise<ReplyResult>;
+  live: boolean;
+  env: string;
+  onClose(): void;
+}) {
+  return (
+    <Dialog label="Set up remote access" onClose={onClose} className="settings wizard">
+      <div
+        className="wzd"
+        onKeyDown={(event) => {
+          if (event.key === "Escape") onClose();
+        }}
+      >
+        <ol className="wzd-steps" aria-label="Setup steps">
+          {WIZARD_STEPS.map((step, i) => (
+            <li key={step} className={`wzd-s${i === 4 ? " is-on" : ""}`} aria-current={i === 4 ? "step" : undefined}>
+              <span className="n">{i + 1}</span>
+              {step}
+            </li>
+          ))}
+        </ol>
+        <RemoteSetup request={request} live={live} env={env} onBack={onClose} onDone={onClose} />
       </div>
     </Dialog>
   );

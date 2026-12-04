@@ -5,7 +5,7 @@ import { Inbox, type InboxActions } from "./inbox";
 import { type Dismissal, activity, activityLabel, buildTree, dismissal, inboxItems, workspaceOf } from "./model";
 import { Overview } from "./overview";
 import { type ScheduleActions, Schedules } from "./schedules";
-import { Palette, type PaletteItem, Settings } from "./palette";
+import { Palette, type PaletteItem, RemoteSetupDialog, Settings } from "./palette";
 import { PairForm, Unpaired, defaultLabel, takePairCode } from "./pair";
 import { Layout, type PaneHost } from "./panes";
 import { type Key, Phone, type PhoneView, ctrlChar, keyBytes } from "./phone";
@@ -134,7 +134,9 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
   const [deskView, setDeskView] = useState<DeskView>("panes");
   const [schedules, setSchedules] = useState<ScheduleMeta[] | null>(null);
   const [newSchedule, setNewSchedule] = useState(0);
-  const [dialog, setDialog] = useState<"palette" | "settings" | "worktree" | "close-ws" | null>(null);
+  const [dialog, setDialog] = useState<
+    "palette" | "settings" | "remote-setup" | "worktree" | "close-ws" | null
+  >(null);
   // The workspace the close dialog is for, fixed when it opens.
   const [closingWs, setClosingWs] = useState<number | null>(null);
   const [repoTrusted, setRepoTrusted] = useState<boolean | null>(null);
@@ -820,6 +822,14 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     },
     { id: "settings", group: "Settings", label: "Settings", opens: true, run: () => setDialog("settings") },
     {
+      id: "remote-setup",
+      group: "Settings",
+      label: "Set up remote access",
+      hint: "pair a phone",
+      opens: true,
+      run: () => setDialog("remote-setup"),
+    },
+    {
       id: "density",
       group: "Settings",
       label: prefs.density === "compact" ? "Comfortable rows" : "Compact rows",
@@ -857,9 +867,15 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
           />
         );
       })()}
+      {dialog === "remote-setup" && (
+        <RemoteSetupDialog request={request} live={live} env={env} onClose={() => setDialog(null)} />
+      )}
       {dialog === "settings" && (
         <Settings
           prefs={prefs}
+          request={request}
+          live={live}
+          env={env}
           notifications={permission}
           onNotifications={enableNotifications}
           onClose={() => setDialog(null)}
