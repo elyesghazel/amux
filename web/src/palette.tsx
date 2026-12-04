@@ -258,7 +258,7 @@ export function Settings({ prefs, request, live, env, notifications, onNotificat
     if (section) document.getElementById(`set-${section}`)?.scrollIntoView({ block: "start" });
   }, [section]);
   return (
-    <Dialog label="Settings" onClose={onClose} className="settings">
+    <Dialog label="Settings" onClose={onClose} className="settings app-settings">
       <div
         onKeyDown={(event) => {
           if (event.key === "Escape") onClose();
@@ -371,11 +371,6 @@ export function Settings({ prefs, request, live, env, notifications, onNotificat
           system.
         </p>
           </div>
-        </div>
-        <div className="dialog-actions">
-          <button type="button" className="button quiet" onClick={onClose}>
-            Close
-          </button>
         </div>
       </div>
     </Dialog>

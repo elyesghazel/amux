@@ -4537,10 +4537,6 @@ button.search-hit:hover {
   height: 0.875rem;
   color: var(--text-3);
 }
-.set-main {
-  max-height: 60vh;
-  overflow-y: auto;
-}
 .set-main h3 {
   margin: 0.75rem 0 0.25rem;
   font-size: 0.8125rem;
@@ -4548,6 +4544,26 @@ button.search-hit:hover {
 }
 .set-main h3:first-child {
   margin-top: 0;
+}
+.dialog.app-settings {
+  width: min(60rem, 100%);
+  max-height: 84vh;
+}
+.app-settings > div {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.app-settings .set-head {
+  flex: none;
+}
+.app-settings .set-body {
+  min-height: 0;
+}
+.app-settings :is(.set-main, .set-nav) {
+  min-height: 0;
+  overflow-y: auto;
 }
 @media (max-width: 40rem) {
   .set-body {
@@ -4751,10 +4767,6 @@ button.mode-chip[aria-expanded="true"] {
 }
 
 /* Remote access (43), devices and the wizard step (47) (#64). */
-.settings .set-main {
-  /* Heading and buttons stay in view: only this part scrolls. */
-  max-height: min(64vh, calc(70vh - 9.5rem));
-}
 .set-g {
   display: grid;
   gap: 0.5rem;
@@ -5812,16 +5824,6 @@ button.mode-chip[aria-expanded="true"] {
 }
 .phone .composer > .mode-pick > .chip {
   height: 2.5rem;
-}
-
-/* Settings (40) is as wide as the screen's dialog (740px) so no row wraps
-   at 1280; on a phone it is the full width like every dialog. */
-.dialog.settings:not(.wt-dialog):not(.wizard) {
-  width: min(46.25rem, 100%);
-  max-height: min(38.75rem, 86vh);
-}
-.dialog.settings:not(.wt-dialog):not(.wizard) .set-main {
-  max-height: min(31rem, calc(86vh - 7.5rem));
 }
 
 /* Time of day without a native picker (#70): type it or pick it. */
