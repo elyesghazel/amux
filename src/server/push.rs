@@ -72,6 +72,10 @@ pub struct Subscription {
     pub endpoint: String,
     pub p256dh: String,
     pub auth: String,
+    /// The paired device that subscribed; revoking it drops the
+    /// subscription. None: a client on this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
 }
 
 /// Where a POST goes, from a checked https URL.
@@ -205,6 +209,18 @@ impl Push {
         save(path, &subs)
     }
 
+    /// Drop the subscriptions of a revoked device.
+    pub fn forget_device(&self, device: &str) -> Result<()> {
+        let path = self.subs_path()?;
+        let mut subs = lock(&self.subs);
+        let before = subs.len();
+        subs.retain(|s| s.device.as_deref() != Some(device));
+        if subs.len() == before {
+            return Ok(());
+        }
+        save(path, &subs)
+    }
+
     pub fn unsubscribe(&self, endpoint: &str) -> Result<()> {
         let path = self.subs_path()?;
         let mut subs = lock(&self.subs);
@@ -272,7 +288,7 @@ impl Push {
                 return 0;
             }
         };
-        let payload = json!({"title": title, "body": body, "pane": pane, "kind": kind}).to_string();
+        let payload = push_payload(title, body, pane, kind);
         let mut sent = 0;
         for sub in subs {
             let key = Arc::clone(&key);
@@ -333,6 +349,28 @@ fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+/// Most bytes of the JSON a push carries: one 4096-byte record minus the
+/// tag and delimiter, with room under what push services accept (#35).
+const MAX_PAYLOAD: usize = 3000;
+
+/// The push JSON, with the body cut (on a char boundary) until it fits:
+/// emoji and escaped control characters take more bytes than chars.
+fn push_payload(title: &str, body: &str, pane: Option<PaneId>, kind: &str) -> String {
+    let mut body = body.to_owned();
+    loop {
+        let payload = json!({"title": title, "body": body, "pane": pane, "kind": kind}).to_string();
+        if payload.len() <= MAX_PAYLOAD || body.is_empty() {
+            return payload;
+        }
+        let over = payload.len() - MAX_PAYLOAD;
+        let mut cut = body.len().saturating_sub(over.max(1));
+        while !body.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        body.truncate(cut);
+    }
 }
 
 fn clip(text: &str, max: usize) -> String {
@@ -678,7 +716,7 @@ fn https_post(out: &Outgoing) -> Result<u16> {
 impl Server {
     /// `notify_status`, `push_subscribe`, `push_unsubscribe`, `ntfy_set`
     /// and `notify_test` (#35). Refused inside a pane by the caller.
-    pub(super) fn notify_request(&mut self, req: Request) -> Value {
+    pub(super) fn notify_request(&mut self, req: Request, device: Option<String>) -> Value {
         let result = match req {
             Request::NotifyStatus => self.push.public_key().map(|key| {
                 json!({
@@ -700,6 +738,7 @@ impl Server {
                     endpoint,
                     p256dh,
                     auth,
+                    device,
                 })
                 .map(|()| json!({"ok": true})),
             Request::PushUnsubscribe { endpoint } => self
@@ -735,20 +774,26 @@ impl Server {
         if let Some(token) = token.as_deref().filter(|t| !t.is_empty()) {
             ntfy_token(token)?;
         }
+        let _config = crate::config::config_write_lock();
         let mut cfg = self.read_config_file()?;
+        // A kept token only goes back to the same server: a new host must be
+        // given its own token (or none), so a changed URL never carries it.
+        let same_server = match (&url, &cfg.notify.ntfy_url) {
+            (Some(new), Some(old)) => ntfy_target(new)
+                .ok()
+                .zip(ntfy_target(old).ok())
+                .is_some_and(|(a, b)| a.host == b.host && a.port == b.port),
+            _ => false,
+        };
         let token = match (&url, token) {
             (None, _) => None,
-            (Some(_), None) => cfg.notify.ntfy_token.take(),
+            (Some(_), None) => cfg.notify.ntfy_token.take().filter(|_| same_server),
             (Some(_), Some(token)) => Some(token).filter(|t| !t.is_empty()),
         };
         cfg.notify.ntfy_url = url;
         cfg.notify.ntfy_token = token;
+        // A token makes config.toml 0600 before it is written (atomic write).
         self.write_config_file(&cfg)?;
-        if cfg.notify.ntfy_token.is_some() {
-            // The token is a secret: config.toml goes private.
-            std::fs::set_permissions(&self.config_file, std::fs::Permissions::from_mode(0o600))
-                .with_context(|| format!("making {} private", self.config_file.display()))?;
-        }
         self.cfg.notify.ntfy_url = cfg.notify.ntfy_url;
         self.cfg.notify.ntfy_token = cfg.notify.ntfy_token;
         Ok(())
@@ -1109,5 +1154,57 @@ mod tests {
             h.server.request(Request::NotifyTest),
             json!({"ok": true, "push": 0, "ntfy": false})
         );
+    }
+
+    #[test]
+    fn a_changed_ntfy_host_drops_the_kept_token() {
+        let mut h = Harness::new("push-ntfy-host");
+        let (post, _) = recorder(200);
+        h.server.push = Push::open(&h.dir, "test").with_poster(post);
+        h.server.request(Request::NtfySet {
+            url: Some("https://ntfy.sh/a".into()),
+            token: Some("tk_secret".into()),
+        });
+        h.server.request(Request::NtfySet {
+            url: Some("https://ntfy.example.com/a".into()),
+            token: None,
+        });
+        assert_eq!(h.server.cfg.notify.ntfy_token, None);
+        let disk = std::fs::read_to_string(&h.server.config_file).unwrap();
+        assert!(!disk.contains("tk_secret"));
+    }
+
+    #[test]
+    fn revoking_a_device_drops_its_subscriptions() {
+        let h = Harness::new("push-revoke");
+        let push = Push::open(&h.dir, "test");
+        let sub = |endpoint: &str, device: Option<&str>| Subscription {
+            endpoint: endpoint.into(),
+            p256dh: UA_PUBLIC.into(),
+            auth: AUTH.into(),
+            device: device.map(Into::into),
+        };
+        push.subscribe(sub("https://fcm.googleapis.com/fcm/send/a", Some("dev1")))
+            .unwrap();
+        push.subscribe(sub("https://fcm.googleapis.com/fcm/send/b", None))
+            .unwrap();
+        push.forget_device("dev1").unwrap();
+        assert_eq!(push.count(), 1);
+        let stored = std::fs::read_to_string(h.dir.join("push-test.json")).unwrap();
+        assert!(stored.contains("/b") && !stored.contains("/a\""));
+    }
+
+    #[test]
+    fn push_payload_fits_one_record_whatever_the_text() {
+        for body in [
+            "\u{1F600}".repeat(1000),
+            "\u{1}".repeat(1000),
+            "x".repeat(1000),
+        ] {
+            let payload = push_payload(&"t".repeat(120), &body, Some(7), "done");
+            assert!(payload.len() <= MAX_PAYLOAD, "{}", payload.len());
+            let value: Value = serde_json::from_str(&payload).unwrap();
+            assert_eq!(value["pane"], 7);
+        }
     }
 }

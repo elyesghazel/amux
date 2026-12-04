@@ -401,6 +401,25 @@ fn run(
                 }
                 ClientMsg::Request {
                     id: request,
+                    req: req @ Request::PushSubscribe { .. },
+                } => {
+                    // Bound to the paired device, so revoking it stops its rings.
+                    let result = if server.client_in_pane(id) {
+                        json!({"ok": false, "error": state::IN_PANE})
+                    } else {
+                        let device = server.client_device(id);
+                        server.notify_request(req, device)
+                    };
+                    server.send_to(
+                        id,
+                        ServerMsg::Reply {
+                            id: request,
+                            result: Ok(result),
+                        },
+                    );
+                }
+                ClientMsg::Request {
+                    id: request,
                     mut req,
                 } => {
                     if let Request::Send { in_pane, .. } = &mut req {

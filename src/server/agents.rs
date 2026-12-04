@@ -179,7 +179,7 @@ impl Server {
             | Request::PushSubscribe { .. }
             | Request::PushUnsubscribe { .. }
             | Request::NtfySet { .. }
-            | Request::NotifyTest) => self.notify_request(req),
+            | Request::NotifyTest) => self.notify_request(req, None),
             Request::Presets => {
                 let presets: Vec<Value> = self
                     .cfg

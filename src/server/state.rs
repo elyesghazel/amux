@@ -783,7 +783,15 @@ impl Server {
     }
 
     /// Close every connection of a revoked device.
+    /// The paired device client `id` connected as, if any.
+    pub fn client_device(&self, id: ClientId) -> Option<String> {
+        self.clients.get(&id)?.device().map(str::to_owned)
+    }
+
     pub fn drop_device(&mut self, device: &str) {
+        if let Err(error) = self.push.forget_device(device) {
+            eprintln!("perch: dropping push subscriptions of {device}: {error:#}");
+        }
         let ids: Vec<ClientId> = self
             .clients
             .iter()
