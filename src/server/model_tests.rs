@@ -88,6 +88,7 @@ fn a_new_claude_agent_starts_with_the_picked_model_and_effort() {
     assert_eq!(flag(&argv, "--effort").as_deref(), Some("high"));
     let meta = h.server.panes[&pane].agent.as_ref().unwrap().meta();
     assert_eq!(meta.effort.as_deref(), Some("high"));
+    assert_eq!(meta.picked_model.as_deref(), Some("opus"));
 }
 
 #[test]

@@ -61,7 +61,7 @@ export function ModelPicker({ provider, choice, disabled, below, onPick }: Model
         <Icon name="chevDown" className="cv" />
       </button>
       {open && (
-        <div className={`pop mode-pop${below ? "" : " up"}`} role="listbox" aria-label="Model">
+        <div className={`pop mode-pop model-pop${below ? "" : " up"}`} role="listbox" aria-label="Model">
           <div className="pop-h">Model</div>
           <button
             type="button"

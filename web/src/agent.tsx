@@ -975,7 +975,7 @@ export function ChatView({
         />
         <ModelPicker
           provider={agent.provider}
-          choice={{ model: agent.model ?? null, effort: agent.effort ?? null }}
+          choice={{ model: agent.picked_model ?? null, effort: agent.effort ?? null }}
           disabled={!host.live}
           onPick={async (choice) => {
             const error = await host.setModel(pane, choice);

@@ -1378,6 +1378,7 @@ impl AgentPane {
             provider: self.spec.provider.clone(),
             session_id: self.session_id.clone(),
             model: self.model.clone().or_else(|| self.spec.model.clone()),
+            picked_model: self.spec.model.clone(),
             effort: self.spec.effort.clone(),
             permission_mode: self.spec.permission_mode.clone(),
             last_event: self.last_id,

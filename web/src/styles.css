@@ -6390,3 +6390,7 @@ input[type="radio"] {
   background: var(--hover);
   color: var(--text);
 }
+/* Opened up from a chip at the right of a phone composer: stay on screen. */
+.pop.mode-pop.model-pop {
+  width: min(20.625rem, calc(100vw - 5rem));
+}

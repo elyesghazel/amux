@@ -73,6 +73,8 @@ export interface AgentMeta {
   provider: string;
   session_id?: string;
   model?: string;
+  /** The model picked for it (#77); `model` is what it reports running. */
+  picked_model?: string;
   /** Reasoning effort picked for it (#77); absent: the default. */
   effort?: string;
   permission_mode: string;

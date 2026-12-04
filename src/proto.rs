@@ -513,6 +513,10 @@ pub struct AgentMeta {
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The model picked for it (#77), as given; `model` is what the agent
+    /// reports running. Absent: the preset's or the provider's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picked_model: Option<String>,
     /// The reasoning effort picked for it (#77); absent: the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
