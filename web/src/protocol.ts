@@ -408,6 +408,10 @@ export type Request =
   | { op: "dictation_install"; model: string; confirm?: string }
   | { op: "dictation_cancel" }
   | { op: "dictation_remove"; model: string }
+  | { op: "mcp" }
+  | ({ op: "mcp_set"; name: string } & McpChange)
+  | { op: "mcp_remove"; name: string }
+  | { op: "skill_set"; name: string; hidden: boolean }
   | { op: "provider_suggest" }
   | {
       op: "provider_install";
@@ -724,6 +728,35 @@ export interface SetupStatus {
   ok: true;
   providers: SetupProvider[];
   tailscale: { installed: boolean; version: string | null; state: string | null; error: string | null } | null;
+}
+
+/** `mcp` (#84): one MCP server. Env and header values never come back. */
+export interface McpServerCard {
+  name: string;
+  kind: "command" | "url";
+  command: string[];
+  url: string | null;
+  env: string[];
+  headers: string[];
+  projects: string[];
+  enabled: boolean;
+}
+
+export interface McpSkill {
+  name: string;
+  hidden: boolean;
+}
+
+/** What `mcp_set` changes; a field left out stays as it is. */
+export interface McpChange {
+  command?: string[];
+  url?: string;
+  projects?: string[];
+  enabled?: boolean;
+  env_set?: Record<string, string>;
+  env_remove?: string[];
+  header_set?: Record<string, string>;
+  header_remove?: string[];
 }
 
 /** `providers` (#76): one card per agent preset. Env values never come back. */

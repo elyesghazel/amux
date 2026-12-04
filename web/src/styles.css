@@ -6503,6 +6503,30 @@ input[type="radio"] {
   flex-basis: 100%;
 }
 
+/* MCP servers and skills (#84), on the provider card styles. */
+.mcp-sub {
+  margin: 0.5rem 0 0;
+  font-size: var(--fs-s);
+  color: var(--text-2);
+}
+.mcp-skills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem 1rem;
+}
+.mcp-skills > p {
+  flex-basis: 100%;
+  margin: 0;
+}
+.mcp-actions {
+  display: flex;
+  gap: 0.5rem;
+  align-items: end;
+}
+.prov-form textarea {
+  resize: vertical;
+}
+
 /* Suggested providers and their install plan (#79). */
 .prov-suggest {
   display: grid;

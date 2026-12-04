@@ -8,6 +8,7 @@ import { agents } from "./usage";
 import { Icon, type IconName, ProviderMark } from "./icons";
 import { type PrefsApi, ZOOM_MAX, ZOOM_MIN } from "./prefs";
 import type { PaneMeta, ReplyResult, Request } from "./protocol";
+import { McpSettings } from "./mcp-settings";
 import { ProvidersSettings } from "./providers";
 import { RemoteSettings } from "./remote";
 import type { SetupStep } from "./setup";
@@ -250,6 +251,7 @@ interface SettingsProps {
 const sections = [
   { id: "appearance", name: "Appearance", icon: "sliders" },
   { id: "providers", name: "Providers", icon: "users" },
+  { id: "mcp", name: "MCP and skills", icon: "link" },
   { id: "dictation", name: "Dictation", icon: "mic" },
   { id: "memory", name: "Memory", icon: "book" },
   { id: "remote", name: "Remote access", icon: "globe" },
@@ -344,6 +346,8 @@ export function Settings({ prefs, request, live, env, notifications, onNotificat
         </div>
             <h3 id="set-providers">Providers</h3>
             <ProvidersSettings request={request} live={live} onSignIn={onSignIn} />
+            <h3 id="set-mcp">MCP servers and skills</h3>
+            <McpSettings request={request} live={live} />
             <h3 id="set-dictation">Dictation</h3>
             <DictationSettings env={env} live={live} request={request} />
             <h3 id="set-memory">Memory</h3>
