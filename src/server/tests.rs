@@ -3043,6 +3043,9 @@ with open(sys.argv[2], "w") as out:
             for directive in [
                 "default-src 'none'",
                 "script-src 'self';",
+                "img-src 'self' data: blob:;",
+                "media-src blob:;",
+                "worker-src 'self';",
                 "frame-ancestors 'none'",
                 "base-uri 'none'",
                 &format!("connect-src 'self' ws://{host} wss://{host};"),

@@ -786,11 +786,10 @@ swap the file behind a path perch put in a prompt.
   moved into an agent's folder stays protected. This list is a backstop: the boundary is the agent's
   folder.
 
-**Downloads are never rendered:** `Content-Type: application/octet-stream`,
+**Download responses are always attachments:** `Content-Type: application/octet-stream`,
 `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`,
 `Content-Security-Policy: default-src 'none'; sandbox; frame-ancestors 'none'`,
-`Cross-Origin-Resource-Policy: same-origin`, `X-Frame-Options: DENY`, `Cache-Control: no-store`. The
-app's own CSP is unchanged.
+`Cross-Origin-Resource-Policy: same-origin`, `X-Frame-Options: DENY`, `Cache-Control: no-store`.
 
 **Limits.** `[server] max_upload_mb = 25` and `max_download_mb = 100` (MiB). At most 4 transfers at once,
 2 per device (the local user counts as one device); more get 503. A transfer is dropped after 20 s
@@ -814,6 +813,23 @@ folder get a link; each shows its real path, and nothing downloads without a cli
 made) holds its transfer slot until the daemon stops, and stopping waits for it at most 10 s; links for files an agent produced only through a shell command (use
 `perch download`); cross-origin app clients (no CORS headers); a `.perch-part-*` file can stay behind if
 the daemon itself dies mid-upload; uploads are not deleted when the agent is closed.
+
+### File previews (#27)
+
+The web app opens files from the tool output cards or a path entered in the agent pane. It
+fetches bytes from the same download endpoint, with the same full-scope, path and size checks.
+The client also caps previews at 1 MiB for HTML or SVG, 32 MiB for raster images or PDFs and
+64 MiB for video. Downloads are available for files over the preview limits.
+
+- HTML is parsed away from the browser document and rebuilt from an allowlist of passive
+  elements and inline style properties in a shadow root. Scripts, frames, links, forms and
+  external resources are discarded. Self-contained raster images can appear in the HTML.
+- Raster images and video use typed in-memory URLs. Playback depends on the browser's codecs.
+  SVG uses an opaque data URL in an image element. PDF.js renders one page at a time onto a
+  canvas from a same-origin worker, with no scripting, forms or clickable annotations.
+- The app CSP allows blob images and media and same-origin workers. It continues to forbid
+  frames, plug-ins and inline JavaScript. Switching or closing a preview cancels its request
+  and releases any object URL or PDF worker.
 
 ### Dictation (#63)
 

@@ -76,6 +76,62 @@ function refusal(status: number): string {
   }
 }
 
+export type PreviewFormat = { kind: "html" | "pdf" | "image" | "video"; mime: string };
+
+export function previewFormat(path: string): PreviewFormat | undefined {
+  const name = baseName(path);
+  const dot = name.lastIndexOf(".");
+  if (dot === -1) return;
+  switch (name.slice(dot + 1).toLowerCase()) {
+    case "htm":
+    case "html": return { kind: "html", mime: "text/html" };
+    case "pdf": return { kind: "pdf", mime: "application/pdf" };
+    case "apng": return { kind: "image", mime: "image/apng" };
+    case "avif": return { kind: "image", mime: "image/avif" };
+    case "gif": return { kind: "image", mime: "image/gif" };
+    case "jpeg":
+    case "jpg": return { kind: "image", mime: "image/jpeg" };
+    case "png": return { kind: "image", mime: "image/png" };
+    case "svg": return { kind: "image", mime: "image/svg+xml" };
+    case "webp": return { kind: "image", mime: "image/webp" };
+    case "mp4":
+    case "m4v": return { kind: "video", mime: "video/mp4" };
+    case "mov": return { kind: "video", mime: "video/quicktime" };
+    case "ogv": return { kind: "video", mime: "video/ogg" };
+    case "webm": return { kind: "video", mime: "video/webm" };
+  }
+}
+
+/** Reuse the normal download checks and bound client memory even when a
+ * reverse proxy omits the length. The MIME comes from our display allowlist. */
+export async function fetchPreview(pane: PaneId, path: string, format: PreviewFormat, signal: AbortSignal): Promise<Blob> {
+  const maxMiB = format.kind === "html" || format.mime === "image/svg+xml" ? 1 : format.kind === "video" ? 64 : 32;
+  const limit = maxMiB * 1024 * 1024;
+  const response = await fetch(fileUrl(pane, path), {
+    signal, cache: "no-store", mode: "same-origin", redirect: "error",
+  });
+  if (!response.ok || !response.body) {
+    await response.body?.cancel();
+    throw new Error(refusal(response.status));
+  }
+  const tooLarge = `This file is over the ${maxMiB} MiB preview limit. Download it to open it.`;
+  const reader = response.body.getReader();
+  const chunks: BlobPart[] = [];
+  let bytes = 0;
+  try {
+    if (Number(response.headers.get("content-length")) > limit) throw new Error(tooLarge);
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return new Blob(chunks, { type: format.mime });
+      bytes += value.byteLength;
+      if (bytes > limit) throw new Error(tooLarge);
+      chunks.push(value);
+    }
+  } finally {
+    void reader.cancel().catch(() => undefined);
+  }
+}
+
 /** Download a file the agent touched. Asks first, so that a refusal shows as
  * a message and not as a broken download. Returns what went wrong, or null. */
 export async function download(pane: PaneId, path: string): Promise<string | null> {

@@ -1,0 +1,104 @@
+import { useEffect, useRef, useState } from "react";
+import { AnnotationMode, getDocument, PDFWorker } from "pdfjs-dist/legacy/build/pdf.mjs";
+import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
+import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
+
+const decodeTimeout = 30_000;
+
+export default function PdfPreview({ file, onError }: { file: Blob; onError(message: string): void }) {
+  const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
+  const [page, setPage] = useState(1);
+  const [painted, setPainted] = useState(0);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    let active = true;
+    let port: Worker | undefined;
+    let worker: PDFWorker | undefined;
+    let task: PDFDocumentLoadingTask | undefined;
+    let timer: ReturnType<typeof setTimeout>;
+    function fail() {
+      if (active) onError("This PDF could not be opened. It may be damaged or password-protected.");
+    }
+
+    void file.arrayBuffer().then(async (data) => {
+      if (!active) return;
+      // Supply a same-origin worker explicitly. The decoder must not fall
+      // back to running the document parser on the app's main thread.
+      port = new Worker(workerUrl, { type: "module" });
+      port.addEventListener("error", fail);
+      worker = PDFWorker.create({ port });
+      task = getDocument({
+        data, worker, useWasm: false, disableWorkerRendering: true,
+        maxImageSize: 16_000_000, canvasMaxAreaInBytes: 64_000_000,
+      });
+      timer = setTimeout(fail, decodeTimeout);
+      const loaded = await task.promise;
+      clearTimeout(timer);
+      if (active) setPdf(loaded);
+    }).catch(fail);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      port?.removeEventListener("error", fail);
+      const release = () => {
+        worker?.destroy();
+        port?.terminate();
+        worker = undefined;
+        port = undefined;
+      };
+      if (!task) {
+        release();
+        return;
+      }
+      // Allow the decoder to release document resources before killing the
+      // caller-owned port, including when a bad document wedged the worker.
+      const force = setTimeout(release, 500);
+      void task.destroy().catch(() => undefined).finally(() => {
+        clearTimeout(force);
+        release();
+      });
+    };
+  }, [file, onError]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !pdf) return;
+    let active = true;
+    let render: RenderTask | undefined;
+    const fail = () => {
+      if (active) onError("This PDF page could not be rendered.");
+    };
+    const timer = setTimeout(fail, decodeTimeout);
+    void pdf.getPage(page).then(async (pdfPage) => {
+      if (!active) return;
+      const size = pdfPage.getViewport({ scale: 1 });
+      const viewport = pdfPage.getViewport({ scale: Math.min(2, 1440 / Math.max(size.width, size.height)) });
+      canvas.width = Math.max(1, Math.ceil(viewport.width));
+      canvas.height = Math.max(1, Math.ceil(viewport.height));
+      render = pdfPage.render({ canvas, viewport, annotationMode: AnnotationMode.DISABLE });
+      await render.promise;
+      if (active) setPainted(page);
+    }).catch(fail).finally(() => clearTimeout(timer));
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      render?.cancel();
+    };
+  }, [pdf, page, onError]);
+
+  return (
+    <div className="preview-pdf">
+      {pdf && (
+        <div className="preview-pages">
+          <button type="button" className="button" disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</button>
+          <span aria-live="polite">{page} / {pdf.numPages}</span>
+          <button type="button" className="button" disabled={page === pdf.numPages} onClick={() => setPage(page + 1)}>Next</button>
+        </div>
+      )}
+      {painted !== page && <p className="preview-status muted" role="status">{pdf ? "Rendering page…" : "Opening PDF…"}</p>}
+      <canvas key={page} ref={canvasRef} hidden={painted !== page} role="img" aria-label={`PDF page ${page}`} />
+    </div>
+  );
+}

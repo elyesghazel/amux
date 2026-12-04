@@ -295,9 +295,10 @@ fn content_type(path: &str) -> &'static str {
     }
 }
 
-/// The page may load its own scripts and styles and open a WebSocket to its
-/// own host, nothing else. xterm.js writes `<style>` elements at runtime, so
-/// styles (never scripts) may be inline. `host` has passed the allowlist.
+/// The page may load its own assets and connect to its own host. File
+/// previews use in-memory images and video, and a same-origin PDF worker.
+/// xterm.js writes `<style>` elements at runtime, so styles may be inline.
+/// `host` has passed the allowlist.
 fn csp(host: Option<&str>) -> String {
     let safe = |host: &str| {
         host.bytes()
@@ -310,7 +311,8 @@ fn csp(host: Option<&str>) -> String {
         .unwrap_or_default();
     format!(
         "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-         img-src 'self' data:; font-src 'self'; connect-src 'self'{sockets}; \
+         img-src 'self' data: blob:; media-src blob:; worker-src 'self'; \
+         font-src 'self'; connect-src 'self'{sockets}; \
          manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     )
 }

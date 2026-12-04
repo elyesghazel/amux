@@ -2035,6 +2035,31 @@ kbd {
   min-width: 0;
   display: flex;
 }
+.chat-surface {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  container-type: inline-size;
+}
+.chat-surface > .chat,
+.chat-surface > .file-preview {
+  grid-area: 1 / 1;
+}
+.chat-surface:has(> .file-preview) > .chat {
+  visibility: hidden;
+}
+@container (min-width: 46rem) {
+  .chat-surface:has(> .file-preview) > .chat {
+    visibility: visible;
+  }
+  .chat-surface > .file-preview {
+    grid-column: 2;
+    width: min(45cqw, 38rem);
+    border-left: 1px solid var(--line);
+  }
+}
 .chat {
   flex: 1;
   min-width: 0;
@@ -2118,6 +2143,105 @@ kbd {
   gap: 0.375rem;
   flex: none;
   text-decoration: none;
+}
+.file-card:has(> .preview-trigger) .button,
+.preview-button,
+.preview-pages .button {
+  min-height: 2.75rem;
+  min-width: 2.75rem;
+  justify-content: center;
+}
+@container (max-width: 26rem) {
+  .file-card:has(> .preview-trigger) .file-download span {
+    display: none;
+  }
+}
+.file-preview {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--canvas);
+}
+.preview-header,
+.preview-pages {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex: none;
+  padding: 0.25rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--chrome);
+  font-size: var(--fs-s);
+}
+.preview-header > .icon {
+  flex: none;
+  color: var(--text-2);
+}
+.preview-title {
+  flex: 1;
+  min-width: 0;
+}
+.preview-title strong,
+.preview-title span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.preview-button {
+  flex: none;
+}
+.preview-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--inset);
+}
+.preview-body:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
+}
+.preview-path {
+  display: grid;
+  gap: 0.75rem;
+  justify-items: start;
+  padding: 1rem;
+}
+.preview-path label {
+  display: grid;
+  gap: 0.375rem;
+  width: 100%;
+}
+.preview-path .error {
+  margin: 0;
+}
+.preview-status {
+  margin: 0;
+  padding: 1rem;
+}
+.preview-html {
+  contain: paint;
+}
+.preview-media {
+  display: block;
+  max-width: 100%;
+  margin: 0 auto;
+}
+.preview-pages {
+  position: sticky;
+  top: 0;
+  justify-content: center;
+}
+.preview-pdf canvas {
+  display: block;
+  max-width: calc(100% - 1rem);
+  height: auto;
+  margin: 0.5rem auto;
+  background: white;
+}
+.preview-pdf canvas[hidden] {
+  display: none;
 }
 
 .permission {

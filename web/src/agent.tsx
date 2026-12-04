@@ -10,12 +10,14 @@ import {
   type FormEvent,
   type KeyboardEvent,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
 import { AttachmentList, FileLinks, useAttachments, withAttachments } from "./attachments";
+import { FilePreview, type PreviewSelection } from "./file-preview";
 import { carriesFiles, inFolder } from "./files";
 import { Icon } from "./icons";
 import { Markdown } from "./md";
@@ -506,6 +508,20 @@ export function ChatView({
   const box = useRef<HTMLTextAreaElement>(null);
   const [dropping, setDropping] = useState(false);
   const canAttach = host.files && host.live;
+  const [preview, setPreview] = useState<{ file: PreviewSelection | null; attempt: number } | null>(null);
+  const previewTrigger = useRef<HTMLButtonElement | null>(null);
+  const shownPreview = host.files ? preview : null;
+  useLayoutEffect(() => {
+    if (!shownPreview && previewTrigger.current) {
+      previewTrigger.current.focus({ preventScroll: true });
+      previewTrigger.current = null;
+    }
+  }, [shownPreview]);
+
+  function showPreview(file: PreviewSelection | null, trigger: HTMLButtonElement) {
+    previewTrigger.current = trigger;
+    setPreview((current) => ({ file, attempt: (current?.attempt ?? 0) + 1 }));
+  }
 
   // Events from the last cursor on; again after every reconnect.
   const live = host.live;
@@ -677,7 +693,7 @@ export function ChatView({
     </button>
   );
 
-  return (
+  const chat = (
     <div
       className={`chat${dropping ? " dropping" : ""}`}
       data-agent={agent.id}
@@ -735,7 +751,7 @@ export function ChatView({
             parked={item.type === "limit" && agent.limit?.event === item.id ? agent.limit : undefined}
             files={
               host.files && item.type === "tool" && item.result && !item.result.error
-                ? { pane, paths: touchedFiles(item.name, item.input, meta.cwd) }
+                ? { pane, paths: touchedFiles(item.name, item.input, meta.cwd), onPreview: showPreview }
                 : undefined
             }
             host={host}
@@ -816,6 +832,10 @@ export function ChatView({
                 e.target.value = "";
               }}
             />
+            <button type="button" className="icon-btn preview-button" aria-label="Preview a file"
+              title="Preview a file from this folder" onClick={(event) => showPreview(null, event.currentTarget)}>
+              <Icon name="eye" />
+            </button>
           </>
         )}
         {dictation.active && <DictationPanel dictation={dictation} />}
@@ -870,6 +890,16 @@ export function ChatView({
         <div className="drop-hint" aria-hidden="true">
           Drop to attach
         </div>
+      )}
+    </div>
+  );
+  return (
+    <div className="chat-surface">
+      {chat}
+      {shownPreview && (
+        <FilePreview key={shownPreview.attempt} pane={pane} folder={meta.cwd} file={shownPreview.file}
+          onSelect={(file) => setPreview({ file, attempt: shownPreview.attempt + 1 })}
+          onClose={() => setPreview(null)} />
       )}
     </div>
   );
@@ -997,7 +1027,7 @@ function ChatItem({
   answer: React.ReactNode;
   /** The pane's current parking, shown under its own `limit` event. */
   parked?: AgentLimit;
-  files?: { pane: PaneId; paths: string[] };
+  files?: { pane: PaneId; paths: string[]; onPreview(file: PreviewSelection, trigger: HTMLButtonElement): void };
   /** Settle the thread (#32), offered on the done card that ends it. */
   settle?: () => void;
 }) {
@@ -1032,7 +1062,7 @@ function ChatItem({
       return (
         <div className="tool-with-files">
           {card}
-          <FileLinks pane={files.pane} paths={files.paths} cards={createsFiles(item.name, item.input)} />
+          <FileLinks {...files} cards={createsFiles(item.name, item.input)} />
         </div>
       );
     }

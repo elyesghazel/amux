@@ -3,7 +3,8 @@
 
 import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { visible } from "./agent";
-import { baseName, download, fileUrl, uploadFile } from "./files";
+import { baseName, download, fileUrl, previewFormat, uploadFile } from "./files";
+import type { PreviewSelection } from "./file-preview";
 import { Icon } from "./icons";
 import type { PaneId } from "./protocol";
 
@@ -91,8 +92,13 @@ export function AttachmentList({ list, onRemove }: { list: Attachment[]; onRemov
   );
 }
 
-/** Download links for files in the agent's folder (`paths` relative to it). */
-export function FileLinks({ pane, paths, cards }: { pane: PaneId; paths: string[]; cards?: boolean }) {
+/** Actions for files in the agent's folder (`paths` relative to it). */
+export function FileLinks({ pane, paths, cards, onPreview }: {
+  pane: PaneId;
+  paths: string[];
+  cards?: boolean;
+  onPreview(file: PreviewSelection, trigger: HTMLButtonElement): void;
+}) {
   const [error, setError] = useState<string | null>(null);
 
   async function get(event: MouseEvent, path: string) {
@@ -104,38 +110,40 @@ export function FileLinks({ pane, paths, cards }: { pane: PaneId; paths: string[
   }
 
   return (
-    <div className={cards ? "tool-files outputs" : "tool-files"}>
-      {paths.map((path) => cards ? (
-        <div key={path} className="file-card">
-          <Icon name="file" />
-          <div className="file-card-text">
-            <span className="file-card-name">{visible(baseName(path))}</span>
-            <span className="file-card-dir">{visible(path)}</span>
+    <div className={cards || paths.some(previewFormat) ? "tool-files outputs" : "tool-files"}>
+      {paths.map((path) => {
+        const format = previewFormat(path);
+        if (!cards && !format) {
+          return (
+            <a key={path} className="file-link" href={fileUrl(pane, path)} download={baseName(path)}
+              title={`Download ${visible(path)}`} onClick={(e) => void get(e, path)}>
+              <Icon name="download" />
+              <span>{visible(path)}</span>
+            </a>
+          );
+        }
+        return (
+          <div key={path} className="file-card">
+            <Icon name="file" />
+            <div className="file-card-text">
+              <span className="file-card-name">{visible(baseName(path))}</span>
+              <span className="file-card-dir">{visible(path)}</span>
+            </div>
+            {format && (
+              <button type="button" className="button small-btn preview-trigger" aria-label={`Preview ${visible(path)}`}
+                onClick={(event) => onPreview({ path, format }, event.currentTarget)}>
+                <Icon name="eye" />
+                <span>Preview</span>
+              </button>
+            )}
+            <a className="button small-btn file-download" href={fileUrl(pane, path)} download={baseName(path)}
+              aria-label={`Download ${visible(path)}`} onClick={(e) => void get(e, path)}>
+              <Icon name="download" />
+              <span>Download</span>
+            </a>
           </div>
-          <a
-            className="button small-btn"
-            href={fileUrl(pane, path)}
-            download={baseName(path)}
-            aria-label={`Download ${visible(path)}`}
-            onClick={(e) => void get(e, path)}
-          >
-            <Icon name="download" />
-            <span>Download</span>
-          </a>
-        </div>
-      ) : (
-        <a
-          key={path}
-          className="file-link"
-          href={fileUrl(pane, path)}
-          download={baseName(path)}
-          title={`Download ${visible(path)}`}
-          onClick={(e) => void get(e, path)}
-        >
-          <Icon name="download" />
-          <span>{visible(path)}</span>
-        </a>
-      ))}
+        );
+      })}
       {error && (
         <span className="error" role="status">
           {error}
