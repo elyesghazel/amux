@@ -13,7 +13,11 @@ export interface WorkspaceGit {
   upstream_sha: string | null;
   ahead: number | null;
   behind: number | null;
+  /** Remote-only commits a lease push would drop, as of the last fetch. */
+  behind_commits: string[];
   staged: string[];
+  untracked: string[];
+  untracked_count: number;
   changed: number;
   draft_message: string;
   pr_title: string;
@@ -213,7 +217,10 @@ export function ShipBar({
             <input type="checkbox" checked={all} disabled={!git.trusted} onChange={(e) => setAll(e.target.checked)} />
             Stage all
           </label>
-          <span className="faint">{all ? `${git.changed} changed` : `${git.staged.length} staged`}</span>
+          <span className="faint">
+            {all ? `${git.changed} changed` : `${git.staged.length} staged`}
+            {all && git.untracked_count > 0 ? `, ${git.untracked_count} new` : ""}
+          </span>
           <span className="spacer" />
           <button type="submit" className="button small-btn primary" disabled={!canCommit}>
             Commit
@@ -234,6 +241,12 @@ export function ShipBar({
           </button>
         </div>
       </form>
+      {all && git.trusted && git.untracked_count > 0 && (
+        <p className="ship-new faint" title={git.untracked.join("\n")}>
+          New files included: <span className="mono">{git.untracked.slice(0, 5).join(", ")}</span>
+          {git.untracked_count > 5 ? ` and ${git.untracked_count - 5} more` : ""}
+        </p>
+      )}
       {error && (
         <div className="dp-err" role="alert">
           {error}
@@ -249,9 +262,21 @@ export function ShipBar({
         <div className="ship-lease">
           <span>
             Replace {git.remote}/{git.branch} only while it is still at{" "}
-            <span className="mono">{git.upstream_sha.slice(0, 7)}</span>. Commits pushed there since are kept and
-            the push stops.
+            <span className="mono">{git.upstream_sha.slice(0, 7)}</span> (as of the last fetch).{" "}
+            {git.behind
+              ? `This drops ${git.behind} commit${git.behind === 1 ? "" : "s"} only the remote has:`
+              : "No remote-only commits are known; fetch first if others push to it."}
           </span>
+          {git.behind_commits.length > 0 && (
+            <ul className="ship-drop mono">
+              {git.behind_commits.map((c) => (
+                <li key={c}>{c}</li>
+              ))}
+              {(git.behind ?? 0) > git.behind_commits.length && (
+                <li>and {(git.behind ?? 0) - git.behind_commits.length} more</li>
+              )}
+            </ul>
+          )}
           {confirmLease ? (
             <button
               type="button"
@@ -259,10 +284,13 @@ export function ShipBar({
               disabled={busy || !live}
               onClick={() => {
                 setConfirmLease(false);
-                void run({ op: "workspace_push", ws, lease: git.upstream_sha ?? "" }, () => {
-                  setRejected(false);
-                  setNote(`Replaced ${git.remote}/${git.branch}.`);
-                });
+                void run(
+                  { op: "workspace_push", ws, lease: git.upstream_sha ?? "", dropping: git.behind ?? 0 },
+                  () => {
+                    setRejected(false);
+                    setNote(`Replaced ${git.remote}/${git.branch}.`);
+                  },
+                );
               }}
             >
               Replace for good

@@ -69,6 +69,7 @@ impl Target {
     fn git(
         &self,
         net: bool,
+        env: &[(&str, String)],
         admin: Option<&Path>,
         excludes: Option<&str>,
         args: &[&[u8]],
@@ -105,7 +106,14 @@ impl Target {
         // `ext::`.
         cmd.env("GIT_NO_LAZY_FETCH", "1")
             .args(["-c", "protocol.ext.allow=never"]);
-        if !net {
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        if net {
+            // No prompt can hold a push until its time runs out.
+            cmd.env("SSH_ASKPASS_REQUIRE", "never")
+                .env("GCM_INTERACTIVE", "never");
+        } else {
             cmd.env("GIT_ALLOW_PROTOCOL", "none").args([
                 "-c",
                 "protocol.allow=never",
@@ -140,6 +148,8 @@ struct Repo {
     target: Target,
     /// Transports allowed (a push).
     net: bool,
+    /// More environment for git (a push's ssh command).
+    env: Vec<(&'static str, String)>,
     admin: Option<PathBuf>,
     excludes: Option<String>,
     deadline: Instant,
@@ -168,6 +178,7 @@ impl Repo {
         let repo = Self {
             target,
             net: false,
+            env: Vec::new(),
             admin,
             excludes,
             deadline,
@@ -204,6 +215,7 @@ impl Repo {
     fn raw(&self, args: &[&[u8]], input: Option<Vec<u8>>) -> Result<super::GitOut, String> {
         self.target.git(
             self.net,
+            &self.env,
             self.admin.as_deref(),
             self.excludes.as_deref(),
             args,

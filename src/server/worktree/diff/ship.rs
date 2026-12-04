@@ -23,29 +23,32 @@ const MAX_TITLE: usize = 256;
 const MAX_SHOWN: usize = 16 * 1024;
 /// Commit subjects read for the PR draft.
 const MAX_SUBJECTS: usize = 50;
+/// New files and remote-only commits listed by name.
+const MAX_LISTED: usize = 20;
 
 const UNTRUSTED: &str =
     "trust the folder in perch to commit or push: its hooks and remotes run as you";
 
-/// Pushes and `gh` calls running now.
-static NET_RUNNING: AtomicUsize = AtomicUsize::new(0);
+/// Pushes, and `gh` calls, running now: a hung `gh` never blocks a push.
+static PUSHES: AtomicUsize = AtomicUsize::new(0);
+static GH_CALLS: AtomicUsize = AtomicUsize::new(0);
 const MAX_NET: usize = 2;
 
-struct NetSlot;
+struct NetSlot(&'static AtomicUsize);
 
 impl NetSlot {
-    fn take() -> Option<Self> {
-        if NET_RUNNING.fetch_add(1, Ordering::SeqCst) >= MAX_NET {
-            NET_RUNNING.fetch_sub(1, Ordering::SeqCst);
+    fn take(running: &'static AtomicUsize) -> Option<Self> {
+        if running.fetch_add(1, Ordering::SeqCst) >= MAX_NET {
+            running.fetch_sub(1, Ordering::SeqCst);
             return None;
         }
-        Some(NetSlot)
+        Some(NetSlot(running))
     }
 }
 
 impl Drop for NetSlot {
     fn drop(&mut self) {
-        NET_RUNNING.fetch_sub(1, Ordering::SeqCst);
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -99,12 +102,18 @@ impl Repo {
         Ok(b)
     }
 
-    /// The remote the branch pushes to: its configured one, else origin.
+    fn config(&self, key: &str) -> Option<String> {
+        self.maybe(&[b"config", b"--get", key.as_bytes()])
+            .filter(|r| !r.is_empty() && r != ".")
+    }
+
+    /// The remote the branch pushes to, as git picks it: its `pushRemote`,
+    /// `remote.pushDefault`, its upstream's remote, else origin.
     fn remote(&self, branch: &str) -> Option<String> {
-        let key = format!("branch.{branch}.remote");
         let remote = self
-            .maybe(&[b"config", b"--get", key.as_bytes()])
-            .filter(|r| r != ".")
+            .config(&format!("branch.{branch}.pushRemote"))
+            .or_else(|| self.config("remote.pushDefault"))
+            .or_else(|| self.config(&format!("branch.{branch}.remote")))
             .or_else(|| {
                 self.maybe(&[b"remote"])?
                     .lines()
@@ -189,6 +198,13 @@ fn git_state(target: Target) -> Result<Value, String> {
             .collect()
     };
     let staged = paths(false);
+    let untracked: Vec<String> = status
+        .iter()
+        .filter(|(x, _, _)| *x == b'?')
+        .take(MAX_LISTED)
+        .map(|(_, _, p)| String::from_utf8_lossy(p).into_owned())
+        .collect();
+    let untracked_count = status.iter().filter(|(x, _, _)| *x == b'?').count();
     // Nothing staged: the draft names every change ("stage all").
     let draft = draft_message(&if staged.is_empty() {
         paths(true)
@@ -217,6 +233,25 @@ fn git_state(target: Target) -> Result<Value, String> {
         }
         None => (None, None),
     };
+    // What a lease push would drop from the remote branch, as of the last
+    // fetch: shown before the user confirms it.
+    let behind_commits: Vec<String> = match &upstream_sha {
+        Some(sha) if behind.is_some_and(|b| b > 0) => {
+            let range = format!("HEAD..{sha}");
+            let max = format!("--max-count={MAX_LISTED}");
+            repo.maybe(&[
+                b"log",
+                b"--no-show-signature",
+                max.as_bytes(),
+                b"--format=%h %an: %s",
+                range.as_bytes(),
+                b"--",
+            ])
+            .map(|s| s.lines().map(String::from).collect())
+            .unwrap_or_default()
+        }
+        _ => Vec::new(),
+    };
     let subjects: Vec<String> = match (&remote, &base) {
         (Some(r), Some(b)) if branch.as_deref() != Some(b) => {
             let range = format!("refs/remotes/{r}/{b}..HEAD");
@@ -244,6 +279,9 @@ fn git_state(target: Target) -> Result<Value, String> {
         "upstream_sha": upstream_sha,
         "ahead": ahead,
         "behind": behind,
+        "behind_commits": behind_commits,
+        "untracked": untracked,
+        "untracked_count": untracked_count,
         "staged": staged,
         "changed": changed,
         "draft_message": draft,
@@ -299,7 +337,7 @@ fn commit(target: Target, message: String, all: bool) -> Result<Value, String> {
 
 /// Push the branch to its remote. Never forced: with `lease`, the remote
 /// branch is replaced only while it still points at that commit.
-fn push(target: Target, lease: Option<String>) -> Result<Value, String> {
+fn push(target: Target, lease: Option<String>, dropping: Option<u64>) -> Result<Value, String> {
     if !target.trusted {
         return Err(UNTRUSTED.into());
     }
@@ -311,8 +349,26 @@ fn push(target: Target, lease: Option<String>) -> Result<Value, String> {
     let remote = repo
         .remote(&branch)
         .ok_or("the repository has no remote to push to")?;
+    if let Some(sha) = &lease {
+        // The user confirmed dropping exactly the commits they were shown;
+        // a fetch since then that brought more is refused.
+        let range = format!("HEAD..{sha}");
+        let n = repo
+            .maybe(&[b"rev-list", b"--count", range.as_bytes(), b"--"])
+            .and_then(|n| n.parse::<u64>().ok())
+            .ok_or("the leased commit is not in this repository: refresh")?;
+        if dropping != Some(n) {
+            return Err(
+                "the remote branch has commits you were not shown: refresh and check them".into(),
+            );
+        }
+    }
     let tracking = format!("branch.{branch}.merge");
     let upstream = repo.maybe(&[b"config", b"--get", tracking.as_bytes()]);
+    if repo.config("core.sshCommand").is_none() && std::env::var_os("GIT_SSH_COMMAND").is_none() {
+        repo.env
+            .push(("GIT_SSH_COMMAND", "ssh -o BatchMode=yes".to_string()));
+    }
     repo.net = true;
     repo.deadline = Instant::now() + NET_TIME;
     let refspec = format!("HEAD:refs/heads/{branch}");
@@ -355,23 +411,42 @@ fn push(target: Target, lease: Option<String>) -> Result<Value, String> {
     }))
 }
 
-/// `gh` in the workspace folder, without a prompt or update check.
+/// `gh` in the workspace folder, without a prompt or update check. The git
+/// it runs is pinned like perch's own (#41): the worktree's admin entry,
+/// never what a `.git` file there points at, and no fsmonitor.
 fn gh(
     program: &OsStr,
-    dir: &Path,
+    repo: &Repo,
     args: &[&str],
     input: Option<Vec<u8>>,
 ) -> Result<super::super::GitOut, String> {
+    let dir = &repo.target.dir;
     let mut cmd = Command::new(program);
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
             cmd.env_remove(key);
         }
     }
+    match (&repo.target.repo, &repo.admin) {
+        (Some(main), Some(admin)) => {
+            cmd.env("GIT_DIR", admin)
+                .env("GIT_COMMON_DIR", main.join(".git"));
+        }
+        _ => {
+            cmd.env("GIT_DIR", dir.join(".git"));
+        }
+    }
     cmd.current_dir(dir)
+        .env("GIT_WORK_TREE", dir)
+        .env(
+            "GIT_CONFIG_PARAMETERS",
+            "'core.fsmonitor=false' 'protocol.ext.allow=never'",
+        )
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .env("GCM_INTERACTIVE", "never")
         .env("NO_COLOR", "1");
     run_git_input(cmd, args, NET_TIME, input).map_err(|e| e.replacen("git", "gh", 1))
 }
@@ -384,25 +459,31 @@ fn pr_status(target: Target, program: &OsStr) -> Result<Value, String> {
     }
     let repo = Repo::open(target)?;
     let branch = repo.branch()?;
+    // `--head`: by branch name only, never read as a PR number.
     let out = gh(
         program,
-        &repo.target.dir,
+        &repo,
         &[
             "pr",
-            "view",
+            "list",
+            "--head",
             &branch,
+            "--state",
+            "all",
+            "--limit",
+            "1",
             "--json",
             "number,url,state,isDraft,statusCheckRollup",
         ],
         None,
     )?;
     if out.code != Some(0) {
-        if out.stderr.contains("no pull requests found") {
-            return Ok(json!({ "ok": true, "pr": null }));
-        }
-        return Err(format!("gh pr view failed: {}", last_line(&out.stderr)));
+        return Err(format!("gh pr list failed: {}", last_line(&out.stderr)));
     }
-    let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| "gh returned no JSON")?;
+    let list: Value = serde_json::from_slice(&out.stdout).map_err(|_| "gh returned no JSON")?;
+    let Some(v) = list.as_array().and_then(|a| a.first()) else {
+        return Ok(json!({ "ok": true, "pr": null }));
+    };
     let url = v["url"].as_str().unwrap_or_default();
     if !url.starts_with("https://") {
         return Err("gh returned a PR without an https link".into());
@@ -490,7 +571,7 @@ fn pr_create(
     if draft {
         args.push("--draft");
     }
-    let out = gh(program, &repo.target.dir, &args, Some(body.into_bytes()))?;
+    let out = gh(program, &repo, &args, Some(body.into_bytes()))?;
     if out.code != Some(0) {
         return Ok(json!({
             "ok": false,
@@ -511,7 +592,7 @@ impl Server {
     fn ship_job(
         &mut self,
         ws: crate::proto::WorkspaceId,
-        net: bool,
+        net: Option<&'static AtomicUsize>,
         reply: Reply,
         work: impl FnOnce(Target) -> Result<Value, String> + Send + 'static,
     ) {
@@ -519,8 +600,8 @@ impl Server {
             Ok(t) => t,
             Err(e) => return self.deliver(reply, Err(Refused::other(e))),
         };
-        if net {
-            match NetSlot::take() {
+        if let Some(running) = net {
+            match NetSlot::take(running) {
                 Some(slot) => self.worktree_job(reply, move || {
                     let done = work(target);
                     drop(slot);
@@ -550,7 +631,7 @@ impl Server {
         ws: crate::proto::WorkspaceId,
         reply: Reply,
     ) {
-        self.ship_job(ws, false, reply, git_state);
+        self.ship_job(ws, None, reply, git_state);
     }
 
     pub(in crate::server) fn start_workspace_commit(
@@ -563,16 +644,17 @@ impl Server {
         if message.len() > MAX_MESSAGE {
             return self.deliver(reply, Err(Refused::other("commit message too long")));
         }
-        self.ship_job(ws, false, reply, move |t| commit(t, message, all));
+        self.ship_job(ws, None, reply, move |t| commit(t, message, all));
     }
 
     pub(in crate::server) fn start_workspace_push(
         &mut self,
         ws: crate::proto::WorkspaceId,
         lease: Option<String>,
+        dropping: Option<u64>,
         reply: Reply,
     ) {
-        self.ship_job(ws, true, reply, move |t| push(t, lease));
+        self.ship_job(ws, Some(&PUSHES), reply, move |t| push(t, lease, dropping));
     }
 
     pub(in crate::server) fn start_workspace_pr(
@@ -580,7 +662,9 @@ impl Server {
         ws: crate::proto::WorkspaceId,
         reply: Reply,
     ) {
-        self.ship_job(ws, true, reply, |t| pr_status(t, OsStr::new("gh")));
+        self.ship_job(ws, Some(&GH_CALLS), reply, |t| {
+            pr_status(t, OsStr::new("gh"))
+        });
     }
 
     pub(in crate::server) fn start_workspace_pr_create(
@@ -595,7 +679,7 @@ impl Server {
         if title.len() > MAX_TITLE || body.len() > MAX_MESSAGE {
             return self.deliver(reply, Err(Refused::other("PR text too long")));
         }
-        self.ship_job(ws, true, reply, move |t| {
+        self.ship_job(ws, Some(&GH_CALLS), reply, move |t| {
             pr_create(t, OsStr::new("gh"), title, body, base, draft)
         });
     }

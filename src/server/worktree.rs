@@ -935,7 +935,11 @@ impl Server {
             Request::WorkspaceCommit { ws, message, all } => {
                 self.start_workspace_commit(ws, message, all, reply)
             }
-            Request::WorkspacePush { ws, lease } => self.start_workspace_push(ws, lease, reply),
+            Request::WorkspacePush {
+                ws,
+                lease,
+                dropping,
+            } => self.start_workspace_push(ws, lease, dropping, reply),
             Request::WorkspacePr { ws } => self.start_workspace_pr(ws, reply),
             Request::WorkspacePrCreate {
                 ws,

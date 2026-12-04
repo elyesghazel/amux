@@ -6581,3 +6581,13 @@ input[type="radio"] {
 .pr-badge.pending .pr-dot {
   background: var(--need);
 }
+.ship-drop {
+  margin: 0;
+  padding-left: 1rem;
+  font-size: 0.6875rem;
+  overflow-wrap: anywhere;
+}
+.ship-new {
+  font-size: 0.6875rem;
+  overflow-wrap: anywhere;
+}

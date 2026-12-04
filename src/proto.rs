@@ -1252,6 +1252,10 @@ pub enum Request {
         ws: WorkspaceId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lease: Option<String>,
+        /// With `lease`: how many remote commits the user was shown and
+        /// agreed to drop; refused when there are more.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dropping: Option<u64>,
     },
     /// The branch's pull request and its checks, through `gh`.
     WorkspacePr {

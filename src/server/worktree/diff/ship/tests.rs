@@ -62,7 +62,7 @@ fn a_test_repo_gets_a_commit_a_push_and_a_pr() {
     assert_eq!(v["subject"], "Fix the login button");
     assert_eq!(sh_git(&repo, &["status", "--porcelain"]), "");
 
-    let v = push(target(&repo, true), None).unwrap();
+    let v = push(target(&repo, true), None, None).unwrap();
     assert_eq!(v["ok"], true, "{v}");
     let head = sh_git(&repo, &["rev-parse", "HEAD"]);
     assert_eq!(
@@ -145,7 +145,7 @@ fn untrusted_folders_neither_commit_nor_push_nor_call_gh() {
     let gh = script(&dir, "gh", &format!("touch {}\n", ran.display()));
     let e = commit(target(&repo, false), "x".into(), true).unwrap_err();
     assert!(e.contains("trust the folder"), "{e}");
-    let e = push(target(&repo, false), None).unwrap_err();
+    let e = push(target(&repo, false), None, None).unwrap_err();
     assert!(e.contains("trust the folder"), "{e}");
     assert!(pr_status(target(&repo, false), gh.as_os_str()).is_err());
     assert!(
@@ -170,11 +170,11 @@ fn no_force_push_without_a_lease() {
     let (dir, repo, origin) = with_origin("ship-lease");
     std::fs::write(repo.join("a.txt"), "a\n").unwrap();
     commit(target(&repo, true), "A".into(), true).unwrap();
-    assert_eq!(push(target(&repo, true), None).unwrap()["ok"], true);
+    assert_eq!(push(target(&repo, true), None, None).unwrap()["ok"], true);
     let pushed = sh_git(&repo, &["rev-parse", "HEAD"]);
     // History rewritten locally: the remote has a commit this one lacks.
     sh_git(&repo, &["commit", "-q", "--amend", "-m", "A again"]);
-    let v = push(target(&repo, true), None).unwrap();
+    let v = push(target(&repo, true), None, None).unwrap();
     assert_eq!(v["ok"], false, "{v}");
     assert_eq!(v["rejected"], true, "{v}");
     assert_eq!(sh_git(&origin, &["rev-parse", "main"]), pushed);
@@ -195,12 +195,26 @@ fn no_force_push_without_a_lease() {
     sh_git(&other, &["commit", "-q", "-m", "B"]);
     sh_git(&other, &["push", "-q", "origin", "main"]);
     let theirs = sh_git(&other, &["rev-parse", "HEAD"]);
-    let v = push(target(&repo, true), Some(pushed.clone())).unwrap();
+    let v = push(target(&repo, true), Some(pushed.clone()), Some(1)).unwrap();
     assert_eq!(v["ok"], false, "{v}");
     assert_eq!(sh_git(&origin, &["rev-parse", "main"]), theirs);
 
+    // After a fetch the state lists the commits a lease push drops, and a
+    // lease confirmed for fewer of them than there are is refused.
+    sh_git(&repo, &["fetch", "-q", "origin"]);
+    let state = git_state(target(&repo, true)).unwrap();
+    assert_eq!(state["upstream_sha"], theirs.as_str(), "{state}");
+    assert_eq!(state["behind"], 2, "{state}");
+    let shown = state["behind_commits"].as_array().unwrap();
+    assert_eq!(shown.len(), 2, "{state}");
+    assert!(shown[0].as_str().unwrap().ends_with("perch: B"), "{state}");
+    let e = push(target(&repo, true), Some(theirs.clone()), Some(1)).unwrap_err();
+    assert!(e.contains("not shown"), "{e}");
+    assert!(push(target(&repo, true), Some(theirs.clone()), None).is_err());
+    assert_eq!(sh_git(&origin, &["rev-parse", "main"]), theirs);
+
     // With a lease on what the remote has now, it is replaced.
-    let v = push(target(&repo, true), Some(theirs)).unwrap();
+    let v = push(target(&repo, true), Some(theirs), Some(2)).unwrap();
     assert_eq!(v["ok"], true, "{v}");
     assert_eq!(
         sh_git(&origin, &["rev-parse", "main"]),
@@ -208,14 +222,14 @@ fn no_force_push_without_a_lease() {
     );
 
     // A lease must be a full hash, never a bare `--force`.
-    assert!(push(target(&repo, true), Some("main".into())).is_err());
-    assert!(push(target(&repo, true), Some(String::new())).is_err());
+    assert!(push(target(&repo, true), Some("main".into()), Some(0)).is_err());
+    assert!(push(target(&repo, true), Some(String::new()), Some(0)).is_err());
 }
 
 #[test]
 fn pr_checks_are_summarised() {
     let (dir, repo, _) = with_origin("ship-checks");
-    let json = r#"{"number":7,"url":"https://github.com/o/r/pull/7","state":"OPEN","isDraft":false,"statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"},{"conclusion":"","status":"IN_PROGRESS"},{"state":"SUCCESS"}]}"#;
+    let json = r#"[{"number":7,"url":"https://github.com/o/r/pull/7","state":"OPEN","isDraft":false,"statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"},{"conclusion":"","status":"IN_PROGRESS"},{"state":"SUCCESS"}]}]"#;
     let gh = script(&dir, "gh", &format!("cat <<'EOF'\n{json}\nEOF\n"));
     let v = pr_status(target(&repo, true), gh.as_os_str()).unwrap();
     assert_eq!(v["pr"]["checks"], "pending", "{v}");
@@ -227,19 +241,26 @@ fn pr_checks_are_summarised() {
     let v = pr_status(target(&repo, true), gh.as_os_str()).unwrap();
     assert_eq!(v["pr"]["checks"], "fail", "{v}");
 
+    // By branch name: `gh pr list --head main`, never `gh pr view 123`.
+    let log = dir.join("gh3.log");
     let none = script(
         &dir,
         "gh3",
-        "echo 'no pull requests found for branch \"main\"' >&2\nexit 1\n",
+        &format!("printf '%s ' \"$@\" > {}\necho '[]'\n", log.display()),
     );
     let v = pr_status(target(&repo, true), none.as_os_str()).unwrap();
     assert!(v["pr"].is_null(), "{v}");
+    let args = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        args.starts_with("pr list --head main --state all --limit 1 "),
+        "{args}"
+    );
 
     // A non-https link from gh is not passed on to the client.
     let bad = script(
         &dir,
         "gh4",
-        "echo '{\"number\":1,\"url\":\"javascript:alert(1)\"}'\n",
+        "echo '[{\"number\":1,\"url\":\"javascript:alert(1)\"}]'\n",
     );
     assert!(pr_status(target(&repo, true), bad.as_os_str()).is_err());
 }
@@ -302,7 +323,11 @@ fn ship_requests_are_refused_inside_panes_and_from_view_devices() {
             message: "m".into(),
             all: true,
         },
-        Request::WorkspacePush { ws: 1, lease: None },
+        Request::WorkspacePush {
+            ws: 1,
+            lease: None,
+            dropping: None,
+        },
         Request::WorkspacePr { ws: 1 },
         Request::WorkspacePrCreate {
             ws: 1,
@@ -319,4 +344,53 @@ fn ship_requests_are_refused_inside_panes_and_from_view_devices() {
         assert!(Scope::View.check(access(&msg)).is_err());
         assert!(Scope::Full.check(access(&msg)).is_ok());
     }
+}
+
+#[test]
+fn push_goes_where_git_would_and_gh_sees_the_pinned_repository() {
+    let (dir, repo, origin) = with_origin("ship-pushremote");
+    sh_git(&dir, &["init", "-q", "--bare", "-b", "main", "fork.git"]);
+    let fork = dir.join("fork.git");
+    sh_git(&repo, &["remote", "add", "fork", fork.to_str().unwrap()]);
+    sh_git(&repo, &["config", "remote.pushDefault", "fork"]);
+    sh_git(&repo, &["checkout", "-q", "-b", "topic"]);
+    std::fs::write(repo.join("new.txt"), "n\n").unwrap();
+    let state = git_state(target(&repo, true)).unwrap();
+    assert_eq!(state["untracked"][0], "new.txt", "{state}");
+    assert_eq!(state["untracked_count"], 1);
+    commit(target(&repo, true), "N".into(), true).unwrap();
+    let v = push(target(&repo, true), None, None).unwrap();
+    assert_eq!(v["remote"], "fork", "{v}");
+    let head = sh_git(&repo, &["rev-parse", "HEAD"]);
+    assert_eq!(sh_git(&fork, &["rev-parse", "topic"]), head);
+    assert!(
+        Command::new("git")
+            .arg("-C")
+            .arg(&origin)
+            .args(["rev-parse", "--verify", "--quiet", "topic"])
+            .output()
+            .unwrap()
+            .stdout
+            .is_empty()
+    );
+
+    let log = dir.join("env.log");
+    let gh = script(
+        &dir,
+        "gh",
+        &format!(
+            "echo \"$GIT_DIR|$GIT_WORK_TREE|$GIT_CONFIG_PARAMETERS|$GH_PROMPT_DISABLED\" > {}\necho '[]'\n",
+            log.display()
+        ),
+    );
+    pr_status(target(&repo, true), gh.as_os_str()).unwrap();
+    let env = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        env.trim(),
+        format!(
+            "{}|{}|'core.fsmonitor=false' 'protocol.ext.allow=never'|1",
+            repo.join(".git").display(),
+            repo.display()
+        )
+    );
 }

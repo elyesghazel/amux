@@ -378,7 +378,7 @@ export type Request =
   | { op: "diff_comment"; ws: number; path: string; text: string; line?: number; quote?: string; pane?: PaneId }
   | { op: "workspace_git"; ws: number }
   | { op: "workspace_commit"; ws: number; message: string; all?: boolean }
-  | { op: "workspace_push"; ws: number; lease?: string }
+  | { op: "workspace_push"; ws: number; lease?: string; dropping?: number }
   | { op: "workspace_pr"; ws: number }
   | { op: "workspace_pr_create"; ws: number; title: string; body?: string; base?: string; draft?: boolean }
   | { op: "pane_ports"; pane: PaneId }
