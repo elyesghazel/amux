@@ -6,6 +6,8 @@ import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { visible } from "./agent";
 import { Icon } from "./icons";
 import { shortTime } from "./model";
+import { parseTime, TIME_ERROR } from "./time";
+import { TimeField } from "./time-field";
 import type { PaneId, RunMeta, RunStatus, ScheduleMeta, ScheduleSpec } from "./protocol";
 
 export interface ScheduleActions {
@@ -309,6 +311,10 @@ function ScheduleForm({
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if ((when === "daily" || when === "weekdays") && !parseTime(time)) {
+      setError(TIME_ERROR);
+      return;
+    }
     setBusy(true);
     setError(
       await onSave({
@@ -342,10 +348,10 @@ function ScheduleForm({
           </select>
         </label>
         {(when === "daily" || when === "weekdays") && (
-          <label>
+          <div className="time-label">
             <span>Time</span>
-            <input type="time" value={time} onChange={(e) => setTime(e.target.value)} required />
-          </label>
+            <TimeField value={time} onChange={setTime} label="Time" />
+          </div>
         )}
         {when === "cron" && (
           <label className="grow">

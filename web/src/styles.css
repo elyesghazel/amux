@@ -5496,3 +5496,90 @@ button.mode-chip[aria-expanded="true"] {
 .dialog.settings:not(.wt-dialog):not(.wizard) .set-main {
   max-height: min(31rem, calc(86vh - 7.5rem));
 }
+
+/* Time of day without a native picker (#70): type it or pick it. */
+.time-label {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: var(--fs-s);
+}
+.time-field {
+  position: relative;
+  display: grid;
+  gap: 0.25rem;
+}
+.time-in {
+  display: flex;
+  align-items: center;
+  width: 7.5rem;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-sm);
+  background: var(--inset);
+}
+.time-in:focus-within {
+  border-color: var(--focus);
+}
+.time-in.is-bad {
+  border-color: var(--bad);
+}
+.sched-form .time-in input {
+  flex: 1;
+  width: 100%;
+  border: 0;
+  background: none;
+  outline: none;
+  font-variant-numeric: tabular-nums;
+}
+.time-in .icon-btn {
+  width: 1.75rem;
+  height: 1.75rem;
+  margin-right: 0.125rem;
+}
+.time-err {
+  color: var(--bad);
+  font-size: 0.6875rem;
+}
+.time-pop {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 0.25rem);
+  left: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.25rem;
+  width: 7.5rem;
+  height: 12rem;
+  padding: 0.25rem;
+  border-radius: var(--r);
+  background: var(--float);
+  box-shadow: var(--shadow);
+}
+.time-col {
+  display: grid;
+  align-content: start;
+  gap: 1px;
+  overflow-y: auto;
+}
+.time-col button {
+  height: 1.625rem;
+  border-radius: var(--r-sm);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.time-col button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.time-col button.is-on {
+  background: var(--sel);
+  color: var(--text);
+  font-weight: 500;
+}
+.phone .time-col button {
+  height: 2.25rem;
+}
+.phone .time-pop {
+  height: 15rem;
+}
