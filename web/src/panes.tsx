@@ -14,6 +14,7 @@ import { type Activity, activity, activityLabel } from "./model";
 import { Meters } from "./meters";
 import { ModePicker } from "./modes";
 import { ThreadMenu } from "./thread-menu";
+import { PortPreview, PortTab, usePanePorts } from "./port-preview";
 import { Avatar } from "./sidebar";
 import type { Node, PaneId, PaneMeta } from "./protocol";
 import { PaneTerminal, type SizeInfo, type TermEvents, type Terminals } from "./terminal";
@@ -144,8 +145,28 @@ interface PaneBoxProps {
 
 export function PaneBox({ pane, meta, focused, host, onFocus, bare }: PaneBoxProps) {
   const state: Activity = meta ? activity(meta) : "idle";
+  const box = useRef<HTMLDivElement>(null);
+  // Ports the pane's processes listen on, offered as a preview tab (#47).
+  const ports = usePanePorts(pane, host.agents.ports, host.agents.live, box);
+  const [previewPort, setPreviewPort] = useState<number | null>(null);
+  const trigger = useRef<HTMLElement | null>(null);
+  const portTab = ports && (
+    <PortTab
+      ports={ports.ports}
+      open={previewPort}
+      onToggle={() => {
+        trigger.current = document.activeElement as HTMLElement | null;
+        setPreviewPort((open) => (open !== null ? null : (ports.ports[0]?.port ?? null)));
+      }}
+    />
+  );
+  function closePreview() {
+    setPreviewPort(null);
+    trigger.current?.focus({ preventScroll: true });
+    trigger.current = null;
+  }
   return (
-    <div className={`pane-box${focused ? " focused" : ""}`} data-pane={pane}>
+    <div className={`pane-box${focused ? " focused" : ""}`} data-pane={pane} ref={box}>
       {!bare && (
         <div className={`pane-head ${state}`} onMouseDown={() => onFocus(pane)}>
           <span className="pane-tab">
@@ -167,6 +188,7 @@ export function PaneBox({ pane, meta, focused, host, onFocus, bare }: PaneBoxPro
               meta?.fg && meta.fg !== meta.title && <span className="faint mono">{meta.fg}</span>
             )}
           </span>
+          {portTab}
           {meta?.agent && <Meters agent={meta.agent} className="m-head" />}
           <span className="state">
             <span className="sd" aria-hidden="true" />
@@ -175,19 +197,34 @@ export function PaneBox({ pane, meta, focused, host, onFocus, bare }: PaneBoxPro
           {meta && host.agents.thread && <ThreadMenu meta={meta} live={host.agents.live} onAction={host.agents.thread} />}
         </div>
       )}
-      {bare && meta?.agent && (
+      {bare && (meta?.agent || portTab) && (
         <div className="bare-strip">
-          <Meters agent={meta.agent} className="m-strip" />
-          {host.agents.thread && <ThreadMenu meta={meta} live={host.agents.live} onAction={host.agents.thread} />}
+          {portTab}
+          {meta?.agent && <Meters agent={meta.agent} className="m-strip" />}
+          {meta?.agent && host.agents.thread && <ThreadMenu meta={meta} live={host.agents.live} onAction={host.agents.thread} />}
         </div>
       )}
-      {meta?.agent ? (
-        <div className="chat-box" onMouseDown={() => onFocus(pane)} onFocus={() => onFocus(pane)}>
-          <ChatView key={meta.agent.id} meta={meta} host={host.agents} permissions={host.permissions} />
+      <div className="pane-surface">
+        <div className="pane-main">
+          {meta?.agent ? (
+            <div className="chat-box" onMouseDown={() => onFocus(pane)} onFocus={() => onFocus(pane)}>
+              <ChatView key={meta.agent.id} meta={meta} host={host.agents} permissions={host.permissions} />
+            </div>
+          ) : (
+            <TermView pane={pane} host={host} focused={focused} onFocus={onFocus} footer={!bare} />
+          )}
         </div>
-      ) : (
-        <TermView pane={pane} host={host} focused={focused} onFocus={onFocus} footer={!bare} />
-      )}
+        {ports?.base && previewPort !== null && (
+          <PortPreview
+            base={ports.base}
+            ports={ports.ports}
+            port={previewPort}
+            machine={host.agents.machine ?? ""}
+            onPort={setPreviewPort}
+            onClose={closePreview}
+          />
+        )}
+      </div>
     </div>
   );
 }

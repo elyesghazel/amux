@@ -348,6 +348,7 @@ export type Request =
   | { op: "workspace_diff"; ws: number }
   | { op: "diff_hunk"; ws: number; path: string; action: "stage" | "unstage" | "revert" | "stage_file"; hunk: string }
   | { op: "diff_comment"; ws: number; path: string; text: string; line?: number; quote?: string; pane?: PaneId }
+  | { op: "pane_ports"; pane: PaneId }
   | { op: "remote_status" }
   | { op: "remote_set"; enabled: boolean; method?: RemoteMethod; public_url?: string }
   | { op: "setup_status" }
@@ -462,6 +463,17 @@ export interface WorktreeInfo {
   repo?: string;
   trusted?: boolean;
 }
+
+/** A TCP port a process started in a pane listens on (#47). */
+export interface ForwardedPort {
+  port: number;
+  /** The listening process's name; untrusted text. */
+  name: string;
+}
+
+/** A `pane_ports` reply: the preview of port P is `${base}${P}/` on the
+ * daemon's origin. */
+export type PanePortsReply = { ok: true; base: string | null; ports: ForwardedPort[] } | { ok: false; error: string };
 
 /** Why closing a workspace with `remove_worktree` was refused. `workLoss`:
  * removing would lose work, so forcing it can be offered. */

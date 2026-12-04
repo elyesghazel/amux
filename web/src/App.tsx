@@ -18,6 +18,7 @@ import { Palette, type PaletteItem, PauseAll, Settings } from "./palette";
 import { SetupWizard, type SetupStep, setupDone } from "./setup";
 import { PairForm, Refused, defaultLabel, takePairCode } from "./pair";
 import { Layout, type PaneHost } from "./panes";
+import { parsePorts } from "./ports";
 import { type Key, Phone, type PhoneView, ctrlChar, keyBytes } from "./phone";
 import {
   OUTPUT,
@@ -683,6 +684,12 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
   const archived = useMemo(() => archivedThreads(panes.values()), [panes]);
   const restore = useCallback((meta: PaneMeta) => void thread(meta, "restore"), [thread]);
 
+  // The desktop app's environments; the name it gives this one wins over the
+  // daemon's own.
+  const envs = useEnvironments();
+  const shownEnv = envs.list.find((e) => e.current)?.name;
+  const machine = shownEnv ? environmentLabel(shownEnv) : env;
+
   const agents: AgentHost = useMemo(
     () => ({
       logs: agentLogs,
@@ -730,8 +737,13 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
             members: (thread) => [...panesRef.current.values()].filter((p) => p.parent === thread && p.agent?.profile),
           }
         : undefined,
+      ports: async (pane) => {
+        const result = await request({ op: "pane_ports", pane });
+        return "Ok" in result ? parsePorts(result.Ok) : null;
+      },
+      machine,
     }),
-    [agentLogs, live, files, command, request, continueIn, openPane, threads, restore, features],
+    [agentLogs, live, files, command, request, continueIn, openPane, threads, restore, features, machine],
   );
 
   const host: PaneHost = useMemo(
@@ -914,11 +926,6 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
     }
   }
 
-  // The desktop app's environments; the name it gives this one wins over the
-  // daemon's own.
-  const envs = useEnvironments();
-  const shownEnv = envs.list.find((e) => e.current)?.name;
-  const machine = shownEnv ? environmentLabel(shownEnv) : env;
 
   useTray({
     env: machine,

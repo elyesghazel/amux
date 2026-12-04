@@ -2420,6 +2420,161 @@ kbd {
   display: none;
 }
 
+/* Forwarded ports (#47): a pane's content and, beside it on wide panes or
+ * over it on narrow ones, the preview of a port. */
+.pane-surface {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  container-type: inline-size;
+}
+.pane-main,
+.port-preview {
+  grid-area: 1 / 1;
+}
+.pane-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.pane-surface:has(> .port-preview) > .pane-main {
+  visibility: hidden;
+}
+@container (min-width: 46rem) {
+  .pane-surface:has(> .port-preview) > .pane-main {
+    visibility: visible;
+  }
+  .port-preview {
+    grid-column: 2;
+    width: min(50cqw, 44rem);
+    border-left: 1px solid var(--line);
+  }
+}
+.port-preview {
+  min-width: 0;
+  min-height: 0;
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  background: var(--canvas);
+}
+.port-bar {
+  gap: 0.375rem;
+  padding: 0.25rem 0.5rem;
+}
+.port-address {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  height: 1.625rem;
+  padding: 0 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--raised);
+  font-size: 0.71875rem;
+}
+.port-address:focus-within {
+  border-color: var(--line-2);
+}
+.port-address > span {
+  flex: none;
+}
+.port-address input {
+  flex: 1;
+  min-width: 2rem;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  font-size: inherit;
+}
+.port-pick {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 9rem;
+  height: 1.625rem;
+  padding: 0 0.25rem;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--raised);
+  color: var(--text-2);
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+}
+@container (max-width: 30rem) {
+  .port-address > span {
+    display: none;
+  }
+  .port-pick {
+    max-width: 6.5rem;
+  }
+}
+.port-body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.port-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  /* Pages that set no background show on white, as in a browser. */
+  background: var(--paper);
+}
+.port-foot {
+  flex: none;
+  padding: 0.25rem 0.75rem;
+  overflow: hidden;
+  border-top: 1px solid var(--line);
+  background: var(--chrome);
+  color: var(--text-3);
+  font-size: 0.6875rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.port-tab {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.375rem;
+  height: 1.5rem;
+  padding: 0 0.5rem;
+  border-radius: var(--r-sm);
+  color: var(--text-2);
+  font-size: var(--fs-s);
+  white-space: nowrap;
+  transition: background-color 140ms var(--ease);
+}
+.port-tab:hover,
+.port-tab[aria-pressed="true"] {
+  background: var(--hover);
+  color: var(--text);
+}
+.port-tab[aria-pressed="true"] {
+  background: var(--raised-2);
+}
+.port-tab .mono {
+  font-size: 0.6875rem;
+}
+.port-dot {
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+.port-dot.on {
+  background: var(--ok);
+}
+.bare-strip > .port-tab {
+  margin-right: auto;
+  margin-left: 0.5rem;
+}
+
 .permission {
   min-width: 0;
   border-radius: var(--r);

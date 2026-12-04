@@ -31,6 +31,7 @@ import { PlanPanel } from "./plan-panel";
 import { compactedHow, compactionSizes, contextPercent, useNow } from "./meters";
 import { offersContinue, pastContinueAt } from "./continuation";
 import { canPutAside } from "./threads";
+import type { PanePorts } from "./ports";
 import { visible } from "./visible";
 
 const KEEP_EVENTS = 2000;
@@ -214,6 +215,11 @@ export interface AgentHost {
   thread?: (meta: PaneMeta, action: ThreadAction) => void;
   /** Mentioning profiles (#36); undefined with a daemon that can't. */
   room?: RoomHost;
+  /** The ports processes in a pane listen on (#47), or null when the
+   * daemon didn't list them. */
+  ports?: (pane: PaneId) => Promise<PanePorts | null>;
+  /** The machine the daemon runs on, as shown to people. */
+  machine?: string;
 }
 
 /** A provider's name for people. */
