@@ -22,6 +22,16 @@ export function viewportVars(vv: ViewportLike): ViewportVars {
   return { "--vvh": `${height}px`, "--vvt": `${top}px` };
 }
 
+/** Whether the on-screen keyboard is up: the visible height (unzoomed) is
+ * well under the tallest seen at this width. iOS keeps `innerHeight` when
+ * the keyboard opens; other browsers shrink it, so the tallest height seen
+ * is the reference. A hardware keyboard or a keyboard closed with Android's
+ * back button leaves the height alone: no keyboard then (102). */
+export function keyboardUp(vv: ViewportLike, tallest: number): boolean {
+  const height = vv.height * (vv.scale > 1.01 ? vv.scale : 1);
+  return tallest > 0 && height < tallest * 0.8;
+}
+
 /** The fields iOS zooms in on below 16px. */
 export const FIELD_SELECTOR = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
 

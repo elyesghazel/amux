@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { MIN_FIELD_PX, PHONE_QUERY, viewportVars } from "../src/viewport.ts";
+import { keyboardUp, MIN_FIELD_PX, PHONE_QUERY, viewportVars } from "../src/viewport.ts";
 
 const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
 const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
@@ -69,4 +69,15 @@ test("styles.css and the app agree on what the phone layout is", () => {
   const phone = queries.filter((q) => !q.split(",").some((part) => part.trim() === "(pointer: coarse)"));
   assert.ok(phone.length >= 4);
   for (const q of phone) assert.equal(q, PHONE_QUERY);
+});
+
+test("the keyboard counts as up only when it takes real room", () => {
+  assert.equal(keyboardUp({ height: 508, offsetTop: 0, scale: 1 }, 844), true);
+  // Hardware keyboard, or Android's back button closed it: full height.
+  assert.equal(keyboardUp({ height: 844, offsetTop: 0, scale: 1 }, 844), false);
+  // Safari's toolbar collapsing is not a keyboard.
+  assert.equal(keyboardUp({ height: 780, offsetTop: 0, scale: 1 }, 844), false);
+  // A pinch zoom alone is not a keyboard.
+  assert.equal(keyboardUp({ height: 422, offsetTop: 200, scale: 2 }, 844), false);
+  assert.equal(keyboardUp({ height: 300, offsetTop: 0, scale: 1 }, 0), false);
 });

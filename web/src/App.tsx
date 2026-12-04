@@ -58,7 +58,7 @@ import { DiffPanel } from "./diff";
 import type { PrInfo } from "./ship";
 import { safeUrl } from "./ship-parse";
 import { statusCounters } from "./status-counts";
-import { FIELD_SELECTOR, PHONE_QUERY, viewportVars } from "./viewport";
+import { FIELD_SELECTOR, keyboardUp, PHONE_QUERY, viewportVars } from "./viewport";
 
 export function App() {
   const [pairLink, setPairLink] = useState(() => {
@@ -70,6 +70,7 @@ export function App() {
   });
   const [name, setName] = useState(defaultLabel);
   const [session, setSession] = useState({ key: 0, home: false });
+  useVisualViewport();
 
   useEffect(() => {
     const onHash = () => {
@@ -112,14 +113,30 @@ const phoneQuery = window.matchMedia(PHONE_QUERY);
 
 /** iOS keeps the layout viewport when the keyboard opens: pin the app to
  * the visual viewport so the composer and key bar sit right above the
- * keyboard (viewport.ts, 102). */
+ * keyboard (viewport.ts, 102). Runs for the whole app, the pairing form
+ * included, so the values never go stale. */
 function useVisualViewport() {
   useEffect(() => {
     const vv = window.visualViewport;
     if (!vv) return;
-    const root = document.documentElement.style;
+    const html = document.documentElement;
+    let last = "";
+    let width = 0;
+    let tallest = 0;
     const update = () => {
-      for (const [key, value] of Object.entries(viewportVars(vv))) root.setProperty(key, value);
+      if (window.innerWidth !== width) {
+        // Turned the phone: a new reference height.
+        width = window.innerWidth;
+        tallest = 0;
+      }
+      tallest = Math.max(tallest, window.innerHeight, vv.scale > 1.01 ? 0 : vv.height);
+      const vars = viewportVars(vv);
+      const kb = keyboardUp(vv, tallest);
+      const next = `${vars["--vvh"]} ${vars["--vvt"]} ${kb}`;
+      if (next === last) return; // scroll fires every frame while panning
+      last = next;
+      for (const [key, value] of Object.entries(vars)) html.style.setProperty(key, value);
+      html.toggleAttribute("data-kb", kb);
     };
     update();
     vv.addEventListener("resize", update);
@@ -139,6 +156,9 @@ function useVisualViewport() {
       vv.removeEventListener("scroll", update);
       window.removeEventListener("orientationchange", update);
       document.removeEventListener("focusout", blur);
+      html.style.removeProperty("--vvh");
+      html.style.removeProperty("--vvt");
+      html.removeAttribute("data-kb");
     };
   }, []);
 }
@@ -208,7 +228,6 @@ interface SessionProps {
 
 function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
   const phone = usePhone();
-  useVisualViewport();
   const prefs = usePrefs();
   const [phoneView, setPhoneView] = useState<PhoneView>(openHome ? "home" : "inbox");
   const [deskView, setDeskView] = useState<DeskView>(openHome ? "home" : "panes");

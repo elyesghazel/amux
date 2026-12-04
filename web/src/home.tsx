@@ -108,7 +108,7 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
   // keys meant for something else don't land in it. On a touch screen the
   // box waits for a tap: focus there means the keyboard (102).
   useEffect(() => {
-    if (!draft && matchMedia("(pointer: fine)").matches) box.current?.focus();
+    if (!draft && !matchMedia("(pointer: coarse)").matches) box.current?.focus();
   }, [draft]);
 
   // Dictated text (#63). A brief is only ever sent by pressing Send.

@@ -102,7 +102,7 @@ export function SearchView({
   // On a touch screen the field waits for a tap: focus there means the
   // keyboard (102).
   useEffect(() => {
-    if (matchMedia("(pointer: fine)").matches) input.current?.focus();
+    if (!matchMedia("(pointer: coarse)").matches) input.current?.focus();
   }, []);
 
   async function run(cursor?: string) {

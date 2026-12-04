@@ -139,7 +139,11 @@ body,
     left: 0;
     width: 100%;
     height: var(--vvh, 100%);
-    overflow: hidden;
+    /* The phone layout fits exactly; the pairing card scrolls when the
+       keyboard or a landscape phone leaves it too little room. */
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
     transform: translateY(var(--vvt, 0px));
   }
 }
@@ -3158,24 +3162,25 @@ kbd {
   border-top: 1px solid var(--line);
   background: var(--chrome);
 }
-/* Typing on a touch screen (102): the keyboard is up, so the tab bar
+/* Typing on a touch screen with the on-screen keyboard up (102; data-kb
+   comes from the visual viewport, App.tsx): the tab bar
    steps aside and the field's own view gets the space right above it. The
    terminal keeps its key bar (the terminal field is xterm's helper). */
 @media (pointer: coarse) {
-  .phone:has(:is(textarea:not(.xterm-helper-textarea), select, [contenteditable]:not([contenteditable="false"]), input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="file"])):focus) .ph-tabs {
+  :root[data-kb] .phone:has(:is(textarea:not(.xterm-helper-textarea), select, [contenteditable]:not([contenteditable="false"]), input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="file"])):focus) .ph-tabs {
     display: none;
   }
   /* On New the hero folds away and the composer, with its folder, agent and
      mode row, moves down onto the keyboard. */
-  .phone.view-home:has(.home-cmp :focus) .home {
+  :root[data-kb] .phone.view-home:has(.home-cmp :focus) .home {
     display: flex;
     flex-direction: column;
     padding-top: 0.75rem;
   }
-  .phone.view-home:has(.home-cmp :focus) .home-in {
+  :root[data-kb] .phone.view-home:has(.home-cmp :focus) .home-in {
     margin-top: auto;
   }
-  .phone.view-home:has(.home-cmp :focus) :is(.home-mark, .home-h span, .home-rec) {
+  :root[data-kb] .phone.view-home:has(.home-cmp :focus) :is(.home-mark, .home-h span, .home-rec) {
     display: none;
   }
 }
