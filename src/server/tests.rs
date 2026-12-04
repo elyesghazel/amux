@@ -959,6 +959,7 @@ mod tcp {
             .unwrap()
             .to_owned();
         assert!(authority.starts_with("127.0.0.1:"), "{authority}");
+        assert_eq!(reply["listen"], format!("http://{authority}"));
         assert!(
             reply["pair_url"]
                 .as_str()

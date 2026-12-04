@@ -63,6 +63,17 @@ pub fn offers_local(targets: &[Target]) -> bool {
 #[derive(Debug, Deserialize)]
 struct Issued {
     code: String,
+    /// The loopback listener the issuing daemon bound.
+    listen: String,
+}
+
+/// A code and the daemon that issued it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Code {
+    pub code: String,
+    /// Where that daemon listens: the probed port may belong to something
+    /// else, so only this address ever gets the code.
+    pub url: Url,
 }
 
 /// A pairing code only ever goes into a URL fragment; keep it to what the
@@ -82,8 +93,9 @@ pub fn perch_binary() -> PathBuf {
 }
 
 /// A fresh full-scope code from the local daemon, over its Unix socket like
-/// `perch pair` (the daemon checks it is the same user).
-pub fn issue_code(perch: &Path) -> Result<String> {
+/// `perch pair` (the daemon checks it is the same user), and the loopback
+/// listener of that same daemon.
+pub fn issue_code(perch: &Path) -> Result<Code> {
     let out = Command::new(perch)
         .args(["pair", "--label", LABEL, "--scope", "full", "--json"])
         .stdin(Stdio::null())
@@ -101,7 +113,15 @@ pub fn issue_code(perch: &Path) -> Result<String> {
         .context("perch pair printed no code")
         .and_then(|line| serde_json::from_str(line).context("reading perch pair's reply"))?;
     ensure!(valid_code(&issued.code), "perch pair printed an odd code");
-    Ok(issued.code)
+    let url = target::parse_url(&issued.listen)
+        .ok()
+        .filter(|url| url.scheme() == "http" && target::is_loopback(url))
+        .filter(|url| url.path() == "/" && url.fragment().is_none())
+        .context("perch pair named no loopback listener (update perch)")?;
+    Ok(Code {
+        code: issued.code,
+        url,
+    })
 }
 
 /// Add `name = url` to environments.toml, as its `default` when it is the
@@ -151,25 +171,50 @@ pub fn add_environment(config_dir: &Path, name: &str, url: &str) -> Result<()> {
     let _: toml::Table = toml::from_str(&out).context("the new file would not parse")?;
     std::fs::create_dir_all(config_dir)
         .with_context(|| format!("creating {}", config_dir.display()))?;
-    let tmp = config_dir.join(".environments.toml.tmp");
-    {
-        let mut file =
-            std::fs::File::create(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
-        file.write_all(out.as_bytes())?;
-        file.sync_all()?;
+    // A symlinked file (dotfiles) is written where it points, with its mode.
+    let real = std::fs::canonicalize(&path).unwrap_or(path);
+    let dir = real.parent().unwrap_or(config_dir);
+    let tmp = dir.join(format!(".environments.toml.{}.tmp", std::process::id()));
+    let written = write_new(&tmp, &real, out.as_bytes())
+        .and_then(|()| std::fs::rename(&tmp, &real).context("replacing the file"));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))?;
+    written.with_context(|| format!("writing {}", real.display()))
+}
+
+/// A new file (never through an existing one or a link), private unless the
+/// file it replaces was not.
+fn write_new(tmp: &Path, replaces: &Path, bytes: &[u8]) -> Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mode = std::fs::metadata(replaces).map_or(0o600, |m| m.permissions().mode() & 0o777);
+        options.mode(mode);
+    }
+    #[cfg(not(unix))]
+    let _ = replaces;
+    let mut file = options.open(tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
     Ok(())
 }
 
 /// Start this app again (it reads the new file) with `code` for its start
 /// environment, then let the caller exit.
 pub fn relaunch(code: Option<&str>) -> Result<()> {
-    // An AppImage runs from a mount that goes away with this process.
-    let exe = std::env::var_os("APPIMAGE")
-        .map(PathBuf::from)
-        .filter(|path| path.is_file())
-        .map_or_else(std::env::current_exe, Ok)?;
+    let exe = std::env::current_exe()?;
+    // An AppImage runs from a mount that goes away with this process. Its
+    // variables are inherited by everything it starts, so only trust them
+    // when this very program runs from inside it.
+    let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
+    let appdir = std::env::var_os("APPDIR").map(PathBuf::from);
+    let exe = match (appimage, appdir) {
+        (Some(image), Some(dir)) if exe.starts_with(&dir) && image.is_file() => image,
+        _ => exe,
+    };
     let mut command = Command::new(exe);
     command.env_remove(PAIR_ENV);
     if let Some(code) = code {
@@ -258,7 +303,38 @@ mod tests {
         let names: Vec<_> = catalog.targets.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, ["pc", "vps"]);
         assert_eq!(catalog.start, Ok(0), "the default stays");
-        assert!(!dir.path().join(".environments.toml.tmp").exists());
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(left.len(), 1, "no temporary file stays behind");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_is_written_where_it_points_and_stays_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let dotfiles = dir.path().join("dotfiles");
+        let config = dir.path().join("config");
+        std::fs::create_dir_all(&dotfiles).unwrap();
+        std::fs::create_dir_all(&config).unwrap();
+        let real = dotfiles.join("environments.toml");
+        std::fs::write(&real, "").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&real, config.join("environments.toml")).unwrap();
+        add_environment(&config, "vps", "https://vps.example.net").unwrap();
+        let link = config.join("environments.toml");
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert!(std::fs::read_to_string(&real).unwrap().contains("[vps]"));
+        assert_eq!(real.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        let fresh = tempfile::tempdir().unwrap();
+        add_environment(fresh.path(), "vps", "https://vps.example.net").unwrap();
+        let mode = fresh
+            .path()
+            .join("environments.toml")
+            .metadata()
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]
@@ -299,17 +375,27 @@ mod tests {
         let perch = fake_perch(
             dir.path(),
             &format!(
-                "echo \"$@\" > {}\necho '{{\"code\":\"ABCD-EFGH\",\"scope\":\"full\"}}'",
+                "echo \"$@\" > {}\necho '{{\"code\":\"ABCD-EFGH\",\"listen\":\"http://127.0.0.1:41234\"}}'",
                 args.display()
             ),
         );
-        assert_eq!(issue_code(&perch).unwrap(), "ABCD-EFGH");
+        let code = issue_code(&perch).unwrap();
+        assert_eq!(code.code, "ABCD-EFGH");
+        assert_eq!(code.url.as_str(), "http://127.0.0.1:41234/");
         assert_eq!(
             std::fs::read_to_string(&args).unwrap().trim(),
             "pair --label perch desktop --scope full --json"
         );
-        let odd = fake_perch(dir.path(), "echo '{\"code\":\"AB#x?y\"}'");
-        assert!(issue_code(&odd).is_err());
+        for reply in [
+            r#"{"code":"AB#x?y","listen":"http://127.0.0.1:1"}"#,
+            r#"{"code":"ABCD-EFGH"}"#,
+            r#"{"code":"ABCD-EFGH","listen":"https://vps.example.net"}"#,
+            r#"{"code":"ABCD-EFGH","listen":"http://10.0.0.1:7878"}"#,
+            r#"{"code":"ABCD-EFGH","listen":"http://127.0.0.1:1/#pair=X"}"#,
+        ] {
+            let odd = fake_perch(dir.path(), &format!("echo '{reply}'"));
+            assert!(issue_code(&odd).is_err(), "{reply}");
+        }
         let failing = fake_perch(dir.path(), "echo 'daemon not running' >&2; exit 1");
         let e = issue_code(&failing).unwrap_err().to_string();
         assert!(e.contains("daemon not running"), "{e}");

@@ -341,6 +341,7 @@ impl Remote {
             check_label(label)?;
         }
         let url = self.url().context(NO_LISTENER)?;
+        let addr = self.addr().context(NO_LISTENER)?;
         let mut devices = self.devices();
         let code = devices.store.issue(scope)?;
         devices.label = label;
@@ -349,6 +350,9 @@ impl Remote {
             "ok": true,
             "code": code,
             "url": url,
+            // The listener this daemon really bound (7878 may have been
+            // taken): the desktop app pairs itself here, never at a guess.
+            "listen": format!("http://{addr}"),
             "qr": qr_modules(&pair_url),
             "pair_url": pair_url,
             "scope": scope,

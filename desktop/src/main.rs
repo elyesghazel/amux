@@ -30,11 +30,12 @@ fn main() {
     }
     // A code handed over by the app itself when it paired with this computer's
     // daemon (#100). Taken out before any thread starts, so nothing inherits it.
-    let pair_code = std::env::var(local::PAIR_ENV).ok();
+    let pair_code = std::env::var_os(local::PAIR_ENV);
     if pair_code.is_some() {
         // SAFETY: the process has a single thread at this point.
         unsafe { std::env::remove_var(local::PAIR_ENV) };
     }
+    let pair_code = pair_code.and_then(|code| code.into_string().ok());
     let mut catalog = match target::from_args(&args, &target::config_dir()) {
         Ok(catalog) => catalog,
         Err(e) => {
@@ -44,7 +45,7 @@ fn main() {
     };
     if let Some(code) = pair_code
         && args.is_empty()
-        && !catalog.pair_start_with(&code)
+        && !catalog.pair_start_with(local::LOCAL_ENV, &code)
     {
         eprintln!("perch-desktop: ignored a pairing code for a non-local environment");
     }

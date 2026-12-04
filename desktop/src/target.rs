@@ -128,14 +128,23 @@ pub fn from_args(args: &[String], config_dir: &Path) -> Result<Catalog> {
 impl Catalog {
     /// The app started itself again after pairing with the daemon on this
     /// computer (#100): the code goes to the start environment, and only if
-    /// that one is on loopback. Returns whether it was used.
-    pub fn pair_start_with(&mut self, code: &str) -> bool {
+    /// that is the one it added (`name`) and on loopback. Returns whether it
+    /// was used.
+    pub fn pair_start_with(&mut self, name: &str, code: &str) -> bool {
         let Ok(at) = self.start else {
             return false;
         };
-        let Some(Ok(url)) = self.targets.get_mut(at).map(|t| &mut t.url) else {
+        let Some(Target {
+            name: start,
+            url: Ok(url),
+            ..
+        }) = self.targets.get_mut(at)
+        else {
             return false;
         };
+        if start != name {
+            return false;
+        }
         let valid =
             !code.is_empty() && code.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-');
         if !valid || !is_loopback(url) || url.fragment().is_some() {
@@ -507,10 +516,11 @@ mod tests {
             "default = \"pc\"\n[pc]\nurl = \"http://127.0.0.1:7878\"\n[vps]\nurl = \"https://vps.example.net\"\n",
         );
         let mut c = from_args(&[], dir.path()).unwrap();
-        assert!(!c.pair_start_with("AB#CD"));
-        assert!(!c.pair_start_with(""));
+        assert!(!c.pair_start_with("pc", "AB#CD"));
+        assert!(!c.pair_start_with("pc", ""));
+        assert!(!c.pair_start_with("other", "ABCD-EFGH"));
         assert!(!c.pair_on_launch);
-        assert!(c.pair_start_with("ABCD-EFGH"));
+        assert!(c.pair_start_with("pc", "ABCD-EFGH"));
         assert!(c.pair_on_launch);
         assert_eq!(
             c.targets[0].url.as_ref().unwrap().as_str(),
@@ -521,11 +531,11 @@ mod tests {
             "default = \"vps\"\n[vps]\nurl = \"https://vps.example.net\"\n",
         );
         let mut c = from_args(&[], dir.path()).unwrap();
-        assert!(!c.pair_start_with("ABCD-EFGH"));
+        assert!(!c.pair_start_with("vps", "ABCD-EFGH"));
         assert!(!c.pair_on_launch);
         write(dir.path(), "");
         let mut c = from_args(&[], dir.path()).unwrap();
-        assert!(!c.pair_start_with("ABCD-EFGH"));
+        assert!(!c.pair_start_with("pc", "ABCD-EFGH"));
     }
 
     #[test]

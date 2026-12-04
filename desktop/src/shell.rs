@@ -382,18 +382,20 @@ fn failed(app: &AppHandle, why: &anyhow::Error) {
 /// environment in the file as `default`, and the app again, pairing itself.
 fn use_local(app: &AppHandle, label: &str) {
     let shell = app.state::<Shell>();
-    let Some(url) = shell.state().local.clone() else {
+    if shell.state().local.is_none() {
         return;
-    };
+    }
     if !local::offers_local(&shell.targets) || !begin_adding(app, label) {
         return;
     }
     let config_dir = shell.config_dir.clone();
     let app = app.clone();
     thread::spawn(move || {
+        // The probe only decided to offer it: the code goes to the listener
+        // of the daemon that issued it, which may not be the probed port.
         let result = local::issue_code(&local::perch_binary()).and_then(|code| {
-            local::add_environment(&config_dir, local::LOCAL_ENV, url.as_str())?;
-            Ok(code)
+            local::add_environment(&config_dir, local::LOCAL_ENV, code.url.as_str())?;
+            Ok(code.code)
         });
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
@@ -1115,7 +1117,8 @@ pub fn serve(app: &AppHandle, label: &str, request: &Request<Vec<u8>>) -> Respon
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         header::HeaderValue::from_static(
-            "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; \
+             frame-ancestors 'none'",
         ),
     );
     response

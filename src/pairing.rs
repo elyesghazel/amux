@@ -174,17 +174,18 @@ fn shorthand_ipv4(host: &str) -> Option<std::net::Ipv4Addr> {
     Some(std::net::Ipv4Addr::from(u32::try_from(value).ok()?))
 }
 
-/// `perch remote [status|on [--method tailscale|local]|off]` (#64).
 /// What `perch pair --json` prints: the code and where to redeem it.
 fn code_json(reply: &Value) -> Value {
     json!({
         "code": reply["code"],
         "url": reply["url"],
+        "listen": reply["listen"],
         "pair_url": reply["pair_url"],
         "scope": reply["scope"],
     })
 }
 
+/// `perch remote [status|on [--method tailscale|local]|off]` (#64).
 pub fn remote(args: &[String]) -> Result<()> {
     const USAGE: &str = "usage: perch remote [status | on [--method tailscale|local] | off]";
     let reply = match args.first().map(String::as_str) {
@@ -567,9 +568,11 @@ mod tests {
         let reply = json!({
             "ok": true, "code": "ABCD-EFGH", "url": "http://127.0.0.1:7878",
             "pair_url": "http://127.0.0.1:7878/#pair=ABCD-EFGH", "scope": "full", "extra": 1,
+            "listen": "http://127.0.0.1:41234",
         });
         let out = code_json(&reply);
         assert_eq!(out["code"], "ABCD-EFGH");
+        assert_eq!(out["listen"], "http://127.0.0.1:41234");
         assert_eq!(out["scope"], "full");
         assert!(out.get("extra").is_none());
         assert!(!out.to_string().contains('\n'));
