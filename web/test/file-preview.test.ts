@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fetchPreview, previewFormat } from "../src/files.ts";
+import { fetchPreview, previewFormat, previewTag } from "../src/files.ts";
 
 test("preview types are selected only from the file extension allowlist", () => {
   for (const [path, kind, mime] of [
@@ -20,15 +20,28 @@ test("preview types are selected only from the file extension allowlist", () => 
 test("preview uses the download route and assigns its own display MIME", async (t) => {
   const signal = new AbortController().signal;
   const fetch = t.mock.method(globalThis, "fetch", async () =>
-    new Response("bytes", { headers: { "content-type": "application/octet-stream" } }),
+    new Response("bytes", { headers: { "content-type": "application/octet-stream", etag: '"1-2.3-5"' } }),
   );
-  const blob = await fetchPreview(7, "report & chart.png", previewFormat("chart.png")!, signal);
+  const { blob, tag } = await fetchPreview(7, "report & chart.png", previewFormat("chart.png")!, signal);
   assert.equal(blob.type, "image/png");
+  assert.equal(tag, '"1-2.3-5"');
   assert.equal(await blob.text(), "bytes");
   assert.deepEqual(fetch.mock.calls[0].arguments, [
     "/files/7?path=report%20%26%20chart.png",
     { signal, cache: "no-store", mode: "same-origin", redirect: "error" },
   ]);
+});
+
+test("a live preview asks for the version tag with HEAD on the download route", async (t) => {
+  const signal = new AbortController().signal;
+  const fetch = t.mock.method(globalThis, "fetch", async () => new Response(null, { headers: { etag: '"a"' } }));
+  assert.equal(await previewTag(3, "out/page.html", signal), '"a"');
+  assert.deepEqual(fetch.mock.calls[0].arguments, [
+    "/files/3?path=out%2Fpage.html",
+    { method: "HEAD", signal, cache: "no-store", mode: "same-origin", redirect: "error" },
+  ]);
+  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 404 }));
+  await assert.rejects(previewTag(3, "gone.html", signal), /no such file/);
 });
 
 test("preview reports a refused file without displaying the response body", async (t) => {
