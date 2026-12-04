@@ -5637,7 +5637,7 @@ input[type="radio"] {
   font-size: var(--fs);
 }
 .set-field input[aria-invalid="true"] {
-  border-color: var(--danger, #c33);
+  border-color: var(--bad);
 }
 .set-field .mono,
 .set-field input.mono {
@@ -5678,7 +5678,7 @@ input[type="radio"] {
   cursor: pointer;
 }
 .wzd-s button:focus-visible {
-  outline: 2px solid var(--accent, currentColor);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 .wzd-fields {
