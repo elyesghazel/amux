@@ -78,7 +78,7 @@ WebSocket everywhere: tokio-tungstenite over a `UnixStream` locally, axum on TCP
   - `state{rev, workspaces:[{name, root: Node}], panes:[PaneMeta]}`, then `patch{rev, ...}`. A gap in `rev` means the client re-requests `state`.
     - `PaneMeta.project` (optional, left out when unknown): the git repository root of the pane's cwd, for a linked worktree the main repository's root. The web sidebar groups workspaces by it. Clients ignore fields they don't know, so new optional fields stay compatible both ways.
   - `ring{pane, kind, title, message}`: each client picks how to show it (OSC for the TUI, native for Tauri, the Notification API on the web).
-  - `snapshot_begin{pane, epoch, offset, rows, cols}`, `size{pane, rows, cols, epoch, owner}`
+  - `snapshot_begin{pane, epoch, offset, rows, cols}`, `size{pane, rows, cols, epoch, owner}` (on a resize or ownership change, after every snapshot or replay, and when the owner disconnects)
   - `reply{id, ...}`, `error`
 
 **Binary frames:** `[u8 kind][u32 pane][u64 offset][bytes]`, where kind `0` = output, `1` = snapshot body, `2` = input. Never put pty bytes in JSON or base64.
