@@ -27,6 +27,7 @@ import { mentionedHandles, type Profile, profileOf } from "./mentions";
 import { MentionMenu, RoomAsk, type RoomHost, RoomReply, RoomStatus, useMentionMenu } from "./rooms";
 import { BYPASS, ModePicker, modeLabel, nextSafeMode } from "./modes";
 import type { AgentDecision, AgentEvent, AgentLimit, MemoryAction, PaneId, PaneMeta, PendingPermission, ReplyResult, ThreadAction } from "./protocol";
+import { PlanPanel } from "./plan-panel";
 import { compactedHow, compactionSizes, contextPercent, useNow } from "./meters";
 import { offersContinue, pastContinueAt } from "./continuation";
 import { canPutAside } from "./threads";
@@ -990,6 +991,7 @@ export function ChatView({
   return (
     <div className="chat-surface">
       {chat}
+      <PlanPanel agent={agent} />
       {shownPreview && (
         <FilePreview key={shownPreview.attempt} pane={pane} folder={meta.cwd} file={shownPreview.file}
           activity={host.live ? { step: lastStep, busy: agent.busy } : undefined}

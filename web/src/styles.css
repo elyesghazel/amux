@@ -2063,6 +2063,174 @@ kbd {
     border-left: 1px solid var(--line);
   }
 }
+/* The plan panel (#46): a bar over the top of the chat that opens into the
+ * list; docked as a column beside the chat when there is room for both. */
+.chat-surface > .plan-panel {
+  grid-area: 1 / 1;
+  align-self: start;
+  z-index: 3;
+  margin: 0.5rem 0.75rem 0;
+  max-height: calc(100% - 1rem);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--float);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r);
+  box-shadow: var(--shadow);
+  font-size: var(--fs-s);
+}
+.chat-surface:has(> .file-preview) > .plan-panel {
+  display: none;
+}
+.plan-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: var(--row);
+  padding: 0.25rem 0.625rem;
+  background: none;
+  border: 0;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.plan-head:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+  border-radius: var(--r);
+}
+.plan-title {
+  font-weight: 600;
+}
+.plan-count {
+  color: var(--text-2);
+  font-family: var(--f-mono);
+  font-variant-numeric: tabular-nums;
+}
+.plan-line {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+}
+.plan-chevron {
+  flex: none;
+  color: var(--text-3);
+  display: flex;
+}
+.plan-body {
+  display: none;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 0.625rem 0.5rem;
+}
+.plan-panel.open .plan-body {
+  display: block;
+}
+.plan-progress {
+  height: 2px;
+  margin: 0.125rem 0 0.5rem;
+  background: var(--line);
+  border-radius: 1px;
+  overflow: hidden;
+}
+.plan-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--text-2);
+}
+.plan-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+.plan-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.plan-mark {
+  flex: none;
+  width: 0.875rem;
+  height: 0.875rem;
+  margin-top: 0.125rem;
+  border: 1.5px solid var(--text-3);
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.plan-mark .icon {
+  width: 0.625rem;
+  height: 0.625rem;
+}
+.plan-item.completed .plan-mark {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+.plan-item.completed .plan-text {
+  color: var(--text-3);
+  text-decoration: line-through;
+}
+.plan-item.in_progress .plan-mark {
+  border-color: var(--work);
+  background: var(--work-soft);
+}
+.plan-item.in_progress .plan-text {
+  color: var(--text);
+  font-weight: 500;
+}
+.plan-item.pending .plan-text {
+  color: var(--text-2);
+}
+.plan-note {
+  margin: 0.5rem 0 0;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.plan-meta {
+  margin: 0.5rem 0 0;
+}
+@container (min-width: 50rem) {
+  .chat-surface:not(:has(> .file-preview)) > .plan-panel {
+    grid-area: 1 / 2;
+    align-self: stretch;
+    width: min(30cqw, 18rem);
+    max-height: none;
+    margin: 0;
+    border: 0;
+    border-left: 1px solid var(--line);
+    border-radius: 0;
+    box-shadow: none;
+    background: var(--chrome);
+  }
+  .chat-surface:not(:has(> .file-preview)) > .plan-panel .plan-head {
+    cursor: default;
+    pointer-events: none;
+    padding: 0.5rem 0.75rem 0.25rem;
+  }
+  .chat-surface:not(:has(> .file-preview)) > .plan-panel .plan-chevron {
+    display: none;
+  }
+  .chat-surface:not(:has(> .file-preview)) > .plan-panel .plan-line {
+    visibility: hidden;
+  }
+  .chat-surface:not(:has(> .file-preview)) > .plan-panel .plan-body {
+    display: block;
+    flex: 1;
+    padding: 0 0.75rem 0.75rem;
+  }
+}
 .chat {
   flex: 1;
   min-width: 0;

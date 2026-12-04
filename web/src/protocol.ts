@@ -86,6 +86,8 @@ export interface AgentMeta {
   parked?: string[];
   /** Context, tokens, cost and run time, as far as they are known. */
   meters?: AgentMeters;
+  /** The agent's newest todo list (#46), its own text: show it as text only. */
+  plan?: AgentPlan;
   /** Context use in percent from which the pane offers "Continue in new thread" (#57). */
   continue_at?: number;
   /** The handoff brief asked for with `agent_brief`. */
@@ -143,6 +145,25 @@ export interface AgentCompaction {
   trigger?: string;
   pre_tokens?: number;
   post_tokens?: number;
+}
+
+export type AgentPlanStatus = "pending" | "in_progress" | "completed";
+
+export interface AgentPlanItem {
+  text: string;
+  /** Claude's present-tense form, for the item in progress. */
+  active?: string;
+  status: AgentPlanStatus;
+}
+
+/** The todo list an agent keeps (#46): Claude's TodoWrite, Codex's plan. */
+export interface AgentPlan {
+  items: AgentPlanItem[];
+  /** Codex's note on why the plan changed. */
+  explanation?: string;
+  /** Who wrote it; after a handoff it may be the previous provider. */
+  provider: string;
+  updated_ms: number;
 }
 
 /** What an agent has used. Everything but the run times is the provider's own
