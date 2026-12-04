@@ -92,6 +92,10 @@ export interface AgentMeta {
   meters?: AgentMeters;
   /** The agent's newest todo list (#46), its own text: show it as text only. */
   plan?: AgentPlan;
+  /** Prompts waiting for the running turn to end, next first (#80). */
+  queue?: QueuedPrompt[];
+  /** The user stopped a turn: the queue waits until a prompt is added or sent. */
+  queue_held?: boolean;
   /** Context use in percent from which the pane offers "Continue in new thread" (#57). */
   continue_at?: number;
   /** The handoff brief asked for with `agent_brief`. */
@@ -108,6 +112,19 @@ export interface AgentMeta {
   pinned?: boolean;
   memory_notice?: MemoryNotice;
 }
+
+/** A prompt waiting in an agent's queue (#80). */
+export interface QueuedPrompt {
+  id: number;
+  text: string;
+}
+
+export type QueueAction =
+  | { action: "add"; text: string }
+  | { action: "edit"; id: number; text: string }
+  | { action: "remove"; id: number }
+  | { action: "move"; id: number; to: number }
+  | { action: "send"; id: number };
 
 export type MemoryMode = "off" | "ask" | "automatic";
 
@@ -311,6 +328,7 @@ export type Command =
   | { op: "agent_set_model"; pane: PaneId; model: string | null; effort: string | null }
   | { op: "agent_prompt"; pane: PaneId; text: string }
   | { op: "agent_interrupt"; pane: PaneId }
+  | ({ op: "agent_queue"; pane: PaneId } & QueueAction)
   | { op: "trust_folder"; pane: PaneId }
   | { op: "agent_handoff"; pane: PaneId; provider: string }
   | { op: "agent_resume"; pane: PaneId }

@@ -28,7 +28,9 @@ import { MentionMenu, RoomAsk, type RoomHost, RoomReply, RoomStatus, useMentionM
 import { BYPASS, ModePicker, modeLabel, nextSafeMode } from "./modes";
 import { ModelPicker } from "./model-picker";
 import { type ModelChoice, choiceLabel, rememberChoice } from "./model-choice";
-import type { AgentDecision, AgentEvent, AgentLimit, MemoryAction, PaneId, PaneMeta, PendingPermission, ReplyResult, ThreadAction } from "./protocol";
+import type { AgentDecision, AgentEvent, AgentLimit, MemoryAction, PaneId, PaneMeta, PendingPermission, QueueAction, ReplyResult, ThreadAction } from "./protocol";
+import { QueueCards } from "./queue-cards";
+import { composerQueues } from "./queue";
 import { PlanPanel } from "./plan-panel";
 import { compactedHow, compactionSizes, contextPercent, useNow } from "./meters";
 import { offersContinue, pastContinueAt } from "./continuation";
@@ -195,6 +197,8 @@ export interface AgentHost {
   unsubscribe(pane: PaneId): void;
   prompt(pane: PaneId, text: string): Promise<ReplyResult>;
   interrupt(pane: PaneId): Promise<ReplyResult>;
+  /** Change the prompts waiting for the running turn (#80). */
+  queue(pane: PaneId, action: QueueAction): Promise<ReplyResult>;
   memory(action: MemoryAction): Promise<ReplyResult>;
   /** Trust the folder the agent runs in, so its project settings load. */
   trust(pane: PaneId): Promise<ReplyResult>;
@@ -631,6 +635,7 @@ export function ChatView({
   // The brief turn runs: a prompt now would land in it, the daemon refuses it.
   const briefing = agent.brief?.state === "writing";
   const sendable = !waiting && !briefing && (text.trim() !== "" || attached.list.length > 0);
+  const queues = composerQueues(agent);
 
   // Dictated text (#63) goes into the box; sent at once only if the setting says so.
   const [dictated, setDictated] = useState(false);
@@ -663,7 +668,10 @@ export function ChatView({
     const message = withAttachments(text, files);
     // A message naming profiles goes to them; the thread shows their replies.
     const handles = room && text.includes("@") ? mentionedHandles(text, await room.profiles()) : [];
-    const failed = handles.length ? await room!.say(pane, handles, message) : failure(await host.prompt(pane, message));
+    // While a turn runs (or others wait), it joins the queue (#80).
+    const failed = handles.length
+      ? await room!.say(pane, handles, message)
+      : failure(await (queues ? host.queue(pane, { action: "add", text: message }) : host.prompt(pane, message)));
     setSending(false);
     if (failed) setError(failed);
     else {
@@ -913,6 +921,7 @@ export function ChatView({
       )}
       {room && <RoomStatus members={room.members(pane)} open={(id) => host.openPane(id)} />}
       <ContinueBar meta={meta} host={host} />
+      <QueueCards agent={agent} live={host.live} act={(action) => host.queue(pane, action)} />
       <form className={tall ? "composer is-tall" : "composer"} onSubmit={send}>
         <MentionMenu menu={mentions} />
         <AttachmentList list={attached.list} onRemove={(key) => attached.remove([key])} />
@@ -960,7 +969,9 @@ export function ChatView({
           placeholder={
             briefing
               ? "Writing the handoff brief: Stop it to send something else"
-              : agent.running
+              : queues
+                ? "Queue a message for after this turn"
+                : agent.running
                 ? `Message ${agent.provider}`
                 : `Message ${agent.provider} (restarts it)`
           }
@@ -991,7 +1002,7 @@ export function ChatView({
           </button>
         )}
         <MicButton dictation={dictation} disabled={!host.live} />
-        <button type="submit" className="send" aria-label="Send" title="Send (Enter)"
+        <button type="submit" className="send" aria-label={queues ? "Queue" : "Send"} title={queues ? "Queue (Enter)" : "Send (Enter)"}
           disabled={!host.live || sending || !sendable || dictation.active}>
           <Icon name="arrowUp" />
         </button>

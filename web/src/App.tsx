@@ -717,6 +717,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
       unsubscribe: (id) => conn.current?.send({ t: "agent_unsubscribe", panes: [id] }),
       prompt: (pane, text) => command({ op: "agent_prompt", pane, text }),
       interrupt: (pane) => command({ op: "agent_interrupt", pane }),
+      queue: (pane, action) => command({ op: "agent_queue", pane, ...action }),
       memory: (action) => request({ op: "memory", ...action }),
       trust: (pane) => command({ op: "trust_folder", pane }),
       handoff: (pane, provider) => command({ op: "agent_handoff", pane, provider }),

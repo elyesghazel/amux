@@ -6394,4 +6394,85 @@ input[type="radio"] {
 /* Opened up from a chip at the right of a phone composer: stay on screen. */
 .pop.mode-pop.model-pop {
   width: min(20.625rem, calc(100vw - 5rem));
+/* Queued messages (#80): cards above the composer, next one first. */
+.queue {
+  flex: none;
+  width: min(42.5rem, calc(100% - 2rem));
+  margin: 0 auto 0.5rem;
+}
+.queue-head {
+  margin: 0 0 0.25rem;
+  font-size: 0.8125rem;
+}
+.queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 12rem;
+  overflow-y: auto;
+}
+.queue-card {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0.25rem 0.25rem 0.75rem;
+  border-radius: var(--r);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+.queue-card.next {
+  box-shadow: inset 0 0 0 1px var(--line-2), inset 2px 0 0 var(--text-3);
+}
+.queue-card.editing {
+  flex-direction: column;
+  align-items: stretch;
+  padding: 0.5rem;
+}
+.queue-card textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 0.375rem 0.5rem;
+  border-radius: var(--r);
+  border: 0;
+  background: var(--bg, transparent);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  line-height: 1.5;
+}
+.queue-text {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.queue-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.125rem;
+  flex: none;
+}
+.queue-actions .icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.queue .icon.flip {
+  transform: rotate(180deg);
+}
+/* Phones: full touch targets, text on its own line above the buttons. */
+.phone .queue-card:not(.editing) {
+  flex-wrap: wrap;
+}
+.phone .queue-text {
+  flex-basis: 100%;
+  padding-top: 0.25rem;
+}
+.phone .queue-actions .icon-btn {
+  width: 2.5rem;
+  height: 2.5rem;
 }
