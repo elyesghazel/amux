@@ -1021,6 +1021,7 @@ fn attaching_takes_the_welcome_before_the_state() {
         client_id: 1,
         instance: "i".into(),
         features: vec!["watchers".into()],
+        chats_dir: None,
     }))
     .unwrap();
     tx.send(AppEvent::Server(ServerMsg::State {
