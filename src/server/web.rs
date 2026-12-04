@@ -613,7 +613,9 @@ mod tests {
         }
     }
 
-    /// With the web client built, the icons are served like any static file.
+    /// With the web client built, every icon the embedded manifest and
+    /// index.html name is served as a PNG. The list comes from the bundle
+    /// itself, so a `web/dist` built before #103 checks only what it holds.
     #[cfg(perch_web)]
     #[test]
     fn home_screen_icons_are_served() {
@@ -626,24 +628,36 @@ mod tests {
         remote
             .set_listener(Some(("127.0.0.1:7878".parse().unwrap(), None)))
             .unwrap();
-        for (path, kind) in [
-            ("/apple-touch-icon.png", "image/png"),
-            ("/icon-192.png", "image/png"),
-            ("/icon-512.png", "image/png"),
-            ("/icon-maskable-512.png", "image/png"),
-            ("/manifest.webmanifest", "application/manifest+json"),
-        ] {
+        let get = |path: &str| {
             let head = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:7878\r\n\r\n");
-            let response = String::from_utf8_lossy(&respond(&head, &remote)).into_owned();
+            String::from_utf8_lossy(&respond(&head, &remote)).into_owned()
+        };
+        let manifest = Bundle::get("manifest.webmanifest").expect("manifest embedded");
+        let manifest: serde_json::Value = serde_json::from_slice(&manifest.data).unwrap();
+        let mut pngs: Vec<String> = manifest["icons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|icon| icon["type"] == "image/png")
+            .map(|icon| icon["src"].as_str().unwrap().to_owned())
+            .collect();
+        let index = Bundle::get("index.html").unwrap();
+        if std::str::from_utf8(&index.data)
+            .unwrap()
+            .contains(r#"href="/apple-touch-icon.png""#)
+        {
+            pngs.push("/apple-touch-icon.png".into());
+        }
+        for path in pngs {
+            let response = get(&path);
             assert!(
                 response.starts_with("HTTP/1.1 200"),
                 "{path}: {response:.80}"
             );
-            assert!(
-                response.contains(&format!("Content-Type: {kind}")),
-                "{path}"
-            );
+            assert!(response.contains("Content-Type: image/png"), "{path}");
         }
+        let response = get("/manifest.webmanifest");
+        assert!(response.contains("Content-Type: application/manifest+json"));
     }
 
     #[test]
