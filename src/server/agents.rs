@@ -55,6 +55,9 @@ impl Server {
             | Request::Search(_)
             | Request::SetupStatus
             | Request::SetupDefaults { .. }
+            | Request::Providers
+            | Request::ProviderSet { .. }
+            | Request::ProviderAccountAdd { .. }
             | Request::NotifyStatus
             | Request::PushSubscribe { .. }
             | Request::PushUnsubscribe { .. }
@@ -205,6 +208,17 @@ impl Server {
                 Ok(()) => json!({ "ok": true, "default": preset }),
                 Err(e) => err(format!("{e:#}")),
             },
+            Request::Providers => err("providers requires an attached client"),
+            Request::ProviderSet { preset, change } => match self.provider_set(&preset, change) {
+                Ok(()) => json!({ "ok": true }),
+                Err(e) => err(format!("{e:#}")),
+            },
+            Request::ProviderAccountAdd { from, name } => {
+                match self.provider_account_add(&from, &name) {
+                    Ok(preset) => json!({ "ok": true, "preset": preset }),
+                    Err(e) => err(format!("{e:#}")),
+                }
+            }
             req @ (Request::NotifyStatus
             | Request::PushSubscribe { .. }
             | Request::PushUnsubscribe { .. }

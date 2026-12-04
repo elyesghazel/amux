@@ -381,6 +381,12 @@ pub struct Preset {
     /// acceptEdits or plan). Codex: default, untrusted or read-only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
+    /// Switched off in the Providers tab (#76): nothing new starts from it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
+    /// Agent panes: extra model ids offered next to the provider's own (#76).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -712,8 +718,9 @@ impl Config {
         written
     }
 
+    /// The preset called `name`, unless it is switched off.
     pub fn preset(&self, name: &str) -> Option<&Preset> {
-        self.presets.iter().find(|p| p.name == name)
+        self.presets.iter().find(|p| p.name == name && !p.disabled)
     }
 }
 

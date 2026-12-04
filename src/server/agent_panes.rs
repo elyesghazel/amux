@@ -1670,7 +1670,7 @@ pub(super) mod tests {
             self.new_agent_of(Some("codex"), "fake-codex", prompt)
         }
 
-        fn new_agent_of(
+        pub fn new_agent_of(
             &mut self,
             provider: Option<&str>,
             preset: &str,

@@ -28,14 +28,14 @@ const TIMEOUT: Duration = if cfg!(test) {
     Duration::from_secs(15)
 };
 
-struct Provider {
-    id: &'static str,
+pub(super) struct Provider {
+    pub id: &'static str,
     name: &'static str,
     sign_in: &'static [&'static str],
     status: &'static [&'static str],
 }
 
-const PROVIDERS: [Provider; 2] = [
+pub(super) const PROVIDERS: [Provider; 2] = [
     Provider {
         id: "claude",
         name: "Claude Code",
@@ -63,7 +63,7 @@ fn preset_of<'a>(cfg: &'a Config, provider: &str) -> Option<&'a Preset> {
 
 /// The executable `preset` runs: an absolute path, or a name on its `PATH`.
 /// A relative path would resolve against the daemon's folder, so it is none.
-fn program(preset: &Preset) -> Option<PathBuf> {
+pub(super) fn program(preset: &Preset) -> Option<PathBuf> {
     let first = preset.command.first()?;
     let path = Path::new(first);
     if path.is_absolute() {
@@ -126,7 +126,7 @@ fn signed_in(
     }
 }
 
-fn check(provider: &Provider, preset: Option<Preset>) -> Value {
+pub(super) fn check(provider: &Provider, preset: Option<Preset>) -> Value {
     let mut found = json!({
         "id": provider.id,
         "name": provider.name,
@@ -304,12 +304,25 @@ impl Server {
             let bin = tailscale.bin().display().to_string();
             (vec![bin, "login".into()], Default::default())
         } else {
-            let provider = PROVIDERS
-                .iter()
-                .find(|p| p.id == target)
-                .ok_or_else(|| "sign-in is for claude, codex or tailscale".to_string())?;
-            let preset = preset_of(&self.cfg, provider.id)
-                .ok_or_else(|| format!("no {target} agent preset in config.toml"))?;
+            // A provider, or one account of it by its preset's name (#76).
+            let (provider, preset) = match PROVIDERS.iter().find(|p| p.id == target) {
+                Some(provider) => (
+                    provider,
+                    preset_of(&self.cfg, provider.id)
+                        .ok_or_else(|| format!("no {target} agent preset in config.toml"))?,
+                ),
+                None => {
+                    let preset = self.account_preset(target).ok_or_else(|| {
+                        "sign-in is for claude, codex, tailscale or an installed agent preset"
+                            .to_string()
+                    })?;
+                    let provider = PROVIDERS
+                        .iter()
+                        .find(|p| Some(p.id) == preset.agent.as_deref())
+                        .ok_or_else(|| "no sign-in for this provider".to_string())?;
+                    (provider, preset)
+                }
+            };
             let bin = program(preset)
                 .ok_or_else(|| format!("{target} is not installed on this machine"))?;
             let mut command = vec![bin.display().to_string()];
@@ -327,7 +340,7 @@ impl Server {
 }
 
 /// A model name as the CLIs take it: a short token, no spaces or flags.
-fn model_token(model: &str) -> bool {
+pub(super) fn model_token(model: &str) -> bool {
     (1..=64).contains(&model.len())
         && !model.starts_with('-')
         && model

@@ -291,7 +291,7 @@ const FORBIDDEN_FLAGS: &[&str] = &[
     "--permission-prompt-tool",
 ];
 
-fn forbidden_arg(arg: &str) -> bool {
+pub(super) fn forbidden_arg(arg: &str) -> bool {
     let flag = arg.split_once('=').map_or(arg, |(flag, _)| flag);
     arg.to_ascii_lowercase().contains("dangerously")
         || FORBIDDEN_FLAGS.iter().any(|f| f.eq_ignore_ascii_case(flag))

@@ -1,5 +1,6 @@
 //! Messages shared by the terminal client and the session server.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -1194,6 +1195,22 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<String>,
     },
+    /// Every agent preset as a provider account (#76), with whether its CLI
+    /// is installed and signed in. Env values never come back, only names.
+    /// Attached clients only; refused inside a pane.
+    Providers,
+    /// Change one provider account (#76), written to config.toml.
+    ProviderSet {
+        preset: String,
+        #[serde(flatten)]
+        change: ProviderChange,
+    },
+    /// Another account of `from`'s provider (#76): a copy of the preset with
+    /// its own config folder, so it signs in separately.
+    ProviderAccountAdd {
+        from: String,
+        name: String,
+    },
     /// The Web Push key, how many phones are subscribed and the ntfy topic
     /// (#35). The ntfy token itself is never sent back.
     NotifyStatus,
@@ -1246,6 +1263,29 @@ pub enum Request {
     },
 }
 
+/// What `ProviderSet` changes; a field left out stays as it is.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProviderChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// The CLI: an absolute path or a name on `PATH`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    /// Extra launch arguments, checked against the forbidden flags.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+    /// The default model; "" clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<String>>,
+    /// Environment variables to set. Write-only: never sent back.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env_set: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_remove: Vec<String>,
+}
+
 impl Request {
     /// Requests a process inside a pane may not make: they start agents
     /// somewhere new, change what is on disk, delete or read every agent's
@@ -1257,6 +1297,9 @@ impl Request {
                 | Request::Search(_)
                 | Request::SetupStatus
                 | Request::SetupDefaults { .. }
+                | Request::Providers
+                | Request::ProviderSet { .. }
+                | Request::ProviderAccountAdd { .. }
                 | Request::NotifyStatus
                 | Request::PushSubscribe { .. }
                 | Request::PushUnsubscribe { .. }

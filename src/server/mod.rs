@@ -17,6 +17,7 @@ mod memory;
 mod peer;
 mod ports;
 mod profiles;
+mod providers;
 mod push;
 mod reaper;
 mod remote;
@@ -393,6 +394,10 @@ fn run(
                     id: request,
                     req: Request::SetupStatus,
                 } => server.setup_status(id, request),
+                ClientMsg::Request {
+                    id: request,
+                    req: Request::Providers,
+                } => server.providers_status(id, request),
                 ClientMsg::Request {
                     id: request,
                     req: Request::Memory(req),
