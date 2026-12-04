@@ -1239,6 +1239,11 @@ pub enum Request {
     },
     /// The profiles that can be mentioned: handle, name and avatar only.
     Profiles,
+    /// The TCP ports a pane's processes listen on and the pane's preview
+    /// base path (#47). The path is the preview's only credential.
+    PanePorts {
+        pane: PaneId,
+    },
 }
 
 impl Request {
@@ -1260,6 +1265,7 @@ impl Request {
                 | Request::ProfileMention { .. }
                 | Request::RoomSay { .. }
                 | Request::Profiles
+                | Request::PanePorts { .. }
                 | Request::ScheduleSave { .. }
                 | Request::ScheduleDelete { .. }
                 | Request::ScheduleRun { .. }

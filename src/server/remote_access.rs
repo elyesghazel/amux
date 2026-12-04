@@ -180,6 +180,7 @@ impl RemoteAccess {
             ids: Arc::clone(&self.ids),
             access: Some(Arc::clone(self)),
             files: Arc::clone(&self.files),
+            ports: Arc::default(),
             connector: None,
         };
         match listen::listen_tcp(listener, shared, Arc::clone(&self.remote)) {

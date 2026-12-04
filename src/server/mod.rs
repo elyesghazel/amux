@@ -15,6 +15,7 @@ mod handoff;
 mod listen;
 mod memory;
 mod peer;
+mod ports;
 mod profiles;
 mod push;
 mod reaper;
@@ -74,6 +75,8 @@ enum ServerEvent {
     DropRemote,
     /// The pids of the processes the panes started.
     PanePids(Sender<Vec<u32>>),
+    /// The pane a port preview capability belongs to, and its first process (#47).
+    PreviewTarget(String, Sender<Option<(PaneId, u32)>>),
     /// The folder files for an agent pane go to and come from.
     AgentFolder(PaneId, Sender<Option<files::AgentFolder>>),
     /// One line from an agent pane's process (pane, process generation).
@@ -206,6 +209,7 @@ fn serve_at(
     );
     let mut shared = listen::Shared {
         files: Arc::clone(&files),
+        ports: Arc::default(),
         events: events.clone(),
         ids: Arc::new(AtomicU64::new(1)),
         access: None,
@@ -340,6 +344,9 @@ fn run(
             Ok(ServerEvent::DropRemote) => server.drop_devices(),
             Ok(ServerEvent::PanePids(reply)) => {
                 let _ = reply.send(server.pane_pids());
+            }
+            Ok(ServerEvent::PreviewTarget(cap, reply)) => {
+                let _ = reply.send(server.preview_target(&cap));
             }
             Ok(ServerEvent::AgentFolder(pane, reply)) => {
                 let _ = reply.send(server.agent_folder(pane));

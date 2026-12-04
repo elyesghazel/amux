@@ -816,6 +816,10 @@ pub(super) struct RequestHead<'a> {
 }
 
 impl<'a> RequestHead<'a> {
+    pub fn headers(&self) -> Vec<(&'a str, &'a str)> {
+        self.headers.clone()
+    }
+
     /// A header that may appear once at most.
     pub fn only(&self, wanted: &str) -> Checked<Option<&'a str>> {
         let mut found = self

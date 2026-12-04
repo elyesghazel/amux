@@ -81,6 +81,8 @@ pub struct Shared {
     /// Remote access from Settings (#64); None for the auto-started daemon.
     pub access: Option<Arc<RemoteAccess>>,
     pub files: Arc<Files>,
+    /// Port previews (#47).
+    pub ports: Arc<super::ports::Ports>,
     /// The remote MCP connector (#39), when `[connector] listen` is set.
     pub connector: Option<Arc<Connector>>,
 }
@@ -584,6 +586,28 @@ fn serve_files(
     )?)
 }
 
+/// A port preview (#47). The capability in the path is its only credential,
+/// checked by the proxy; it leaves the pre-auth budget for its own limit.
+fn serve_port(
+    stream: &TcpStream,
+    ticket: Ticket,
+    buffered: &[u8],
+    shared: &Shared,
+    remote: &Remote,
+) -> Result<()> {
+    if !ticket.release() {
+        return Ok(());
+    }
+    let lookup = |cap: &str| super::ports::ask_actor(&shared.events, cap);
+    Ok(super::ports::serve(
+        stream,
+        buffered,
+        remote,
+        &shared.ports,
+        &lookup,
+    )?)
+}
+
 /// Dictation (#63) from a TCP peer, under the same pre-auth rules as a file
 /// transfer. The Unix socket doesn't serve it.
 fn serve_dictation(
@@ -636,6 +660,9 @@ fn serve_tcp(
         Incoming::Closed => return Ok(()),
         Incoming::Plain { head, rest } => {
             ticket.head_read();
+            if super::ports::handles(&head) {
+                return serve_port(&stream, ticket, &[head, rest].concat(), shared, remote);
+            }
             if files::handles(&head) {
                 return serve_files(stream, ticket, &head, &rest, shared, remote);
             }
@@ -672,6 +699,10 @@ fn serve_tcp(
                 return remote.pair_http(request, &stream);
             }
             return Ok(web::serve(&stream, remote, &head)?);
+        }
+        Incoming::Upgrade(prefix) if super::ports::handles(&prefix) => {
+            ticket.head_read();
+            return serve_port(&stream, ticket, &prefix, shared, remote);
         }
         Incoming::Upgrade(prefix) => prefix,
     };
@@ -1358,6 +1389,7 @@ mod tests {
             access: None,
             connector: None,
             files: Arc::new(Files::new(&crate::config::ServerConfig::default())),
+            ports: Arc::default(),
         };
         let actor = thread::spawn(move || {
             for panes in [Vec::new(), vec![std::process::id()]] {

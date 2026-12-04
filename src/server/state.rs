@@ -784,12 +784,35 @@ impl Server {
     }
 
     /// Close every connection of a revoked device.
+    /// The pane of a port preview capability and its first process (#47).
+    pub fn preview_target(&self, cap: &str) -> Option<(PaneId, u32)> {
+        self.panes.iter().find_map(|(id, pane)| {
+            let cap_ok = pane
+                .preview
+                .as_ref()
+                .is_some_and(|own| super::ports::matches(own, cap));
+            cap_ok.then(|| pane.pid().map(|pid| (*id, pid))).flatten()
+        })
+    }
+
+    /// New preview capabilities for every pane: a device that was dropped
+    /// may know the old ones. Dev servers started with the old base path
+    /// need a restart in a new pane.
+    fn rotate_previews(&mut self) {
+        for pane in self.panes.values_mut() {
+            if pane.preview.is_some() {
+                pane.preview = crate::proto::PaneToken::generate().ok();
+            }
+        }
+    }
+
     /// The paired device client `id` connected as, if any.
     pub fn client_device(&self, id: ClientId) -> Option<String> {
         self.clients.get(&id)?.device().map(str::to_owned)
     }
 
     pub fn drop_device(&mut self, device: &str) {
+        self.rotate_previews();
         if let Err(error) = self.push.forget_device(device) {
             eprintln!("perch: dropping push subscriptions of {device}: {error:#}");
         }
@@ -806,6 +829,7 @@ impl Server {
 
     /// Drop every paired device's connection (remote access turned off).
     pub fn drop_devices(&mut self) {
+        self.rotate_previews();
         let ids: Vec<ClientId> = self
             .clients
             .iter()
@@ -1057,6 +1081,7 @@ impl Server {
             env.push(("PERCH_PARENT".into(), pp.to_string()));
         }
         let (allocation, warning) = self.worktree_environment(cwd.as_deref(), &mut env);
+        let preview = super::ports::new_cap(&mut env)?;
         let id = self.next_pane;
         let label = if command.is_some() {
             "command"
@@ -1079,6 +1104,7 @@ impl Server {
         .map_err(|e| format!("{preset_name}: {e:#}"))?;
         p.parent = parent;
         p.worktree_env = allocation;
+        p.preview = Some(preview);
         self.next_pane += 1;
         self.panes.insert(id, p);
         if let Some(warning) = warning {

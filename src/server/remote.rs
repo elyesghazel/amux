@@ -254,6 +254,14 @@ impl Remote {
         Ok(())
     }
 
+    /// The Host allowlist alone, for port previews (#47): their sandboxed
+    /// pages have an opaque origin and carry no credentials but the path's.
+    pub fn check_host(&self, head: &Head) -> Result<(), Reject> {
+        let origins = self.origins();
+        let origins = origins.as_ref().ok_or(Reject::BadHost)?;
+        auth::check_host(head.host, &origins.hosts)
+    }
+
     /// A static GET of the web client carries no credentials and needs none,
     /// but gets the same Host and Origin checks as an upgrade.
     pub fn check_static(&self, head: &Head) -> Result<(), Reject> {

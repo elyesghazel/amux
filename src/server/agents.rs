@@ -63,7 +63,8 @@ impl Server {
             | Request::ProfileMention { .. }
             | Request::Memory(_)
             | Request::RoomSay { .. }
-            | Request::Profiles => (None, None),
+            | Request::Profiles
+            | Request::PanePorts { .. } => (None, None),
         };
         if let Err(e) = self.verify_caller(from, token) {
             return err(e);
@@ -172,6 +173,19 @@ impl Server {
                 Err(error) => err(error),
             },
             Request::Memory(_) => err("agent memory requires an attached client"),
+            Request::PanePorts { pane } => {
+                let Some(session) = self.panes.get(&pane) else {
+                    return err(format!("no pane {pane}"));
+                };
+                let (Some(cap), Some(pid)) = (session.preview.as_ref(), session.pid()) else {
+                    return json!({ "ok": true, "base": null, "ports": [] });
+                };
+                json!({
+                    "ok": true,
+                    "base": super::ports::base(cap),
+                    "ports": super::ports::listening(pid),
+                })
+            }
             Request::RoomSay {
                 thread,
                 handles,

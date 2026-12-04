@@ -309,11 +309,17 @@ fn csp(host: Option<&str>) -> String {
         .filter(|host| safe(host))
         .map(|host| format!(" ws://{host} wss://{host}"))
         .unwrap_or_default();
+    // Port previews (#47) only; they run sandboxed with an opaque origin.
+    let frames = host
+        .filter(|host| safe(host))
+        .map(|host| format!("http://{host}/port/ https://{host}/port/"))
+        .unwrap_or_else(|| "'none'".into());
     format!(
         "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
          img-src 'self' data: blob:; media-src blob:; worker-src 'self'; \
          font-src 'self'; connect-src 'self'{sockets}; \
-         manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+         manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; \
+         frame-src {frames}"
     )
 }
 

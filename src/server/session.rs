@@ -143,6 +143,9 @@ pub struct Session {
     pub reply: Option<String>,
     /// This pane's PERCH_PANE_TOKEN. In memory only, gone with the pane.
     pub token: PaneToken,
+    /// This pane's port preview capability (#47), also in its environment
+    /// as `PERCH_PREVIEW_BASE`. In memory only, gone with the pane.
+    pub preview: Option<PaneToken>,
     /// Holds this worktree's development port allocation while the pane exists.
     pub(super) worktree_env: Option<std::sync::Arc<super::worktree_env::WorktreeEnvironment>>,
 }
@@ -314,6 +317,7 @@ impl Session {
             state: AgentState::Starting,
             reply: None,
             token,
+            preview: None,
         }
     }
 

@@ -3183,3 +3183,45 @@ with open(sys.argv[2], "w") as out:
         }
     }
 }
+
+#[test]
+fn a_pane_gets_its_base_and_lists_the_ports_its_processes_listen_on() {
+    let daemon = TestDaemon::start(Config::default());
+    let pane = daemon.legacy(
+        r#"{"op":"spawn","command":"sh -c 'echo base=$PERCH_PREVIEW_BASE; exec python3 -c \"import socket,time; s=socket.socket(); s.bind((\\\"127.0.0.1\\\",0)); s.listen(); print(\\\"port=%d\\\" % s.getsockname()[1], flush=True); time.sleep(30)\"'"}"#,
+    )["pane"]["id"]
+        .as_u64()
+        .unwrap();
+    daemon.screen_contains(pane as PaneId, "port=");
+    let screen = daemon.legacy(&format!(r#"{{"op":"read","pane":{pane}}}"#))["screen"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let port: u16 = screen
+        .split("port=")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|p| p.parse().ok())
+        .unwrap();
+    let reply = daemon.legacy(&format!(r#"{{"op":"pane_ports","pane":{pane}}}"#));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let base = reply["base"].as_str().unwrap();
+    assert!(
+        base.starts_with("/port/") && base.ends_with('/') && base.len() > 40,
+        "{base}"
+    );
+    assert!(screen.contains(&format!("base={base}")), "{screen}");
+    let ports = reply["ports"].as_array().unwrap();
+    assert!(ports.iter().any(|p| p["port"] == port), "{reply}");
+    // A port of the daemon's own process tree (this test) is not the pane's.
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let reply = daemon.legacy(&format!(r#"{{"op":"pane_ports","pane":{pane}}}"#));
+    let other = other.local_addr().unwrap().port();
+    assert!(
+        !reply["ports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["port"] == other)
+    );
+}

@@ -351,6 +351,7 @@ impl Server {
         let runtime = self.prompt_dir();
         let mut env = self.agent_env(id, parent);
         let (allocation, warning) = self.worktree_environment(agent.spec.cwd.as_deref(), &mut env);
+        let preview = super::ports::new_cap(&mut env)?;
         agent.start_with_profile(
             id,
             &env,
@@ -376,6 +377,7 @@ impl Server {
         let mut session = Session::agent(id, label, agent, rows, cols, self.cfg.scrollback, token);
         session.parent = parent;
         session.worktree_env = allocation;
+        session.preview = Some(preview);
         session.label = Self::profile_title(&session);
         self.claim_pane_id(id);
         self.panes.insert(id, session);
@@ -622,6 +624,12 @@ impl Server {
         let preset_name = agent.preset.clone();
         let trusted = self.folder_trusted(&spec);
         let (allocation, warning) = self.worktree_environment(spec.cwd.as_deref(), &mut env);
+        // A restart keeps the pane's preview path, so a dev server's base still holds.
+        let preview = match self.panes.get(&pane).and_then(|p| p.preview.clone()) {
+            Some(cap) => cap,
+            None => super::ports::new_cap(&mut Vec::new())?,
+        };
+        super::ports::push_env(&mut env, &preview);
         // A profile is read again at every start, so an edit applies, and one
         // that is gone or broken stops the session from starting.
         let profile = match binding {
@@ -651,7 +659,9 @@ impl Server {
             events,
             profile.as_ref().map(|(p, ..)| (p, runtime.as_path())),
         )?;
-        self.panes.get_mut(&pane).unwrap().worktree_env = allocation;
+        let session = self.panes.get_mut(&pane).unwrap();
+        session.worktree_env = allocation;
+        session.preview = Some(preview);
         let text = match resumed {
             Some(session) => format!("restarted, resuming session {session}"),
             None => "restarted".into(),
