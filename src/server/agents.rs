@@ -340,6 +340,15 @@ impl Server {
             }
         }
 
+        if req
+            .cwd
+            .as_deref()
+            .is_some_and(|c| !std::path::Path::new(c).is_absolute())
+        {
+            // It would resolve against the daemon's own folder.
+            return Err("cwd must be an absolute folder".into());
+        }
+
         let preset = req.preset.clone().unwrap_or_else(|| {
             if req.command.is_some() {
                 self.cfg.default_preset.clone()

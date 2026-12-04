@@ -249,6 +249,15 @@ fn absolute(path: String) -> Result<PathBuf> {
     })
 }
 
+/// `path` made absolute against this process's folder: the daemon refuses
+/// relative ones.
+pub(crate) fn absolute_str(path: &str) -> Result<String> {
+    absolute(path.to_owned())?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("the folder is not valid UTF-8"))
+}
+
 const SEARCH_USAGE: &str = "usage: perch search [--fts] [--provider P] [--agent ID] [--pane N] \
 [--workspace W] [--since WHEN] [--until WHEN] [--limit N] [--after CURSOR] [--json] WORDS...";
 
@@ -440,7 +449,12 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
                 match a.as_str() {
                     "--name" | "-n" => req.name = it.next().cloned(),
                     "--preset" | "-p" => req.preset = it.next().cloned(),
-                    "--cwd" => req.cwd = it.next().cloned(),
+                    "--cwd" => {
+                        req.cwd = match it.next() {
+                            Some(dir) => Some(absolute_str(dir)?),
+                            None => None,
+                        }
+                    }
                     "--cmd" | "-c" => req.command = it.next().cloned(),
                     "--workspace" | "-w" => req.placement = Some("workspace".into()),
                     "--focus" | "-f" => req.focus = true,

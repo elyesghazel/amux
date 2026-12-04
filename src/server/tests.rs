@@ -2164,6 +2164,14 @@ with open(sys.argv[2], "w") as out:
     }
 
     #[test]
+    fn spawn_refuses_a_relative_folder() {
+        let daemon = TestDaemon::start_tcp();
+        let reply = daemon.legacy(r#"{"op":"spawn","command":"sleep 30","cwd":"src"}"#);
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply.to_string().contains("absolute"), "{reply}");
+    }
+
+    #[test]
     fn a_subscriber_learns_who_sizes_a_pane_and_when_that_client_leaves() {
         let daemon = TestDaemon::start_tcp();
         let pane = daemon.legacy(r#"{"op":"spawn","command":"sleep 30"}"#)["pane"]["id"]

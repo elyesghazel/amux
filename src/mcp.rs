@@ -123,7 +123,9 @@ fn call(name: &str, a: &Value) -> Result<Value> {
                 task: arg_str(a, "task"),
                 preset: arg_str(a, "preset"),
                 command: arg_str(a, "command"),
-                cwd: arg_str(a, "cwd"),
+                cwd: arg_str(a, "cwd")
+                    .map(|dir| crate::cli::absolute_str(&dir))
+                    .transpose()?,
                 placement: arg_str(a, "placement"),
                 focus: false,
             };
