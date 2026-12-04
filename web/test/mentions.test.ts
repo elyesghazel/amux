@@ -8,9 +8,14 @@ const profiles = [
   { handle: "rev", name: "Reviewer" },
 ];
 
-test("known names are mentions wherever they stand as a word", () => {
-  assert.deepEqual(mentionedHandles("@ada look, (@bob) and @ada. @rev: go", profiles), ["ada", "bob", "rev"]);
-  assert.deepEqual(mentionedHandles("two lines\n@bob?", profiles), ["bob"]);
+test("known names at the start of a line address those profiles", () => {
+  assert.deepEqual(mentionedHandles("@ada look\n  @rev: go\n@ada again\n@bob", profiles), ["ada", "rev", "bob"]);
+  assert.deepEqual(mentionedHandles("@bob, and you", profiles), ["bob"]);
+});
+
+test("a name further into a line leaves the message for the thread", () => {
+  assert.deepEqual(mentionedHandles("don't ask @ada yet, (@bob) and @rev: go", profiles), []);
+  assert.deepEqual(mentionedHandles("log:\nERROR @bob? failed", profiles), []);
 });
 
 test("addresses, packages and unknown names are text", () => {

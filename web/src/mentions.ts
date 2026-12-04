@@ -10,12 +10,14 @@ export interface Profile {
 /** Most profiles one message names (the daemon's limit). */
 export const MAX_ADDRESSED = 4;
 
-/** The known profiles `text` mentions, in order, each once. An `@` inside a
- * word (an address, `npm@10`) or an unknown name is just text. */
+/** The known profiles `text` addresses, in order, each once: a line that
+ * starts with `@name`, as the daemon reads agents' replies. A name further
+ * into a line ("don't ask @ada yet"), an address or an unknown name is text,
+ * and the message goes to the thread's own agent. */
 export function mentionedHandles(text: string, profiles: Profile[]): string[] {
   const known = new Set(profiles.map((p) => p.handle));
   const found = new Set<string>();
-  for (const match of text.matchAll(/(?<=^|[\s(])@([a-z][a-z0-9-]*)(?=$|[\s),:;!?]|\.(?:\s|$))/g)) {
+  for (const match of text.matchAll(/^[ \t]*@([a-z][a-z0-9-]*)(?=$|[\s,:])/gm)) {
     if (known.has(match[1]!)) found.add(match[1]!);
   }
   return [...found];
