@@ -5423,3 +5423,13 @@ button.mode-chip[aria-expanded="true"] {
   height: 0.5rem;
   border-radius: 999px;
 }
+
+/* Live preview (#37): the open file follows a working agent. */
+.preview-live {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--ok-soft);
+  font-size: 11px;
+  color: var(--ok);
+}

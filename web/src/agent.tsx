@@ -686,6 +686,14 @@ export function ChatView({
     : undefined;
 
   const open = new Set(agent.pending.map((p) => p.request_id));
+  // A finished tool or turn may have changed the file in the preview (#37).
+  const lastStep = useMemo(() => {
+    const events = log?.events ?? [];
+    for (let i = events.length - 1; i >= 0; i--) {
+      if (events[i]!.kind === "tool_result" || events[i]!.kind === "turn_end") return events[i]!.id;
+    }
+    return 0;
+  }, [log]);
 
   async function trust() {
     setError(null);
@@ -940,6 +948,7 @@ export function ChatView({
       {chat}
       {shownPreview && (
         <FilePreview key={shownPreview.attempt} pane={pane} folder={meta.cwd} file={shownPreview.file}
+          activity={host.live ? { step: lastStep, busy: agent.busy } : undefined}
           onSelect={(file) => setPreview({ file, attempt: shownPreview.attempt + 1 })}
           onClose={() => setPreview(null)} />
       )}

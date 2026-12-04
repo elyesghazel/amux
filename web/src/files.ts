@@ -104,7 +104,9 @@ export function previewFormat(path: string): PreviewFormat | undefined {
 
 /** Reuse the normal download checks and bound client memory even when a
  * reverse proxy omits the length. The MIME comes from our display allowlist. */
-export async function fetchPreview(pane: PaneId, path: string, format: PreviewFormat, signal: AbortSignal): Promise<Blob> {
+export async function fetchPreview(
+  pane: PaneId, path: string, format: PreviewFormat, signal: AbortSignal,
+): Promise<{ blob: Blob; tag: string | null }> {
   const maxMiB = format.kind === "html" || format.mime === "image/svg+xml" ? 1 : format.kind === "video" ? 64 : 32;
   const limit = maxMiB * 1024 * 1024;
   const response = await fetch(fileUrl(pane, path), {
@@ -122,7 +124,7 @@ export async function fetchPreview(pane: PaneId, path: string, format: PreviewFo
     if (Number(response.headers.get("content-length")) > limit) throw new Error(tooLarge);
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return new Blob(chunks, { type: format.mime });
+      if (done) return { blob: new Blob(chunks, { type: format.mime }), tag: response.headers.get("etag") };
       bytes += value.byteLength;
       if (bytes > limit) throw new Error(tooLarge);
       chunks.push(value);
@@ -130,6 +132,16 @@ export async function fetchPreview(pane: PaneId, path: string, format: PreviewFo
   } finally {
     void reader.cancel().catch(() => undefined);
   }
+}
+
+/** The file's version tag (#37), asked with `HEAD`: a live preview fetches
+ * the file again only when it differs. Throws what went wrong. */
+export async function previewTag(pane: PaneId, path: string, signal: AbortSignal): Promise<string | null> {
+  const response = await fetch(fileUrl(pane, path), {
+    method: "HEAD", signal, cache: "no-store", mode: "same-origin", redirect: "error",
+  });
+  if (!response.ok) throw new Error(refusal(response.status));
+  return response.headers.get("etag");
 }
 
 /** Download a file the agent touched. Asks first, so that a refusal shows as
