@@ -42,9 +42,7 @@ fn signed_feed(config: &Config) -> bool {
 /// Linux distro packages and standalone builds are updated by their installer.
 fn feed(app: &AppHandle) -> Option<Config> {
     #[cfg(target_os = "linux")]
-    if app.env().appimage.is_none() {
-        return None;
-    }
+    app.env().appimage.as_ref()?;
     app.config()
         .plugins
         .0
