@@ -134,6 +134,13 @@ only that agent.
     mode, so only a full-scope client outside every pane can pick one. `bypassPermissions` also needs
     `confirm_bypass:true`, which the web client sends only from its confirm dialog (asked every time, no
     "don't ask again").
+- **Model and effort per thread (#77).** `cmd{op:"new_agent", ..., model?, effort?}` and
+  `cmd{op:"agent_set_model", pane, model, effort}` (full scope, refused from inside a pane). Effort is one of
+  the provider's own levels (Claude `--effort` low..max, Codex per-turn `effort` minimal..xhigh); a model id
+  is letters, digits and `. _ - [ ]`, never starting with `-`. Codex gets both with every `turn/start`, so a
+  switch applies to the next turn; Claude restarts with `--resume` (at once when idle, else when the turn
+  ends, via `relaunch`). The model is stored, the effort is not; a profile's session keeps the profile's
+  model. The web client remembers the last pick per provider in localStorage.
   - Claude takes a switch mid-run as `control_request{subtype:"set_permission_mode", mode}`, from its next
     tool call. Entering or leaving Bypass and every Codex switch need a new process: the agent restarts at
     once, resuming its session (Codex: `thread/resume` with the new policy), when it is idle. Mid-turn,
@@ -645,7 +652,7 @@ only that agent.
   `PERCH_PANE_TOKEN`: nothing in it needs them (no hooks, no perch MCP server), and with `PERCH_PANE` but no
   token a `perch` call from its tools is rejected instead of acting as the pane. Prompts and agent output are
   never written to the daemon log.
-- Not from inside a pane: `agent_answer`, `new_agent`, `agent_brief`, `agent_set_mode`, `trust_folder`, `agent_handoff`, `agent_resume`, `config_set`,
+- Not from inside a pane: `agent_answer`, `new_agent`, `agent_brief`, `agent_set_mode`, `agent_set_model`, `trust_folder`, `agent_handoff`, `agent_resume`, `config_set`,
   `agents_purge`, `schedule_save`, `schedule_enable`, `schedule_delete`, `schedule_run` and `usage_reset`,
   and `/allow`, `/deny`, `/always`, `/trust`, `/handoff`, `/resume` typed into an agent pane, are refused when the WebSocket peer on the local socket is a pane's process or a
   descendant of one (terminal or agent pane) or of the daemon, the same `SO_PEERCRED` + `/proc` walk as for

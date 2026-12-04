@@ -95,7 +95,7 @@ export function ModelPicker({ provider, choice, disabled, below, onPick }: Model
               const id = typed.trim();
               if (!id) return;
               if (!validModel(id)) {
-                setError("Model ids use letters, digits and . _ - [ ] only");
+                setError("Model ids use letters, digits and . _ - [ ] only, not starting with -");
                 return;
               }
               setTyped("");

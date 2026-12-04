@@ -199,6 +199,8 @@ fn unknown_efforts_and_odd_models_are_refused() {
         (None, Some("high --dangerously-skip-permissions")),
         (Some("--settings=x"), None),
         (Some("a b"), None),
+        (Some("--dangerously-skip-permissions"), None),
+        (Some("-x"), None),
     ] {
         assert!(h.server.command(8, set_model(pane, model, effort)).is_err());
     }

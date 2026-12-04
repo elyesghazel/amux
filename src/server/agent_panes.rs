@@ -247,6 +247,10 @@ impl Server {
         if agent.spec.model == model && agent.spec.effort == effort {
             return Ok(());
         }
+        // A profile's session runs on the profile's model, set at each start.
+        if agent.profile_meta.is_some() && agent.spec.model != model {
+            return Err("this agent runs on its profile's model: change it in the profile".into());
+        }
         let mut spec = agent.spec.clone();
         spec.model = model;
         spec.effort = effort;

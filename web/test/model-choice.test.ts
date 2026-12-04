@@ -27,6 +27,7 @@ test("efforts and models the provider doesn't take are dropped", () => {
   assert.deepEqual(cleanChoice("claude", { model: "opus", effort: "minimal" }), { model: "opus", effort: null });
   assert.deepEqual(cleanChoice("codex", { model: "a b", effort: "max" }), { model: null, effort: null });
   assert.deepEqual(cleanChoice("claude", { model: "--settings=x" }), { model: null, effort: null });
+  assert.deepEqual(cleanChoice("claude", { model: "-x" }), { model: null, effort: null });
   assert.ok(effortOptions("claude").includes("max"));
   assert.ok(!effortOptions("codex").includes("max"));
   assert.deepEqual(effortOptions("__proto__"), []);

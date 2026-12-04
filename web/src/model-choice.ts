@@ -40,9 +40,10 @@ export function effortOptions(provider: string): string[] {
   return own(EFFORTS, provider) ? EFFORTS[provider] : [];
 }
 
-/** A model id the daemon accepts: letters, digits and . _ - [ ], at most 100. */
+/** A model id the daemon accepts: letters, digits and . _ - [ ], at most
+ * 100, not starting with -. */
 export function validModel(model: string): boolean {
-  return /^[A-Za-z0-9._\-[\]]{1,100}$/.test(model);
+  return /^[A-Za-z0-9._\-[\]]{1,100}$/.test(model) && !model.startsWith("-");
 }
 
 /** `choice` with anything the provider doesn't take dropped. */

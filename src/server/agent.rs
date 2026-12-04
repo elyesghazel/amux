@@ -119,11 +119,15 @@ fn validate_model(model: Option<&str>) -> Result<(), String> {
     if let Some(model) = model
         && (model.is_empty()
             || model.len() > 100
+            // Never read as a flag: `--model` and its value are two arguments.
+            || model.starts_with('-')
             || !model
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || "._-[]".contains(c)))
     {
-        return Err("model names use letters, digits and . _ - [ ] only".into());
+        return Err(
+            "model names use letters, digits and . _ - [ ] only, and don't start with -".into(),
+        );
     }
     Ok(())
 }
