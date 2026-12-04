@@ -13,7 +13,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -190,7 +190,8 @@ fn make_private(dir: &Path) -> Result<()> {
 }
 
 /// The models folder may be one the user chose, also a link to another disk:
-/// it must be theirs, and not writable by everyone.
+/// it must be theirs, and nobody else may write to it (every step there goes
+/// by file name, so a group member could swap or plant names).
 fn make_models(dir: &Path) -> Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
@@ -199,7 +200,7 @@ fn make_models(dir: &Path) -> Result<()> {
         .with_context(|| format!("creating {}", dir.display()))?;
     let meta = fs::metadata(dir)?;
     ensure!(
-        meta.is_dir() && meta.uid() == crate::ipc::uid() && meta.permissions().mode() & 0o002 == 0,
+        meta.is_dir() && meta.uid() == crate::ipc::uid() && meta.permissions().mode() & 0o022 == 0,
         "{} is not a folder of this user that others cannot write to",
         dir.display()
     );
@@ -220,7 +221,9 @@ fn ours(model: &Path) -> bool {
     let Ok(note) = serde_json::from_slice::<Value>(&text) else {
         return false;
     };
-    fs::metadata(model).is_ok_and(|meta| meta.is_file() && note["bytes"] == meta.len())
+    fs::symlink_metadata(model).is_ok_and(|meta| {
+        meta.is_file() && note["bytes"] == meta.len() && note["ino"] == meta.ino()
+    })
 }
 
 /// One thing an install downloads.
@@ -415,6 +418,11 @@ impl Setup {
         let mut notes = Vec::new();
         match self.source(&engine).0 {
             "none" => {
+                ensure!(
+                    own_engine(&self.config_file).is_some(),
+                    "perch's config folder is not an absolute path, so an engine installed there \
+                     would never be used: install whisper.cpp on the server yourself"
+                );
                 let Some(pin) = &self.catalog.engine else {
                     bail!(
                         "there is no pinned whisper.cpp build for this machine: install \
@@ -564,10 +572,22 @@ fn model(shared: &Shared, item: &Item, protocols: &str) -> Result<()> {
         "{} appeared during the download and is left alone",
         item.to.display()
     );
-    let note = json!({"bytes": item.pin.bytes, "sha256": item.pin.sha256, "url": item.pin.url});
-    fs::write(marker(&item.to), serde_json::to_vec_pretty(&note)?)?;
     part.persist_noclobber(&item.to)
         .with_context(|| format!("keeping {}", item.to.display()))?;
+    // The note only after the model is in place, never over an existing name
+    // (create_new does not follow a planted link), and tied to this file.
+    let ino = fs::symlink_metadata(&item.to)?.ino();
+    let note = json!({"bytes": item.pin.bytes, "sha256": item.pin.sha256, "url": item.pin.url, "ino": ino});
+    let written = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(marker(&item.to))
+        .and_then(|mut file| io::Write::write_all(&mut file, &serde_json::to_vec_pretty(&note)?));
+    if let Err(err) = written {
+        let _ = fs::remove_file(&item.to);
+        return Err(err).with_context(|| format!("noting {}", item.to.display()));
+    }
     Ok(())
 }
 

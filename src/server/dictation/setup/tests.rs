@@ -395,3 +395,46 @@ fn off_in_config_or_in_a_pane_installs_nothing() {
     assert_eq!(items.len(), 1);
     assert_eq!(items[0]["what"], "model");
 }
+
+#[test]
+fn a_group_writable_models_folder_or_a_planted_note_installs_nothing() {
+    let mut h = harness("dictation-shared");
+    let models = h.dir.join("models");
+    fs::create_dir_all(&models).unwrap();
+    fs::set_permissions(&models, fs::Permissions::from_mode(0o770)).unwrap();
+    install(&mut h, "tiny").unwrap();
+    let status = finished(&h);
+    assert_eq!(status["job"]["state"], "failed", "{status}");
+    assert!(!models.join("ggml-tiny.bin").exists());
+
+    // A note planted as a link to another file is never written through,
+    // and the model it would have described is taken out again.
+    fs::set_permissions(&models, fs::Permissions::from_mode(0o700)).unwrap();
+    let victim = h.dir.join("victim");
+    fs::write(&victim, "keep").unwrap();
+    std::os::unix::fs::symlink(&victim, models.join("ggml-small.bin.perch.json")).unwrap();
+    install(&mut h, "small").unwrap();
+    let status = finished(&h);
+    assert_eq!(status["job"]["state"], "failed", "{status}");
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+    assert!(!models.join("ggml-small.bin").exists());
+}
+
+#[test]
+fn a_relative_config_folder_offers_no_engine() {
+    let mut h = harness("dictation-relative");
+    h.server.whisper.config_file = PathBuf::from("perch/config.toml");
+    let refused = answer(
+        &mut h,
+        Request::DictationInstall {
+            model: "tiny".into(),
+            confirm: None,
+        },
+    );
+    assert!(
+        refused
+            .unwrap_err()
+            .to_string()
+            .contains("not an absolute path")
+    );
+}

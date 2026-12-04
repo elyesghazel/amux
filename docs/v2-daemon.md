@@ -1051,7 +1051,12 @@ Four requests on the client connection, for attached full-scope clients only and
   tried with `--help`, and the folder is renamed into `providers/whisper.cpp/<build>/engine` next to
   `config.toml` in one step. A failure or cancel leaves nothing under a real name; temporary files a killed
   daemon left are removed by a later install after a day. `curl` dies with the daemon (Linux).
-- One install at a time. Removing is limited to models with perch's note beside them whose size still fits.
+- The models folder must be the user's and writable by nobody else (each step there goes by file name).
+  The note perch keeps beside a model is created after the model is in place, never over an existing name,
+  and records the file's size and inode.
+- One install at a time. Removing is limited to models with perch's note beside them whose size and inode
+  still fit.
+- No engine is offered when the config folder is not an absolute path (it would land where it is never used).
 - Not covered: the engine is trusted like any program in `config.toml` once its archive's hash matched; the
   libraries it takes from the system are the system's. Processes of the same user can change what is
   installed, as they can change `config.toml`.
