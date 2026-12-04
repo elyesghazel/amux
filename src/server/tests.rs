@@ -2163,6 +2163,44 @@ with open(sys.argv[2], "w") as out:
         );
     }
 
+    #[test]
+    fn a_subscriber_learns_who_sizes_a_pane_and_when_that_client_leaves() {
+        let daemon = TestDaemon::start_tcp();
+        let pane = daemon.legacy(r#"{"op":"spawn","command":"sleep 30"}"#)["pane"]["id"]
+            .as_u64()
+            .unwrap() as PaneId;
+        let (token, authority) = pair(&daemon, "laptop", "full");
+        let owner = |socket: &mut WebSocket<Stream>, want_some: bool| loop {
+            if let ServerMsg::Size {
+                pane: actual,
+                owner,
+                ..
+            } = receive(socket)
+                && actual == pane
+                && owner.is_some() == want_some
+            {
+                return owner;
+            }
+        };
+        let mut watcher = attach(&authority, &token);
+        subscribe(&mut watcher, pane, None);
+        receive_snapshot(&mut watcher, pane);
+        assert_eq!(owner(&mut watcher, false), None);
+
+        let mut typist = attach(&authority, &token);
+        let focus = ClientMsg::Focus {
+            pane,
+            window_focused: true,
+        };
+        typist
+            .send(transport::encode_client(&focus).unwrap())
+            .unwrap();
+        assert!(owner(&mut watcher, true).is_some());
+
+        drop(typist);
+        assert_eq!(owner(&mut watcher, false), None);
+    }
+
     /// A loopback forwarder that can drop every connection and refuse new
     /// ones, like a network outage between the client and the daemon.
     struct Link {

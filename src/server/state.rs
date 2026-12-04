@@ -708,10 +708,15 @@ impl Server {
         if self.active_client == Some(id) {
             self.active_client = None;
         }
-        for sizing in self.sizing.values_mut() {
+        let mut unowned = Vec::new();
+        for (&pane, sizing) in &mut self.sizing {
             if sizing.owner == Some(id) {
                 sizing.owner = None;
+                unowned.push(pane);
             }
+        }
+        for pane in unowned {
+            self.announce_size(pane, Instant::now());
         }
     }
 
@@ -1136,7 +1141,19 @@ impl Server {
                     client.replay(pane, bytes, session.offset);
                 } else if let Some((begin, body)) = session.snapshot() {
                     client.snapshot(pane, &begin, &body);
+                } else {
+                    continue;
                 }
+                // A new subscriber also learns who sizes the pane.
+                let (rows, cols) = session.size;
+                let size = ServerMsg::Size {
+                    pane,
+                    rows,
+                    cols,
+                    epoch: session.epoch,
+                    owner: self.sizing.get(&pane).and_then(|s| s.owner),
+                };
+                client.stream(pane, &transport::encode_server(&size).unwrap(), now);
             }
             client.dispatch();
         }
