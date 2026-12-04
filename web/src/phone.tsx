@@ -15,6 +15,8 @@ interface PhoneProps {
   view: PhoneView;
   onView(view: PhoneView): void;
   env: string;
+  /** The desktop app's environments, on top of the agent tree. */
+  machines?: ReactNode;
   projects: ProjectView[];
   items: InboxItem[];
   wsId: number | null;
@@ -121,6 +123,7 @@ export function Phone(props: PhoneProps) {
 
       {view === "agents" && (
         <div className="phone-agents">
+          {props.machines}
           <AgentTree
             projects={props.projects}
             selectedWs={props.wsId}

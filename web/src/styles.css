@@ -4974,12 +4974,15 @@ button.mode-chip[aria-expanded="true"] {
 
 /* The desktop app's environments (#23, screen 44). */
 .mx-envs {
-  overflow-x: auto;
-  scrollbar-width: none;
+  flex-wrap: wrap;
 }
 .mx-envs .mx-m {
-  flex: 1 0 auto;
+  flex: 1 1 auto;
   max-width: 100%;
+  padding: 0 0.5rem;
+}
+.mx-envs .mx-m .mx-ms {
+  font-size: 0.6875rem;
 }
 .mx-envs .mx-m:not(.is-on):hover:enabled {
   background: var(--hover);
@@ -4996,9 +4999,6 @@ button.mode-chip[aria-expanded="true"] {
 .mx-ms:empty {
   display: none;
 }
-.statusbar > .env-switch {
-  position: relative;
-}
 .env-switch > button {
   display: inline-flex;
   align-items: center;
@@ -5006,8 +5006,6 @@ button.mode-chip[aria-expanded="true"] {
 }
 .pop.env-pop {
   top: auto;
-  bottom: calc(100% + 0.5rem);
-  left: 0;
   width: 20rem;
   max-width: calc(100vw - 1rem);
   font-size: 0.8125rem;
@@ -5020,4 +5018,17 @@ button.mode-chip[aria-expanded="true"] {
 }
 .env-pop .pop-o:disabled {
   opacity: 0.6;
+}
+/* The status bar clips its content; the list opens above it. */
+.statusbar > .env-switch {
+  overflow: visible;
+}
+.env-switch .pop.env-pop {
+  position: fixed;
+  bottom: 2rem;
+  left: 0.5rem;
+  white-space: normal;
+}
+.phone-agents .mx-envs {
+  padding: 0.25rem 1rem 0.5rem;
 }

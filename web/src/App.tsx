@@ -1115,7 +1115,8 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
         <Phone
           view={phoneView}
           onView={setPhoneView}
-          env={env}
+          env={machine}
+          machines={envs.list.length ? <Machines envs={envs} live={status.kind === "live"} /> : undefined}
           projects={projects}
           items={items}
           wsId={wsId}
