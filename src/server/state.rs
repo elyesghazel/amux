@@ -104,6 +104,7 @@ pub(super) struct Server {
     pub(super) zone: super::cron::Zone,
     /// The search thread, started by the first search (#29).
     pub(super) searcher: Option<super::search::Searcher>,
+    worktree_envs: super::worktree_env::WorktreeEnvironments,
 }
 
 impl Server {
@@ -147,6 +148,7 @@ impl Server {
             clock: None,
             zone: super::cron::local,
             searcher: None,
+            worktree_envs: Default::default(),
         }
     }
 
@@ -871,6 +873,32 @@ impl Server {
         self.spawn_with(preset_name, cwd, rows, cols, None, None, None)
     }
 
+    pub(super) fn worktree_environment(
+        &mut self,
+        cwd: Option<&std::path::Path>,
+        env: &mut Vec<(String, String)>,
+    ) -> Result<Option<std::sync::Arc<super::worktree_env::WorktreeEnvironment>>, String> {
+        let runtime = self.socket.parent().ok_or("missing socket directory")?;
+        let allocation = self
+            .worktree_envs
+            .for_dir(runtime, cwd)
+            .map_err(|err| format!("allocating worktree ports: {err:#}"))?;
+        if let Some(allocation) = &allocation {
+            let keys = &self.cfg.worktrees.env_keys;
+            let trusted = if keys.is_empty() {
+                false
+            } else {
+                self.trust.reload();
+                self.trust.contains(allocation.root())
+                    && cwd.is_some_and(|cwd| self.trust.contains(cwd))
+            };
+            allocation
+                .append(env, keys, trusted)
+                .map_err(|err| format!("{err:#}"))?;
+        }
+        Ok(allocation)
+    }
+
     /// Start a pane from a preset. `task` is handed to the agent as its first
     /// prompt, `command` replaces the preset's command (run through $SHELL).
     #[allow(clippy::too_many_arguments)]
@@ -951,6 +979,7 @@ impl Server {
         if let Some(pp) = parent {
             env.push(("PERCH_PARENT".into(), pp.to_string()));
         }
+        let allocation = self.worktree_environment(cwd.as_deref(), &mut env)?;
         let id = self.next_pane;
         let label = if command.is_some() {
             "command"
@@ -972,6 +1001,7 @@ impl Server {
         )
         .map_err(|e| format!("{preset_name}: {e:#}"))?;
         p.parent = parent;
+        p.worktree_env = allocation;
         self.next_pane += 1;
         self.panes.insert(id, p);
         Ok(id)

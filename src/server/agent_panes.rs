@@ -298,12 +298,15 @@ impl Server {
         let mut agent = AgentPane::new(agent::new_agent_id()?, spec);
         agent.preset = label.to_string();
         agent.continue_at = self.cfg.agents.continue_at();
-        agent.start(id, &self.agent_env(id, parent), self.events.clone())?;
+        let mut env = self.agent_env(id, parent);
+        let allocation = self.worktree_environment(agent.spec.cwd.as_deref(), &mut env)?;
+        agent.start(id, &env, self.events.clone())?;
         if let Some(store) = self.store.as_mut() {
             store.add_agent(&agent.id, label, &agent.spec, now_ms());
         }
         let mut session = Session::agent(id, label, agent, rows, cols, self.cfg.scrollback, token);
         session.parent = parent;
+        session.worktree_env = allocation;
         self.claim_pane_id(id);
         self.panes.insert(id, session);
         self.agent_emit(id, untrusted.into_iter().collect());
@@ -475,15 +478,17 @@ impl Server {
         if agent.running() {
             return Ok(());
         }
-        let env = self.agent_env(pane, p.parent);
+        let mut env = self.agent_env(pane, p.parent);
         let events = self.events.clone();
         let spec = agent.spec.clone();
         let trusted = self.folder_trusted(&spec);
+        let allocation = self.worktree_environment(spec.cwd.as_deref(), &mut env)?;
         let agent = self.agent_mut(pane)?;
         agent.spec.project_settings = trusted;
         let resumed = agent.session_id.clone();
         agent.relaunch = false;
         agent.start(pane, &env, events)?;
+        self.panes.get_mut(&pane).unwrap().worktree_env = allocation;
         let text = match resumed {
             Some(session) => format!("restarted, resuming session {session}"),
             None => "restarted".into(),

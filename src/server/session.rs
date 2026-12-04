@@ -143,6 +143,8 @@ pub struct Session {
     pub reply: Option<String>,
     /// This pane's PERCH_PANE_TOKEN. In memory only, gone with the pane.
     pub token: PaneToken,
+    /// Holds this worktree's development port allocation while the pane exists.
+    pub(super) worktree_env: Option<std::sync::Arc<super::worktree_env::WorktreeEnvironment>>,
 }
 
 struct Pty {
@@ -298,6 +300,7 @@ impl Session {
             cwd: cwd.map(Path::to_path_buf),
             branch: None,
             project: None,
+            worktree_env: None,
             fg: String::new(),
             ring: None,
             working: false,

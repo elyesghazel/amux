@@ -439,6 +439,23 @@ only that agent.
   workspace header and offer the option only when the focused pane has a `project` (a git repository).
   - Every pane of the workspace starts in the worktree: a split or a spawned sub-agent placed there keeps
     its folder only when it resolves to a folder inside the worktree, else it starts at the worktree root.
+  - Development environment (#42): a terminal or structured agent starting in a linked worktree gets
+    `PORT` and an inclusive `PERCH_PORT_MIN` to `PERCH_PORT_MAX` range of 16 TCP ports. The first is
+    `PORT`. Panes in the same checkout share their range, including splits and agent process restarts.
+    Perch checks loopback availability before allocation and holds a per-range lock while any pane
+    uses it. Daemons sharing the runtime directory coordinate allocations. Other processes can still
+    bind those ports, and a range can change after the last pane closes or the daemon restarts. A
+    development server must use the assigned port, for example
+    `npm run dev -- --port "$PORT" --strictPort` with Vite.
+  - `PERCH_WORKTREE_ENV_FILE` points to the worktree root's own `.env`. Whether the file exists and
+    how the application uses it are up to the project. Perch never makes a copy of the main
+    checkout's environment file. To also pass values from the worktree's file to new pane processes,
+    set `env_keys = ["APP_ENV"]` under `[worktrees]` in the daemon config and trust the worktree and the pane's
+    starting folder. The default list is empty. The importer supports single-line `KEY=value` entries
+    with optional quotes, comments, and an `export` prefix. Values are literal, without interpolation or
+    escape processing. Only list application keys you want to pass to both terminal and agent processes.
+    The allocated ports and perch's identity variables take precedence. Perch reads a regular file
+    up to 64 KiB, refuses symlinks, and never writes the file or persists its values.
   - Location: `<repo>.worktrees/<branch>` next to the repository by default (`/` in the branch becomes
     `-`). `[worktrees] dir` in the config, read at daemon start, changes it: an absolute dir gives
     `<dir>/<repo>/<branch>`, a relative one `<repo>/<dir>/<branch>` inside the repository. An explicit

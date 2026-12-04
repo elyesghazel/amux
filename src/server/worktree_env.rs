@@ -1,0 +1,381 @@
+//! Development environment for panes in a linked git worktree.
+
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions, canonicalize, symlink_metadata};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{self, Read};
+use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
+
+use anyhow::{Context, Result, bail};
+
+use crate::ipc;
+
+const FIRST_PORT: u16 = 20_000;
+const PORTS_PER_WORKTREE: u16 = 16;
+const PORT_BLOCKS: u16 = 256;
+const DOTENV_LIMIT: u64 = 64 * 1024;
+const GIT_PATH_LIMIT: u64 = 4096;
+
+#[derive(Default)]
+pub(super) struct WorktreeEnvironments {
+    active: HashMap<PathBuf, Weak<WorktreeEnvironment>>,
+}
+
+pub(super) struct WorktreeEnvironment {
+    root: PathBuf,
+    first_port: u16,
+    // Cooperating daemons sharing a runtime directory cannot use the same
+    // block. Keep the lock until the last pane that uses it goes away.
+    _lock: File,
+}
+
+impl WorktreeEnvironments {
+    pub fn for_dir(
+        &mut self,
+        runtime: &Path,
+        cwd: Option<&Path>,
+    ) -> Result<Option<Arc<WorktreeEnvironment>>> {
+        let Some(root) = cwd.and_then(worktree_root) else {
+            return Ok(None);
+        };
+        if let Some(env) = self.active.get(&root).and_then(Weak::upgrade) {
+            return Ok(Some(env));
+        }
+
+        let locks = runtime.join("worktree-ports");
+        ipc::ensure_private_dir(&locks)?;
+        let mut hash = DefaultHasher::new();
+        root.hash(&mut hash);
+        let start = (hash.finish() % u64::from(PORT_BLOCKS)) as u16;
+        for offset in 0..PORT_BLOCKS {
+            let block = (start + offset) % PORT_BLOCKS;
+            let first_port = FIRST_PORT + block * PORTS_PER_WORKTREE;
+            let lock = match ipc::lock(&locks.join(first_port.to_string()), true) {
+                Ok(lock) => lock,
+                Err(err)
+                    if err
+                        .downcast_ref::<io::Error>()
+                        .is_some_and(|e| e.kind() == io::ErrorKind::WouldBlock) =>
+                {
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
+            if (first_port..first_port + PORTS_PER_WORKTREE).all(loopback_port_available) {
+                let env = Arc::new(WorktreeEnvironment {
+                    root: root.clone(),
+                    first_port,
+                    _lock: lock,
+                });
+                self.active.retain(|_, entry| entry.strong_count() > 0);
+                self.active.insert(root, Arc::downgrade(&env));
+                return Ok(Some(env));
+            }
+        }
+        bail!("all worktree port ranges are in use");
+    }
+}
+
+impl WorktreeEnvironment {
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn append(
+        &self,
+        variables: &mut Vec<(String, String)>,
+        keys: &[String],
+        trusted: bool,
+    ) -> Result<()> {
+        let path = self.root.join(".env");
+        if trusted && !keys.is_empty() {
+            match read_small_file(&path, DOTENV_LIMIT) {
+                Ok(text) => append_dotenv(variables, keys, &text)?,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err).context("reading the worktree .env"),
+            }
+        }
+        let first = self.first_port.to_string();
+        variables.push(("PORT".into(), first.clone()));
+        variables.push(("PERCH_PORT_MIN".into(), first));
+        variables.push((
+            "PERCH_PORT_MAX".into(),
+            (self.first_port + PORTS_PER_WORKTREE - 1).to_string(),
+        ));
+        if let Some(path) = path.to_str() {
+            variables.push(("PERCH_WORKTREE_ENV_FILE".into(), path.into()));
+        }
+        Ok(())
+    }
+}
+
+fn loopback_port_available(port: u16) -> bool {
+    let Ok(_ipv4) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)) else {
+        return false;
+    };
+    match TcpListener::bind((Ipv6Addr::LOCALHOST, port)) {
+        Ok(_) => true,
+        // Systems can run with IPv6 disabled.
+        Err(err) => {
+            err.kind() == io::ErrorKind::AddrNotAvailable
+                || err.raw_os_error() == Some(libc::EAFNOSUPPORT)
+        }
+    }
+}
+
+/// The closest Git root, if it is a linked worktree. A nested clone or
+/// submodule is a separate project.
+fn worktree_root(cwd: &Path) -> Option<PathBuf> {
+    let cwd = canonicalize(cwd).ok()?;
+    let root = cwd
+        .ancestors()
+        .find(|dir| match symlink_metadata(dir.join(".git")) {
+            Err(err) => err.kind() != io::ErrorKind::NotFound,
+            Ok(_) => true,
+        })?;
+    linked_common_dir(root)?;
+    Some(root.to_path_buf())
+}
+
+/// A linked checkout has a Git admin directory under the common directory's
+/// worktrees/ and a matching back link. Read metadata without running Git.
+pub(super) fn linked_common_dir(root: &Path) -> Option<PathBuf> {
+    let dotgit = root.join(".git");
+    let text = read_small_file(&dotgit, GIT_PATH_LIMIT).ok()?;
+    let admin = text.trim().strip_prefix("gitdir:")?.trim();
+    let admin = canonicalize(root.join(admin)).ok()?;
+    let common = read_small_file(&admin.join("commondir"), GIT_PATH_LIMIT).ok()?;
+    let common = canonicalize(admin.join(common.trim())).ok()?;
+    if admin.parent()? != common.join("worktrees") {
+        return None;
+    }
+    let back = read_small_file(&admin.join("gitdir"), GIT_PATH_LIMIT).ok()?;
+    if canonicalize(admin.join(back.trim())).ok()? != dotgit {
+        return None;
+    }
+    Some(common)
+}
+
+fn read_small_file(path: &Path, limit: u64) -> io::Result<String> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("expected a regular file"));
+    }
+    let mut text = String::new();
+    file.take(limit + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > limit {
+        return Err(io::Error::other("file is too large"));
+    }
+    Ok(text)
+}
+
+/// Import explicitly selected keys as literal values. The dotenv file never
+/// runs in a shell, and cannot override perch metadata or the reserved ports.
+fn append_dotenv(variables: &mut Vec<(String, String)>, keys: &[String], text: &str) -> Result<()> {
+    for (line_number, line) in text.lines().enumerate() {
+        let line = line.trim();
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        let Some((key, raw)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.is_empty()
+            || matches!(key, "PORT" | "PERCH" | "AMUX")
+            || key.starts_with("PERCH_")
+            || key.starts_with("AMUX_")
+            || !key
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| b.is_ascii_alphabetic() || b == b'_' || (i > 0 && b.is_ascii_digit()))
+            || !keys.iter().any(|allowed| allowed == key)
+        {
+            continue;
+        }
+        let value =
+            dotenv_value(raw).with_context(|| format!("worktree .env line {}", line_number + 1))?;
+        variables.push((key.into(), value.into()));
+    }
+    Ok(())
+}
+
+fn dotenv_value(raw: &str) -> Result<&str> {
+    let value = raw.trim();
+    if value.contains('\0') {
+        bail!("NUL in value");
+    }
+    if let Some(quote @ ('\'' | '"')) = value.chars().next() {
+        let (quoted, rest) = value[1..].split_once(quote).context("unclosed quote")?;
+        if !rest.trim().is_empty() && !rest.trim_start().starts_with('#') {
+            bail!("unexpected text after quoted value");
+        }
+        return Ok(quoted);
+    }
+    Ok(value.split('#').next().unwrap_or_default().trim_end())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::agent_panes::tests::Harness;
+    use crate::server::worktree::tests::{repo, sh_git};
+    use std::fs;
+
+    fn add_worktree(repo: &Path, path: &Path, branch: &str) {
+        sh_git(
+            repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                branch,
+                path.to_str().unwrap(),
+            ],
+        );
+    }
+
+    fn variables(
+        allocation: &WorktreeEnvironment,
+        keys: &[String],
+        trusted: bool,
+    ) -> HashMap<String, String> {
+        let mut env = Vec::new();
+        allocation.append(&mut env, keys, trusted).unwrap();
+        env.into_iter().collect()
+    }
+
+    #[test]
+    fn linked_worktrees_have_distinct_ports_across_daemons() {
+        let (dir, repo) = repo("worktree-ports");
+        let a = dir.join("a");
+        let b = dir.join("b");
+        add_worktree(&repo, &a, "a");
+        add_worktree(&repo, &b, "b");
+        let sub = a.join("sub");
+        fs::create_dir(&sub).unwrap();
+        let mut first = WorktreeEnvironments::default();
+        let mut second = WorktreeEnvironments::default();
+        assert!(first.for_dir(&dir, Some(&repo)).unwrap().is_none());
+
+        let a = first.for_dir(&dir, Some(&a)).unwrap().unwrap();
+        let sub = first.for_dir(&dir, Some(&sub)).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&a, &sub));
+
+        let b = second.for_dir(&dir, Some(&b)).unwrap().unwrap();
+        assert_ne!(a.first_port, b.first_port);
+        let same_checkout = second.for_dir(&dir, Some(a.root())).unwrap().unwrap();
+        assert_ne!(a.first_port, same_checkout.first_port);
+        let port = a.first_port;
+        let root = a.root().to_path_buf();
+        drop((a, sub));
+
+        // A non-perch service using any of the ports makes us skip the block.
+        let busy = TcpListener::bind((Ipv4Addr::LOCALHOST, port + 5)).unwrap();
+        let other_block = first.for_dir(&dir, Some(&root)).unwrap().unwrap();
+        assert_ne!(other_block.first_port, port);
+        drop((busy, other_block));
+        let released = first.for_dir(&dir, Some(&root)).unwrap().unwrap();
+        assert_eq!(released.first_port, port);
+        drop((b, same_checkout, released));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dotenv_is_opt_in_literal_and_cannot_override_perch_metadata() {
+        let (dir, repo) = repo("worktree-dotenv");
+        let root = dir.join("topic");
+        add_worktree(&repo, &root, "topic");
+        let path = root.join(".env");
+        fs::write(
+            &path,
+            "APP_COLOR='light # blue' # comment\nAPP_MODE=\"$USER\"\nOTHER=ignored\nPORT=42\nPERCH_SOCKET=wrong\nAMUX_PANE=wrong\n",
+        )
+        .unwrap();
+        let mut pool = WorktreeEnvironments::default();
+        let allocation = pool.for_dir(&dir, Some(&root)).unwrap().unwrap();
+        let keys =
+            ["APP_COLOR", "APP_MODE", "PORT", "PERCH_SOCKET", "AMUX_PANE"].map(str::to_owned);
+        assert!(!variables(&allocation, &[], true).contains_key("APP_COLOR"));
+        assert!(!variables(&allocation, &keys, false).contains_key("APP_COLOR"));
+        let env = variables(&allocation, &keys, true);
+        assert_eq!(env["APP_COLOR"], "light # blue");
+        assert_eq!(env["APP_MODE"], "$USER");
+        assert_eq!(env["PERCH_WORKTREE_ENV_FILE"], path.to_str().unwrap());
+        assert_eq!(env["PORT"], env["PERCH_PORT_MIN"]);
+        assert_eq!(env["PORT"], allocation.first_port.to_string());
+        assert_eq!(
+            env["PERCH_PORT_MAX"],
+            (allocation.first_port + PORTS_PER_WORKTREE - 1).to_string()
+        );
+        assert!(!env.contains_key("OTHER"));
+        assert!(!env.contains_key("PERCH_SOCKET"));
+        assert!(!env.contains_key("AMUX_PANE"));
+
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(repo.join("README"), &path).unwrap();
+        assert!(allocation.append(&mut Vec::new(), &keys, true).is_err());
+        assert!(allocation.append(&mut Vec::new(), &keys, false).is_ok());
+        drop(allocation);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn terminal_and_restarted_agent_share_the_worktree_environment() {
+        let (dir, repo) = repo("worktree-spawn-env");
+        let root = dir.join("topic");
+        add_worktree(&repo, &root, "topic");
+        fs::write(root.join(".env"), "APP_COLOR=blue\n").unwrap();
+        let mut h = Harness::new("worktree-spawn-env");
+        h.server.trust.trust(&root).unwrap();
+        h.server.cfg.worktrees.env_keys = vec!["APP_COLOR".into()];
+        let log = h.dir.join("fake.log");
+        let agent = h
+            .server
+            .spawn("fake-agent", Some(root.clone()), 24, 80)
+            .unwrap();
+        h.server
+            .add_workspace(agent, None, ratatui::layout::Rect::new(0, 0, 80, 24));
+        h.pump("agent environment", |_| {
+            fs::read_to_string(&log).is_ok_and(|text| text.contains("PERCH_PORT_MIN"))
+        });
+        let port = h.server.panes[&agent]
+            .worktree_env
+            .as_ref()
+            .unwrap()
+            .first_port;
+
+        let shell = h
+            .server
+            .spawn_with(
+                "shell",
+                Some(root.clone()),
+                24,
+                80,
+                None,
+                Some("printf 'development environment: %s %s\\n' \"$PORT\" \"$APP_COLOR\""),
+                None,
+            )
+            .unwrap();
+        let line = format!("development environment: {port} blue");
+        h.pump("terminal environment", |server| {
+            server.panes[&shell].screen_text(24).contains(&line)
+        });
+
+        h.server.agent_mut(agent).unwrap().kill();
+        h.server.ensure_running(agent).unwrap();
+        let key = format!(r#""PERCH_PORT_MIN": "{port}""#);
+        h.pump("restarted agent environment", |_| {
+            fs::read_to_string(&log).is_ok_and(|text| text.matches(&key).count() == 2)
+        });
+        let runtime = h.dir.clone();
+        drop(h);
+        fs::remove_dir_all(runtime).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

@@ -165,6 +165,10 @@ pub struct WorktreesConfig {
     /// `.gitignore`). Unset: `<repo>.worktrees/<branch>` next to the repository.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dir: Option<PathBuf>,
+    /// Keys perch may import from a trusted worktree's root .env. An empty
+    /// list leaves dotenv loading to the project.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub env_keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -27,6 +27,7 @@ mod trust;
 mod usage;
 mod web;
 mod worktree;
+mod worktree_env;
 
 use std::net::TcpListener;
 use std::path::PathBuf;
