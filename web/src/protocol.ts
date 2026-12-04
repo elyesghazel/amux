@@ -252,7 +252,16 @@ export interface WorktreeSpec {
 }
 
 export type ServerMsg =
-  | { t: "welcome"; proto: number; version: string; env: string; client_id: number; features?: string[] }
+  | {
+      t: "welcome";
+      proto: number;
+      version: string;
+      env: string;
+      client_id: number;
+      features?: string[];
+      /** Where No folder chats live (#111); older daemons leave it out. */
+      chats_dir?: string;
+    }
   | { t: "state"; rev: number; workspaces: WorkspaceMeta[]; panes: PaneMeta[]; usage?: ProviderUsage[]; clients?: number }
   | { t: "snapshot_begin"; pane: PaneId; epoch: number; offset: number; rows: number; cols: number }
   | { t: "size"; pane: PaneId; rows: number; cols: number; epoch: number; owner: number | null }
@@ -302,6 +311,7 @@ export type Command =
     }
   | { op: "close_workspace"; ws: number; remove_worktree?: boolean; force?: boolean }
   | { op: "set_ratio"; ws: number; path: string; ratio: number }
+  | { op: "split"; pane: PaneId; preset: string; split: "Horizontal" | "Vertical"; rows: number; cols: number }
   | { op: "close"; pane: PaneId }
   | { op: "rename"; ws: number; name: string | null }
   | {
@@ -310,6 +320,9 @@ export type Command =
       preset?: string;
       /** Start in this folder instead of the focused pane's. */
       cwd?: string;
+      /** No folder (#111): start in a new empty folder under the chats dir,
+       * named after `title` or the prompt's first line. Never with a cwd. */
+      chat?: { title?: string };
       cwd_from: PaneId | null;
       prompt?: string;
       area: { width: number; height: number };

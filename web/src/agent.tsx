@@ -985,6 +985,7 @@ export function ChatView({
         <textarea
           hidden={dictation.active}
           ref={box}
+          data-k="composer"
           value={text}
           onPaste={paste}
           rows={Math.min(6, Math.max(1, text.split("\n").length))}

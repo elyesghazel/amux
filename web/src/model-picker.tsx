@@ -50,6 +50,7 @@ export function ModelPicker({ provider, choice, disabled, below, onPick }: Model
       <button
         type="button"
         className="chip"
+        data-k="model"
         aria-haspopup="listbox"
         aria-expanded={open}
         disabled={disabled}

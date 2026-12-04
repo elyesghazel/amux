@@ -21,6 +21,8 @@ export interface PaletteItem {
   group: string;
   label: string;
   hint?: string;
+  /** The keyboard shortcut that runs it here (#111). */
+  keys?: string;
   icon?: IconName | "claude" | "codex";
   /** An entry that goes to this pane: shown with its avatar. */
   pane?: PaneMeta;
@@ -206,6 +208,7 @@ export function Palette({ items, onClose }: { items: PaletteItem[]; onClose(): v
               </span>
               <span className="label">{item.label}</span>
               {item.hint && <span className="hint muted">{item.hint}</span>}
+              {item.keys && <kbd className="pal-keys">{item.keys}</kbd>}
             </li>
           </Fragment>
         ))}
@@ -374,7 +377,7 @@ export function Settings({ prefs, request, live, env, notifications, onNotificat
             )}
             <h3 id="set-shortcuts">Shortcuts</h3>
         <p className="muted small">
-          <kbd>{SETTINGS_SHORTCUT}</kbd> opens Settings. Ctrl+K opens the palette.
+          <kbd>{SETTINGS_SHORTCUT}</kbd> opens Settings. Ctrl+K opens the palette, Ctrl+/ lists every shortcut.
           Ctrl+= and Ctrl+- zoom, Ctrl+0 resets. The theme follows the system.
         </p>
           </div>

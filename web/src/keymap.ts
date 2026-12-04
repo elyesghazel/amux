@@ -213,6 +213,12 @@ export function matchKey(event: KeyEventLike, ctx: KeyContext): Hit | null {
   return null;
 }
 
+/** A hit as if its keys were pressed: the palette runs commands this way. */
+export function hitFor(action: Action, index?: number): Hit {
+  const binding = KEYMAP.find((b) => b.action === action) ?? KEYMAP[0];
+  return { action, binding, index };
+}
+
 /** Step through the sidebar's threads; wraps around. */
 export function stepThread<T>(order: readonly T[], current: T | null, direction: 1 | -1): T | null {
   if (!order.length) return null;
@@ -231,4 +237,14 @@ export function detectHost(): Host {
 export function detectMac(): boolean {
   if (typeof navigator === "undefined") return false;
   return /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+}
+
+/** Case-insensitive start offsets of `needle` in `text`. */
+export function matchOffsets(text: string, needle: string): number[] {
+  const hay = text.toLowerCase();
+  const want = needle.toLowerCase();
+  const out: number[] = [];
+  if (!want) return out;
+  for (let at = hay.indexOf(want); at >= 0; at = hay.indexOf(want, at + want.length)) out.push(at);
+  return out;
 }

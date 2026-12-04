@@ -16,7 +16,9 @@ import { type Dismissal, activity, activityLabel, buildTree, dismissal, inboxIte
 import { Overview } from "./overview";
 import { type ScheduleActions, Schedules } from "./schedules";
 import { Dialog, Palette, type PaletteItem, PauseAll, Settings } from "./palette";
-import { SETTINGS_SHORTCUT, canOpenSettings, settingsKey } from "./shortcuts";
+import { canOpenSettings } from "./shortcuts";
+import { type Action, type Hit, detectHost, detectMac, hitFor, matchKey, shortcutLabel, stepThread } from "./keymap";
+import { FindBar, KeysOverlay } from "./keys-overlay";
 import { SetupWizard, type SetupStep, setupDone } from "./setup";
 import { shouldSubmitPairLink } from "./pair-code";
 import { PairForm, Refused, defaultLabel, takePairCode } from "./pair";
@@ -190,10 +192,13 @@ function notificationPermission(): NotificationPermission | "unsupported" {
 }
 
 
-/** App keys run in capture phase, before xterm sees them. */
+const keyHost = detectHost();
+const keyMac = detectMac();
+
+/** App keys run in capture phase, before xterm sees them. The keymap (#111)
+ * comes first; zoom and the desktop's tab keys follow. */
 function useShortcuts(handlers: {
-  palette(): void;
-  settings(): void;
+  action(hit: Hit, event: KeyboardEvent): void;
   zoom(steps: number): void;
   zoomReset(): void;
   desktop(event: KeyboardEvent): boolean;
@@ -202,15 +207,25 @@ function useShortcuts(handlers: {
   ref.current = handlers;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      const active = document.activeElement;
+      const hit = matchKey(event, {
+        host: keyHost,
+        mac: keyMac,
+        terminal: !!active?.closest(".xterm"),
+        modal: document.querySelector('[aria-modal="true"]') !== null,
+      });
+      if (hit) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat || hit.action === "prev-thread" || hit.action === "next-thread") {
+          ref.current.action(hit, event);
+        }
+        return;
+      }
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing) return;
       let act: (() => void) | null = null;
       const key = event.key.toLowerCase();
-      if (key === "k" && !event.shiftKey) act = ref.current.palette;
-      else if (settingsKey(event)) {
-        act = () => {
-          if (!event.repeat) ref.current.settings();
-        };
-      } else if (key === "=" || key === "+") act = () => ref.current.zoom(1);
+      if (key === "=" || key === "+") act = () => ref.current.zoom(1);
       else if (key === "-" || key === "_") act = () => ref.current.zoom(-1);
       else if (key === "0") act = ref.current.zoomReset;
       if (!act && !ref.current.desktop(event)) return;
@@ -243,7 +258,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
   const [clients, setClients] = useState<number | null>(null);
   const [watchers, setWatchers] = useState<WatcherMeta[] | null>(null);
   const [dialog, setDialog] = useState<
-    "palette" | "settings" | "setup" | "worktree" | "close-ws" | "pause-all" | "dictation" | null
+    "palette" | "settings" | "setup" | "worktree" | "close-ws" | "pause-all" | "dictation" | "shortcuts" | null
   >(null);
   const [setupAt, setSetupAt] = useState<SetupStep>("Agent accounts");
   const [presetsRev, setPresetsRev] = useState(0);
@@ -251,6 +266,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
   const [closingWs, setClosingWs] = useState<number | null>(null);
   const [repoTrusted, setRepoTrusted] = useState<boolean | null>(null);
   const [features, setFeatures] = useState<string[]>([]);
+  const [chatsDir, setChatsDir] = useState<string | null>(null);
   const [presets, setPresets] = useState<Presets | null>(null);
   const [pendingOpen, setPendingOpen] = useState<PaneId | null>(null);
   const expectSpawn = useRef(false);
@@ -288,6 +304,13 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
 
   const workspace = workspaces.find((w) => w.id === wsId);
   const [diffOpen, setDiffOpen] = useState(false);
+  // Keymap state (#111): sidebar hidden, find bar, closed thread views, and a
+  // bump that tells Home to open its folder list (chat: No folder picked).
+  const [sideHidden, setSideHidden] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [closed, setClosed] = useState<PaneId[]>([]);
+  const [homeKey, setHomeKey] = useState({ n: 0, chat: false });
+  const mainBox = useRef<HTMLElement>(null);
   /** Pull requests seen per workspace, for the sidebar badge (#83). */
   const [prs, setPrs] = useState<Record<number, PrInfo>>({});
   const notePr = useCallback((ws: number, pr: PrInfo | null) => {
@@ -435,6 +458,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
             setEnv(message.env);
             setFiles(message.features?.includes("files") === true);
             setFeatures(message.features ?? []);
+            setChatsDir(message.chats_dir ?? null);
             // Older daemons don't know the message; they would drop us.
             if (message.features?.includes("schedules")) conn.current?.send({ t: "schedule_subscribe" });
             else setSchedules(null);
@@ -652,7 +676,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
     }
   }, [live, focused, focusedRing]);
 
-  const projects = useMemo(() => buildTree(workspaces, panes), [workspaces, panes]);
+  const projects = useMemo(() => buildTree(workspaces, panes, chatsDir), [workspaces, panes, chatsDir]);
   const items = useMemo(() => inboxItems(projects, dismissed), [projects, dismissed]);
 
   const panesRef = useRef(panes);
@@ -963,7 +987,9 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
     const result = await command({
       op: "new_agent",
       provider: start.provider,
-      cwd: start.cwd,
+      cwd: start.cwd ?? undefined,
+      // No folder (#111): the daemon makes an empty chat folder.
+      chat: start.chat ? {} : undefined,
       cwd_from: null,
       prompt: start.prompt,
       area: newArea(),
@@ -1025,19 +1051,149 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
     setDialog("close-ws");
   }
 
+  /** The sidebar's agent threads in order, for Alt+Up / Alt+Down. */
+  function threadOrder(): PaneId[] {
+    return projects.flatMap((p) => p.workspaces.flatMap((w) => w.agents.map((a) => a.pane.id)));
+  }
+
+  /** Clicks a control of the visible view marked with `data-k`. */
+  function keyTarget(name: string): HTMLElement | null {
+    const all = [...document.querySelectorAll<HTMLElement>(`[data-k="${name}"]`)];
+    return all.find((el) => el.offsetParent !== null && !el.closest("[hidden]")) ?? null;
+  }
+
+  function closeView() {
+    const onThread = phone ? phoneView === "term" : deskView === "panes";
+    if (onThread) {
+      if (focused !== null) setClosed((list) => [...list.filter((id) => id !== focused), focused].slice(-20));
+      show("home");
+    } else if (deskView !== "home") show("panes");
+  }
+
+  function reopenView() {
+    const alive = closed.filter((id) => panesRef.current.has(id));
+    const last = alive[alive.length - 1];
+    setClosed(alive.slice(0, -1));
+    if (last !== undefined) openPane(last);
+  }
+
+  async function splitHere() {
+    if (focused === null || !live) return;
+    const area = newArea();
+    expectSpawn.current = true;
+    const result = await command({
+      op: "split",
+      pane: focused,
+      preset: defaultPreset,
+      split: "Horizontal",
+      rows: area.height,
+      cols: Math.max(20, Math.floor(area.width / 2)),
+    });
+    if ("Err" in result) {
+      expectSpawn.current = false;
+      setNotice(result.Err);
+    }
+  }
+
+  function runKey(hit: Hit, fromPalette = false) {
+    const blocked = !fromPalette && (dialog !== null || typeof usageOpen === "object");
+    switch (hit.action) {
+      case "palette":
+        if (dialog === null || dialog === "palette") setDialog((d) => (d === "palette" ? null : "palette"));
+        return;
+      case "settings": {
+        const usageConfirm = typeof usageOpen === "object";
+        const otherModal = document.querySelector('[aria-modal="true"]:not(.palette)') !== null;
+        if (!canOpenSettings({ dialog, usageConfirm, otherModal })) return;
+        setUsageOpen(false);
+        setSettingsAt(null);
+        setDialog("settings");
+        return;
+      }
+      case "shortcuts":
+        if (dialog === "shortcuts") setDialog(null);
+        else if (fromPalette || dialog === null || dialog === "palette") setDialog("shortcuts");
+        return;
+    }
+    if (blocked) return;
+    switch (hit.action) {
+      case "new-task":
+      case "new-chat":
+        show("home");
+        setHomeKey((k) => ({ n: k.n + 1, chat: hit.action === "new-chat" }));
+        return;
+      case "toggle-sidebar":
+        setSideHidden((h) => !h);
+        return;
+      case "overview":
+        show("overview");
+        return;
+      case "inbox":
+        show("inbox");
+        return;
+      case "search":
+        show("search");
+        return;
+      case "next-needs-you": {
+        const next = stepThread(items.map((i) => i.pane.id), focused, 1);
+        if (next !== null) openPane(next);
+        else setNotice("No agent needs you right now");
+        return;
+      }
+      case "prev-thread":
+      case "next-thread": {
+        const next = stepThread(threadOrder(), focused, hit.action === "next-thread" ? 1 : -1);
+        if (next !== null) openPane(next);
+        return;
+      }
+      case "workspace": {
+        const ws = workspaces[(hit.index ?? 1) - 1];
+        if (!ws) return;
+        setWsId(ws.id);
+        show("panes");
+        return;
+      }
+      case "focus-composer":
+        keyTarget("composer")?.focus();
+        return;
+      case "model-picker":
+        keyTarget("model")?.click();
+        return;
+      case "diff":
+        if (canDiff) {
+          show("panes");
+          setDiffOpen(true);
+        }
+        return;
+      case "find":
+        setFindOpen(true);
+        return;
+      case "split":
+        void splitHere();
+        return;
+      case "close":
+        if (findOpen) setFindOpen(false);
+        else closeView();
+        return;
+      case "reopen":
+        reopenView();
+        return;
+    }
+  }
+
   useShortcuts({
     desktop: (event) => {
       if (!window.__PERCH_DESKTOP__?.environments || !event.ctrlKey || event.metaKey ||
           event.getModifierState("AltGraph") || event.isComposing) return false;
       const key = event.key.toLowerCase();
-      if (key !== "tab" && (event.shiftKey || (key !== "t" && key !== "w"))) return false;
+      if (key !== "tab" && (event.shiftKey || key !== "t")) return false;
+      // The terminal keeps Ctrl+T (#111); Ctrl+Tab is never a terminal key.
+      if (key === "t" && document.activeElement?.closest(".xterm")) return false;
       if (event.repeat || dialog || usageOpen || !live || document.querySelector('[aria-modal="true"]')) {
         return true;
       }
       if (key === "t") show("home");
-      else if (key === "w") {
-        if (phone ? phoneView === "term" : deskView === "panes") askToCloseWorkspace();
-      } else if (workspaces.length) {
+      else if (workspaces.length) {
         const direction = event.shiftKey ? -1 : 1;
         const index = workspaces.findIndex((ws) => ws.id === wsId);
         const next = index < 0
@@ -1048,15 +1204,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
       }
       return true;
     },
-    palette: () => setDialog((d) => (d === "palette" ? null : "palette")),
-    settings: () => {
-      const usageConfirm = typeof usageOpen === "object";
-      const otherModal = document.querySelector('[aria-modal="true"]:not(.palette)') !== null;
-      if (!canOpenSettings({ dialog, usageConfirm, otherModal })) return;
-      setUsageOpen(false);
-      setSettingsAt(null);
-      setDialog("settings");
-    },
+    action: (hit) => runKey(hit),
     zoom: prefs.zoomBy,
     zoomReset: prefs.zoomReset,
   });
@@ -1134,6 +1282,32 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
   const wsLabel = projects.flatMap((p) => p.workspaces).find((w) => w.ws.id === wsId)?.label;
 
   const defaultPreset = presets?.default ?? "shell";
+  const kb = (action: Action) => shortcutLabel(action, keyHost, keyMac);
+  /** Keymap commands the palette has no other entry for (#111). */
+  const keyItems: PaletteItem[] = [
+    { id: "key-new-task", icon: "plus", group: "New", label: "New task", hint: "pick a folder or No folder", keys: kb("new-task"), opens: true, run: () => runKey(hitFor("new-task"), true) },
+    { id: "key-new-chat", icon: "chat", group: "New", label: "New chat with no folder", keys: kb("new-chat"), opens: true, run: () => runKey(hitFor("new-chat"), true) },
+    { id: "key-next-needs", icon: "inbox", group: "View", label: "Next agent that needs you", keys: kb("next-needs-you"), opens: true, run: () => runKey(hitFor("next-needs-you"), true) },
+    { id: "key-prev-thread", icon: "arrowUp", group: "View", label: "Previous thread", keys: kb("prev-thread"), opens: true, run: () => runKey(hitFor("prev-thread"), true) },
+    { id: "key-next-thread", icon: "chevDown", group: "View", label: "Next thread", keys: kb("next-thread"), opens: true, run: () => runKey(hitFor("next-thread"), true) },
+    { id: "key-sidebar", icon: "split", group: "View", label: sideHidden ? "Show sidebar" : "Hide sidebar", keys: kb("toggle-sidebar"), run: () => runKey(hitFor("toggle-sidebar"), true) },
+    { id: "key-composer", icon: "chat", group: "View", label: "Focus the composer", keys: kb("focus-composer"), opens: true, run: () => runKey(hitFor("focus-composer"), true) },
+    { id: "key-model", icon: "sliders", group: "Workspace", label: "Model and effort", keys: kb("model-picker"), opens: true, run: () => runKey(hitFor("model-picker"), true) },
+    { id: "key-find", icon: "eye", group: "View", label: "Find in the thread", keys: kb("find"), opens: true, run: () => runKey(hitFor("find"), true) },
+    { id: "key-split", icon: "split", group: "Workspace", label: "Split: new pane next to this one", hint: defaultPreset, keys: kb("split"), opens: true, run: () => runKey(hitFor("split"), true) },
+    { id: "key-close", icon: "x", group: "View", label: "Close the view", hint: "the agent keeps running", keys: kb("close"), opens: true, run: () => runKey(hitFor("close"), true) },
+    { id: "key-reopen", icon: "refresh", group: "View", label: "Reopen the last closed view", keys: kb("reopen"), opens: true, run: () => runKey(hitFor("reopen"), true) },
+    { id: "key-shortcuts", icon: "keyboard", group: "Settings", label: "Keyboard shortcuts", keys: kb("shortcuts"), opens: true, run: () => runKey(hitFor("shortcuts"), true) },
+    ...workspaces.slice(0, 9).map((ws, i) => ({
+      id: `key-ws-${ws.id}`,
+      icon: "folder" as const,
+      group: "Workspaces",
+      label: `Go to ${visible(projects.flatMap((p) => p.workspaces).find((w) => w.ws.id === ws.id)?.label ?? `workspace ${i + 1}`)}`,
+      keys: kb("workspace").replace("1..9", String(i + 1)),
+      opens: true,
+      run: () => runKey(hitFor("workspace", i + 1), true),
+    })),
+  ];
   const paletteItems: PaletteItem[] = [
     {
       id: "new", icon: "plus" as const,
@@ -1166,6 +1340,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
             group: "Workspace",
             label: diffOpen ? "Close diff" : "Open diff",
             hint: "changes, stage or revert hunks, comment",
+            keys: kb("diff"),
             run: () => {
               show("panes");
               setDiffOpen(!diffOpen);
@@ -1254,7 +1429,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
         })),
       ),
     ),
-    { id: "overview", icon: "grid" as const, group: "View", label: "Overview", hint: "all agents", run: () => show("overview") },
+    { id: "overview", icon: "grid" as const, group: "View", label: "Overview", hint: "all agents", keys: kb("overview"), run: () => show("overview") },
     {
       id: "watchers", icon: "clock" as const,
       group: "View",
@@ -1283,16 +1458,17 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
           })),
         ]
       : []),
-    { id: "inbox", icon: "inbox" as const, group: "View", label: "Inbox", hint: `${inboxCount} waiting`, run: () => show("inbox") },
+    { id: "inbox", icon: "inbox" as const, group: "View", label: "Inbox", hint: `${inboxCount} waiting`, keys: kb("inbox"), run: () => show("inbox") },
     { id: "panes", icon: "split" as const, group: "View", label: "Terminals", run: () => show("panes") },
     {
       id: "search", icon: "search" as const,
       group: "View",
       label: "Search history",
       hint: "prompts, replies, tool calls",
+      keys: kb("search"),
       run: () => show("search"),
     },
-    { id: "settings", icon: "sliders" as const, group: "Settings", label: "Settings", hint: SETTINGS_SHORTCUT, opens: true, run: () => setDialog("settings") },
+    { id: "settings", icon: "sliders" as const, group: "Settings", label: "Settings", keys: kb("settings"), opens: true, run: () => setDialog("settings") },
     { id: "memory", icon: "book" as const, group: "Settings", label: "Memory", opens: true, run: () => {
       setSettingsAt("memory");
       setDialog("settings");
@@ -1328,11 +1504,13 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
     { id: "zoom-in", icon: "plus" as const, group: "Settings", label: "Zoom in", hint: "Ctrl+=", run: () => prefs.zoomBy(1) },
     { id: "zoom-out", icon: "minus" as const, group: "Settings", label: "Zoom out", hint: "Ctrl+-", run: () => prefs.zoomBy(-1) },
     { id: "zoom-reset", icon: "frame" as const, group: "Settings", label: "Reset zoom", hint: "Ctrl+0", run: prefs.zoomReset },
+    ...keyItems,
   ];
 
   const dialogs = (
     <>
       {dialog === "palette" && <Palette items={paletteItems} onClose={() => setDialog(null)} />}
+      {dialog === "shortcuts" && <KeysOverlay host={keyHost} mac={keyMac} onClose={() => setDialog(null)} />}
       {dialog === "worktree" && current?.project && (
         <NewWorktree
           repo={current.project}
@@ -1596,6 +1774,8 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
               onDiscard={() => setDraft(null)}
               onStart={startFromHome}
               onOpen={(_, pane) => openPane(pane)}
+              pickFolder={homeKey}
+                noFolder={features.includes("chats")}
             />
           }
           inbox={inbox}
@@ -1689,7 +1869,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
             </button>
           </div>
         </header>
-        <div className="body">
+        <div className={sideHidden ? "body side-hidden" : "body"}>
           <Sidebar
             {...sidebar}
             onWorkspace={(id) => {
@@ -1699,7 +1879,8 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
             onView={(view) => (view === "watchers" ? showWatchers(null) : setDeskView(view))}
           />
 
-          <section className="main">
+          <section className="main" ref={mainBox}>
+            {findOpen && <FindBar root={() => mainBox.current} onClose={() => setFindOpen(false)} />}
             {deskView === "panes" && current && (
               <div className="wsbar">
                 <span className="wsbar-i">
@@ -1781,6 +1962,8 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
                 onDiscard={() => setDraft(null)}
                 onStart={startFromHome}
                 onOpen={(_, pane) => openPane(pane)}
+                pickFolder={homeKey}
+                noFolder={features.includes("chats")}
               />
             )}
           </section>
