@@ -665,21 +665,33 @@ impl Server {
     }
 
     pub fn agent_prompt(&mut self, pane: PaneId, text: &str) -> Result<(), String> {
-        self.send_agent_prompt(pane, text, false)
+        self.send_agent_prompt(pane, text, None)
     }
 
     pub(super) fn user_agent_prompt(&mut self, pane: PaneId, text: &str) -> Result<(), String> {
-        self.send_agent_prompt(pane, text, true)
+        self.send_agent_prompt(pane, text, Some(true))
     }
 
-    fn send_agent_prompt(&mut self, pane: PaneId, text: &str, user: bool) -> Result<(), String> {
+    /// A handoff brief a person sends on: it gets the folder's memory, but an
+    /// agent wrote it, so nothing in it is saved.
+    pub(super) fn brief_agent_prompt(&mut self, pane: PaneId, text: &str) -> Result<(), String> {
+        self.send_agent_prompt(pane, text, Some(false))
+    }
+
+    /// `person`: sent by a client outside panes; true when the words are theirs.
+    fn send_agent_prompt(
+        &mut self,
+        pane: PaneId,
+        text: &str,
+        person: Option<bool>,
+    ) -> Result<(), String> {
         self.active_agent_mut(pane)?;
         if text.trim().is_empty() {
             return Err("empty prompt".into());
         }
         self.brief_before_prompt(pane)?;
         self.ensure_running(pane)?;
-        let (context, folder) = if user {
+        let (context, folder) = if person.is_some() {
             self.memory_context(pane, text)
         } else {
             Default::default()
@@ -687,8 +699,8 @@ impl Server {
         let agent = self.agent_mut(pane)?;
         let parked = agent.limit.is_some();
         let event = agent.prompt_with_context(text, &context)?;
-        if user {
-            self.memory_track(pane, folder, text);
+        if let Some(own_words) = person {
+            self.memory_track(pane, folder, context, text, own_words);
         }
         if parked && let Some(store) = self.store.as_mut() {
             // A prompt ends the parking (#31).

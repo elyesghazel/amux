@@ -906,7 +906,11 @@ leaves entries available for review or deletion. Mode changes clear pending offe
 An edit or deletion checks the revision shown in Settings before changing a file.
 
 An idle, non-elevated agent receives a bounded index of facts from its own canonical folder on
-a new user prompt. A replacement folder at the same path does not inherit entries when its
+a new user prompt. It goes once per provider session, between `<project-memory>` marks, and again
+after the facts change or the provider compacts. A handoff brief sent to a continued thread gets
+the index but saves nothing, since an agent wrote it. Facts with characters that show nothing are
+refused, and unreadable files are skipped and counted in Settings. Dictated prompts count as the
+person's own, also when they are sent automatically. A replacement folder at the same path does not inherit entries when its
 filesystem identity differs. The index is provider context and may appear in provider history
 or replies. Turning memory off or deleting an entry stops future injection. Provider sessions
 that already received it retain their own history. Memory management requests require full scope

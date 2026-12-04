@@ -580,7 +580,10 @@ impl Server {
                     self.continue_link(from, pane);
                 }
                 if let Some(text) = prompt.as_deref().filter(|text| !text.trim().is_empty()) {
-                    sent = self.user_agent_prompt(pane, text);
+                    sent = match place {
+                        Some(_) => self.brief_agent_prompt(pane, text),
+                        None => self.user_agent_prompt(pane, text),
+                    };
                 }
                 // The new thread exists either way: show it before reporting a send failure.
                 self.spawned(pane, wi, true, false);
