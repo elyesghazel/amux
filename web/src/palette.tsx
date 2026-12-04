@@ -8,6 +8,7 @@ import { agents } from "./usage";
 import { Icon, type IconName, ProviderMark } from "./icons";
 import { type PrefsApi, ZOOM_MAX, ZOOM_MIN } from "./prefs";
 import type { PaneMeta, ReplyResult, Request } from "./protocol";
+import { ProvidersSettings } from "./providers";
 import { RemoteSettings } from "./remote";
 import type { SetupStep } from "./setup";
 import { SETTINGS_SHORTCUT } from "./shortcuts";
@@ -238,11 +239,14 @@ interface SettingsProps {
   memorySourceTitle(agent: string): string | undefined;
   /** Open the setup wizard (#35), at a step. */
   onSetup(step?: SetupStep): void;
+  /** Sign one provider account in, in a terminal pane (#76). */
+  onSignIn(preset: string): Promise<string | null>;
   onClose(): void;
 }
 
 const sections = [
   { id: "appearance", name: "Appearance", icon: "sliders" },
+  { id: "providers", name: "Providers", icon: "users" },
   { id: "dictation", name: "Dictation", icon: "mic" },
   { id: "memory", name: "Memory", icon: "book" },
   { id: "remote", name: "Remote access", icon: "globe" },
@@ -252,7 +256,7 @@ const sections = [
   { id: "shortcuts", name: "Shortcuts", icon: "keyboard" },
 ] as const;
 
-export function Settings({ prefs, request, live, env, notifications, onNotifications, section, openMemorySource, memorySourceTitle, onSetup, onClose }: SettingsProps) {
+export function Settings({ prefs, request, live, env, notifications, onNotifications, section, openMemorySource, memorySourceTitle, onSetup, onSignIn, onClose }: SettingsProps) {
   const first = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     first.current?.focus();
@@ -335,6 +339,8 @@ export function Settings({ prefs, request, live, env, notifications, onNotificat
             </button>
           </div>
         </div>
+            <h3 id="set-providers">Providers</h3>
+            <ProvidersSettings request={request} live={live} onSignIn={onSignIn} />
             <h3 id="set-dictation">Dictation</h3>
             <DictationSettings env={env} live={live} />
             <h3 id="set-memory">Memory</h3>

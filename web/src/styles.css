@@ -6268,3 +6268,101 @@ input[type="radio"] {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Settings, Providers (#76) */
+.prov {
+  display: grid;
+  gap: 0.75rem;
+  padding: 0.5rem 0 0.75rem;
+}
+.prov-card {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--raised);
+}
+.prov-head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+.prov-head svg {
+  width: 1.25rem;
+  height: 1.25rem;
+  flex: none;
+}
+.prov-title {
+  display: grid;
+  flex: 1;
+  min-width: 8rem;
+}
+.prov-title .faint {
+  font-size: var(--fs-s);
+  overflow-wrap: anywhere;
+}
+.prov-state {
+  font-size: var(--fs-s);
+  color: var(--text-2);
+}
+.prov-state.ok {
+  color: var(--ok);
+}
+.prov-state.need {
+  color: var(--need);
+}
+.prov-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: var(--fs-s);
+  color: var(--text-2);
+}
+.prov-more summary {
+  cursor: pointer;
+  font-size: var(--fs-s);
+  color: var(--text-2);
+}
+.prov-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 0.5rem 0.75rem;
+  padding: 0.5rem 0;
+}
+.prov-form label {
+  display: grid;
+  gap: 0.25rem;
+  font-size: var(--fs-s);
+  color: var(--text-2);
+}
+.prov-env {
+  display: grid;
+  gap: 0.375rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--line);
+}
+.prov-var {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.prov-var input {
+  flex: 1;
+  min-width: 8rem;
+}
+.prov-add {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.prov-add > span {
+  flex: 1;
+  min-width: 12rem;
+}
+.prov-add .remote-error {
+  flex-basis: 100%;
+}

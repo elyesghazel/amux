@@ -311,7 +311,8 @@ export type Command =
   /** Spend a free limit reset (#65); `expect` is the count the person saw. */
   | { op: "usage_reset"; provider: string; account: string; expect: number }
   /** Open a terminal pane running the sign-in of an agent CLI or Tailscale (#35). */
-  | { op: "setup_sign_in"; target: "claude" | "codex" | "tailscale"; area: { width: number; height: number } }
+  /** A provider, Tailscale, or one agent preset (an account, #76). */
+  | { op: "setup_sign_in"; target: string; area: { width: number; height: number } }
   | {
       op: "agent_answer";
       pane: PaneId;
@@ -352,6 +353,9 @@ export type Request =
   | { op: "remote_status" }
   | { op: "remote_set"; enabled: boolean; method?: RemoteMethod; public_url?: string }
   | { op: "setup_status" }
+  | { op: "providers" }
+  | ({ op: "provider_set"; preset: string } & ProviderChange)
+  | { op: "provider_account_add"; from: string; name: string }
   | { op: "setup_defaults"; preset: string; model?: string; mode?: string }
   | { op: "notify_status" }
   | { op: "push_subscribe"; endpoint: string; p256dh: string; auth: string }
@@ -659,6 +663,39 @@ export interface SetupStatus {
   ok: true;
   providers: SetupProvider[];
   tailscale: { installed: boolean; version: string | null; state: string | null; error: string | null } | null;
+}
+
+/** `providers` (#76): one card per agent preset. Env values never come back. */
+export interface ProviderCard {
+  preset: string;
+  provider: string;
+  name: string | null;
+  enabled: boolean;
+  default: boolean;
+  program: string | null;
+  args: string[];
+  /** Names of the variables set; their values are write-only. */
+  env: string[];
+  model: string | null;
+  models: string[];
+  permission_mode: string | null;
+  own_account: boolean;
+  installed: boolean | null;
+  version: string | null;
+  signed_in: boolean | null;
+  plan: string | null;
+  error: string | null;
+}
+
+export interface ProviderChange {
+  enabled?: boolean;
+  program?: string;
+  args?: string[];
+  /** "" clears it. */
+  model?: string;
+  models?: string[];
+  env_set?: Record<string, string>;
+  env_remove?: string[];
 }
 
 /** `notify_status` (#35): Web Push key and subscriptions, optional ntfy. */

@@ -1263,6 +1263,18 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
           notifications={permission}
           onNotifications={enableNotifications}
           section={settingsAt}
+          onSignIn={async (target) => {
+            expectSpawn.current = true;
+            const result = await command({ op: "setup_sign_in", target, area: newArea() });
+            if ("Err" in result) {
+              expectSpawn.current = false;
+              return result.Err;
+            }
+            setSettingsAt("providers");
+            setDialog(null);
+            setNotice("Finish signing in in the new terminal, then check again in Settings, Providers.");
+            return null;
+          }}
           onSetup={(step) => {
             setSettingsAt(null);
             setSetupAt(step ?? "Agent accounts");
