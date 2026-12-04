@@ -122,3 +122,5 @@ Step log for [v2-plan.md](v2-plan.md) / [v2-daemon.md](v2-daemon.md). Newest sta
 | Security review of #95 | done | No High or Medium. `df04fbf`: the test also counts raw `icon: "search"` uses, so entries its pattern misses still fail it | - |
 | Settings shortcut (#96) | done | `134a3b4`: Ctrl+, / Cmd+, opens Settings from the composer and replaces the palette; listed in the palette and Settings > Shortcuts. Unit tests and isolated Chromium at 1280 and 390 px | Native desktop webviews; Cmd+, in plain macOS browsers goes to the browser |
 | Security review of #96 | done | No High or Medium. `fe96345`: guard extracted to `canOpenSettings` with tests; comma matched by physical key on non-Latin layouts | |
+| Status bar counter labels (#97) | done | `9b5fec0`: every counter reads "N working / need you / done" with a tooltip; zero counters dimmed the same way. Unit tests and isolated Chromium at 1280 px with fake Claude (zero and non-zero) | The phone layout has no status bar |
+| Security review of #97 | done | No High or Medium. ``: zero state dimmed by colour for contrast, aria-label dropped, "1 needs you", more tests | |
