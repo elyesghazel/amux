@@ -275,6 +275,25 @@ cargo build --release
 
 `npm run build` type-checks, bundles with Vite and gzips the assets.
 
+### Remote MCP connector
+
+Claude web or ChatGPT can hand tasks to perch and check on them. Turn on the
+connector, put its port on the internet over https yourself (for example
+`tailscale funnel 7879`), and add a watcher with the source "Remote tasks":
+it fixes the folder, agent and prompt, and every task waits for your approval
+in the inbox.
+
+```toml
+[connector]
+listen = "127.0.0.1:7879"              # loopback only
+public_url = "https://host.tailnet.ts.net"
+# redirect_hosts = ["my-client.example"]  # besides claude.ai, claude.com, chatgpt.com
+```
+
+Then run `perch connector link`, add a custom connector with the URL it prints
+and enter the one-time code when asked. `perch connector ls` lists clients,
+`perch connector revoke ID` signs one out.
+
 ### Dictation
 
 Every message box in the web client and desktop app has a mic button: hold
