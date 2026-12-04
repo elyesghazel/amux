@@ -1,3 +1,4 @@
+import { deviceLabel } from "./device-label";
 import { Logo } from "./icons";
 import { type FormEvent, Fragment, type ReactNode, useEffect, useState } from "react";
 
@@ -10,24 +11,8 @@ export function takePairCode(): string | null {
   return match[1];
 }
 
-/** A short device label from the user agent, e.g. "iPhone Safari". */
 export function defaultLabel(): string {
-  const ua = navigator.userAgent;
-  const device =
-    /iPhone/.test(ua) ? "iPhone"
-    : /iPad/.test(ua) ? "iPad"
-    : /Android/.test(ua) ? "Android"
-    : /Mac OS X/.test(ua) ? "Mac"
-    : /Windows/.test(ua) ? "Windows"
-    : /Linux/.test(ua) ? "Linux"
-    : "Browser";
-  const browser =
-    /Edg\//.test(ua) ? "Edge"
-    : /Firefox\//.test(ua) ? "Firefox"
-    : /Chrome\//.test(ua) ? "Chrome"
-    : /Safari\//.test(ua) ? "Safari"
-    : "";
-  return `${device} ${browser}`.trim().slice(0, 64);
+  return deviceLabel(navigator.userAgent, window.__PERCH_DESKTOP__?.environments === true);
 }
 
 /** Pairing codes are eight characters of this alphabet (`src/auth`): no 0, O,
