@@ -178,8 +178,8 @@ interface CloseProps {
 export function CloseWorkspace({ ws, label, onCloseWorkspace, onClose }: CloseProps) {
   const [refusal, setRefusal] = useState<CloseRefusal | null>(null);
   const [busy, setBusy] = useState(false);
-  const keep = useRef<HTMLButtonElement>(null);
-  useEffect(() => keep.current?.focus(), []);
+  const cancel = useRef<HTMLButtonElement>(null);
+  useEffect(() => cancel.current?.focus(), []);
   const wt = ws.worktree;
 
   async function run(remove: boolean, force: boolean) {
@@ -213,7 +213,7 @@ export function CloseWorkspace({ ws, label, onCloseWorkspace, onClose }: ClosePr
           {refusal && <p className="wt-error small">{refusal.error}</p>}
         </div>
         <footer className="dlg-foot">
-          <button type="button" className="button quiet" onClick={onClose}>
+          <button ref={cancel} type="button" className="button quiet" onClick={onClose}>
             Cancel
           </button>
           {wt && refusal?.workLoss && (
@@ -226,7 +226,7 @@ export function CloseWorkspace({ ws, label, onCloseWorkspace, onClose }: ClosePr
               Remove worktree
             </button>
           )}
-          <button ref={keep} type="button" className="button primary" disabled={busy} onClick={() => run(false, false)}>
+          <button type="button" className="button primary" disabled={busy} onClick={() => run(false, false)}>
             {wt ? "Keep worktree" : "Close"}
           </button>
         </footer>

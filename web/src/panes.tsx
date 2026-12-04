@@ -44,6 +44,7 @@ export function Layout(props: LayoutProps) {
     const meta = props.panes.get(node.Leaf);
     return (
       <PaneBox
+        key={node.Leaf}
         pane={node.Leaf}
         meta={meta}
         focused={props.focused === node.Leaf}

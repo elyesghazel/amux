@@ -801,7 +801,9 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
           event.getModifierState("AltGraph") || event.isComposing) return false;
       const key = event.key.toLowerCase();
       if (key !== "tab" && (event.shiftKey || (key !== "t" && key !== "w"))) return false;
-      if (event.repeat || dialog || usageOpen || !live) return true;
+      if (event.repeat || dialog || usageOpen || !live || document.querySelector('[aria-modal="true"]')) {
+        return true;
+      }
       if (key === "t") show("home");
       else if (key === "w") {
         if (phone ? phoneView === "term" : deskView === "panes") askToCloseWorkspace();
