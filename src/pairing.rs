@@ -33,7 +33,7 @@ fn flag(args: &[String], name: &str) -> Result<Option<String>> {
 }
 
 pub fn pair(args: &[String]) -> Result<()> {
-    const USAGE: &str = "usage: perch pair --label NAME [--scope full|view]\n       \
+    const USAGE: &str = "usage: perch pair --label NAME [--scope full|view] [--json]\n       \
                          perch pair --redeem CODE (-e ENV | --url https://HOST) [--label NAME]";
     let label = flag(args, "--label")?;
     if let Some(code) = flag(args, "--redeem")? {
@@ -81,6 +81,11 @@ pub fn pair(args: &[String]) -> Result<()> {
         scope,
     })?;
     let code = reply["code"].as_str().context("daemon sent no code")?;
+    if args.iter().any(|arg| arg == "--json") {
+        // For programs (the desktop app pairs itself with this): no QR, one line.
+        println!("{}", code_json(&reply));
+        return Ok(());
+    }
     let url = reply["url"].as_str().unwrap_or_default();
     let pair_url = reply["pair_url"].as_str().unwrap_or_default();
     let scope = reply["scope"].as_str().unwrap_or("full");
@@ -170,6 +175,16 @@ fn shorthand_ipv4(host: &str) -> Option<std::net::Ipv4Addr> {
 }
 
 /// `perch remote [status|on [--method tailscale|local]|off]` (#64).
+/// What `perch pair --json` prints: the code and where to redeem it.
+fn code_json(reply: &Value) -> Value {
+    json!({
+        "code": reply["code"],
+        "url": reply["url"],
+        "pair_url": reply["pair_url"],
+        "scope": reply["scope"],
+    })
+}
+
 pub fn remote(args: &[String]) -> Result<()> {
     const USAGE: &str = "usage: perch remote [status | on [--method tailscale|local] | off]";
     let reply = match args.first().map(String::as_str) {
@@ -545,6 +560,19 @@ mod tests {
         ] {
             assert!(!loopback_url(url), "{url}");
         }
+    }
+
+    #[test]
+    fn json_output_carries_only_the_code_and_where_to_redeem_it() {
+        let reply = json!({
+            "ok": true, "code": "ABCD-EFGH", "url": "http://127.0.0.1:7878",
+            "pair_url": "http://127.0.0.1:7878/#pair=ABCD-EFGH", "scope": "full", "extra": 1,
+        });
+        let out = code_json(&reply);
+        assert_eq!(out["code"], "ABCD-EFGH");
+        assert_eq!(out["scope"], "full");
+        assert!(out.get("extra").is_none());
+        assert!(!out.to_string().contains('\n'));
     }
 
     #[test]

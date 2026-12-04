@@ -163,7 +163,7 @@ devices (needs perch serve and remote access on, or [server] listen):
                              start the loopback listener; tailscale (the
                              default) also runs tailscale serve with HTTPS
   perch remote off            undo what perch set up for remote access
-  perch pair --label NAME [--scope full|view]
+  perch pair --label NAME [--scope full|view] [--json]
                              print a single-use pairing code and QR (5 min)
   perch pair --redeem CODE (-e ENV | --url https://HOST) [--label NAME]
                              exchange a code for a device token; with -e
