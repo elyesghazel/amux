@@ -1141,6 +1141,33 @@ pub enum Request {
     /// A fresh comparison of file paths in the daemon's linked worktrees (#43).
     /// Refused from inside a pane: it names files of sibling worktrees.
     WorktreeConflicts,
+    /// The uncommitted changes of a git workspace (#41): files, staged and
+    /// unstaged hunks. Refused from inside a pane.
+    WorkspaceDiff {
+        ws: WorkspaceId,
+    },
+    /// Stage, unstage or revert one hunk of `workspace_diff`, named by its
+    /// exact text; refused when the file changed meanwhile. `stage_file`
+    /// adds an untracked file (no hunk).
+    DiffHunk {
+        ws: WorkspaceId,
+        path: String,
+        action: HunkAction,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        hunk: String,
+    },
+    /// A comment on a diff line, sent to the workspace's agent as a prompt.
+    DiffComment {
+        ws: WorkspaceId,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<u32>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        quote: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pane: Option<PaneId>,
+    },
     /// The repository of `pane` and whether it is trusted in perch.
     WorktreeInfo {
         pane: PaneId,
@@ -1246,12 +1273,29 @@ impl Request {
                 | Request::WatcherDecide { .. }
                 | Request::NewWorktree { .. }
                 | Request::WorktreeConflicts
+                | Request::WorkspaceDiff { .. }
+                | Request::DiffHunk { .. }
+                | Request::DiffComment { .. }
                 | Request::CloseWorkspace {
                     remove_worktree: true,
                     ..
                 }
         )
     }
+}
+
+/// What `diff_hunk` does (#41).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HunkAction {
+    /// An unstaged hunk into the index.
+    Stage,
+    /// A staged hunk out of the index (the file keeps it).
+    Unstage,
+    /// Undo an unstaged hunk in the file.
+    Revert,
+    /// Add an untracked file to the index.
+    StageFile,
 }
 
 /// A schedule as a client creates or edits it (#26): an agent preset, a

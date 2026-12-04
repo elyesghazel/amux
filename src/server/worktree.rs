@@ -16,6 +16,7 @@
 //! forced; its branch is never deleted.
 
 mod conflicts;
+mod diff;
 
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
@@ -83,7 +84,21 @@ fn git_command(dir: &Path, trusted: bool) -> Command {
 }
 
 /// Run git in its own process group; kill the group after `timeout`.
-fn run_git<I, S>(mut cmd: Command, args: I, timeout: Duration) -> Result<GitOut, String>
+fn run_git<I, S>(cmd: Command, args: I, timeout: Duration) -> Result<GitOut, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    run_git_input(cmd, args, timeout, None)
+}
+
+/// `run_git` with `input` on git's stdin.
+fn run_git_input<I, S>(
+    mut cmd: Command,
+    args: I,
+    timeout: Duration,
+    input: Option<Vec<u8>>,
+) -> Result<GitOut, String>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -94,13 +109,22 @@ where
         .map_or_else(String::new, |a| a.to_string_lossy().into_owned());
     let mut child = cmd
         .args(&args)
-        .stdin(Stdio::null())
+        .stdin(match input {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
         .spawn()
         .map_err(|e| format!("cannot run git: {e}"))?;
     let group = child.id() as libc::pid_t;
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = stdin.write_all(&input);
+        });
+    }
     let kill = || {
         // SAFETY: signals the process group git leads; no memory is touched.
         unsafe { libc::kill(-group, libc::SIGKILL) };
@@ -723,6 +747,7 @@ enum Step {
         result: Result<Option<String>, Refused>,
     },
     Conflicts(Result<Vec<conflicts::WorkspaceReport>, String>),
+    Diff(Result<Value, String>),
     RolledBack {
         error: String,
     },
@@ -732,7 +757,11 @@ enum Step {
 pub(super) fn is_async(req: &Request) -> bool {
     matches!(
         req,
-        Request::NewWorktree { .. } | Request::CloseWorkspace { .. } | Request::WorktreeConflicts
+        Request::NewWorktree { .. }
+            | Request::CloseWorkspace { .. }
+            | Request::WorktreeConflicts
+            | Request::WorkspaceDiff { .. }
+            | Request::DiffHunk { .. }
     )
 }
 
@@ -740,6 +769,9 @@ pub(super) fn is_async(req: &Request) -> bool {
 pub(super) fn in_pane_error(req: &Request) -> &'static str {
     match req {
         Request::WorktreeConflicts => "run perch worktree conflicts from outside perch panes",
+        Request::WorkspaceDiff { .. } | Request::DiffHunk { .. } | Request::DiffComment { .. } => {
+            "the diff panel is for clients outside perch's panes"
+        }
         _ if is_async(req) => IN_PANE_WORKTREE,
         _ => IN_PANE,
     }
@@ -880,6 +912,13 @@ impl Server {
                 force,
             } => self.start_close_workspace(ws, remove_worktree, force, reply),
             Request::WorktreeConflicts => self.start_worktree_conflicts(reply),
+            Request::WorkspaceDiff { ws } => self.start_workspace_diff(ws, reply),
+            Request::DiffHunk {
+                ws,
+                path,
+                action,
+                hunk,
+            } => self.start_diff_hunk(ws, path, action, hunk, reply),
             req => {
                 let v = self.request(req);
                 self.deliver(reply, Ok(v));
@@ -1053,6 +1092,7 @@ impl Server {
                     .map_err(|error: String| Refused::other(&error));
                 self.deliver(reply, outcome);
             }
+            Step::Diff(result) => self.deliver(reply, result.map_err(|e| Refused::other(&e))),
             Step::RolledBack { error } => self.deliver(reply, Err(Refused::other(error))),
         }
     }

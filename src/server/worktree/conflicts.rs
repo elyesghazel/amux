@@ -131,7 +131,7 @@ fn global_excludes() -> Option<String> {
 
 /// The folder under `<common>/worktrees` that the main repository keeps for
 /// the linked worktree at `path`.
-fn admin_dir(common: &Path, path: &Path) -> Result<PathBuf, String> {
+pub(super) fn admin_dir(common: &Path, path: &Path) -> Result<PathBuf, String> {
     let gone = || "the folder no longer belongs to the tracked worktree".to_string();
     for entry in std::fs::read_dir(common.join("worktrees")).map_err(|_| gone())? {
         let admin = entry.map_err(|_| gone())?.path();

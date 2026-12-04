@@ -47,6 +47,9 @@ impl Server {
             | Request::NewWorktree { .. }
             | Request::Worktrees
             | Request::WorktreeConflicts
+            | Request::WorkspaceDiff { .. }
+            | Request::DiffHunk { .. }
+            | Request::DiffComment { .. }
             | Request::WorktreeInfo { .. }
             | Request::CloseWorkspace { .. }
             | Request::Search(_)
@@ -132,7 +135,19 @@ impl Server {
             // Answered by a worker thread (`Server::answer`).
             Request::NewWorktree { .. }
             | Request::CloseWorkspace { .. }
-            | Request::WorktreeConflicts => err("worktree requests go through Server::answer"),
+            | Request::WorktreeConflicts
+            | Request::WorkspaceDiff { .. }
+            | Request::DiffHunk { .. } => err("worktree requests go through Server::answer"),
+            Request::DiffComment {
+                ws,
+                path,
+                line,
+                quote,
+                text,
+                pane,
+            } => self
+                .diff_comment(ws, &path, line, &quote, &text, pane)
+                .unwrap_or_else(err),
             Request::Worktrees => self.worktrees_json(),
             Request::WorktreeInfo { pane } => self.worktree_info(pane),
             Request::List => {
