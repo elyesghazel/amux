@@ -2794,6 +2794,7 @@ with open(sys.argv[2], "w") as out:
                     cwd: Some(dir.to_path_buf()),
                     env: Vec::new(),
                     model: None,
+                    effort: None,
                     permission_mode: "default".into(),
                     chosen_mode: false,
                     project_settings: false,

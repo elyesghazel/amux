@@ -138,6 +138,9 @@ pub enum Command {
         cwd_from: Option<PaneId>,
         #[serde(default)]
         model: Option<String>,
+        /// Reasoning effort, one of the provider's levels (#77).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
         /// First prompt, sent once the agent runs.
         #[serde(default)]
         prompt: Option<String>,
@@ -177,6 +180,16 @@ pub enum Command {
         mode: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         confirm_bypass: bool,
+    },
+    /// Switch agent pane `pane` to another model and reasoning effort (#77),
+    /// from its next turn on; `None` is the provider's default. Full scope,
+    /// never from inside a pane.
+    AgentSetModel {
+        pane: PaneId,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
     },
     /// Send a user prompt to an agent pane.
     AgentPrompt {
@@ -500,6 +513,9 @@ pub struct AgentMeta {
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The reasoning effort picked for it (#77); absent: the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     pub permission_mode: String,
     /// Id of the newest event.
     pub last_event: u64,

@@ -111,7 +111,8 @@ pub(super) fn validate(spec: &AgentSpec) -> Result<(), String> {
             CODEX_MODES.join(", ")
         ));
     }
-    validate_model(spec.model.as_deref())
+    validate_model(spec.model.as_deref())?;
+    super::validate_effort("codex", spec.effort.as_deref())
 }
 
 /// `codex app-server`, plus the untrusted marks for a folder not trusted in perch.
@@ -340,6 +341,23 @@ impl AgentPane {
         }
     }
 
+    /// A turn's params. The model and effort go with every turn, so a
+    /// switch in a client (#77) takes effect on the next turn without a
+    /// restart.
+    fn codex_turn_params(&self, thread: String, text: &str) -> Value {
+        let mut params = json!({
+            "threadId": thread,
+            "input": [{"type": "text", "text": text, "text_elements": []}],
+        });
+        if let Some(model) = &self.spec.model {
+            params["model"] = model.clone().into();
+        }
+        if let Some(effort) = &self.spec.effort {
+            params["effort"] = effort.clone().into();
+        }
+        params
+    }
+
     fn codex_turn(&mut self, text: &str) -> Result<(), String> {
         let thread = self
             .session_id
@@ -349,10 +367,7 @@ impl AgentPane {
         self.codex_call(
             Call::Turn,
             "turn/start",
-            json!({
-                "threadId": thread,
-                "input": [{"type": "text", "text": text, "text_elements": []}],
-            }),
+            self.codex_turn_params(thread, text),
         )
     }
 
@@ -1155,6 +1170,7 @@ mod tests {
             cwd: None,
             env: Vec::new(),
             model: None,
+            effort: None,
             permission_mode: "default".into(),
             chosen_mode: false,
             project_settings: true,

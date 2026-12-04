@@ -412,6 +412,14 @@ impl Store {
         self.check("saving a permission mode", result);
     }
 
+    pub fn set_model(&mut self, agent: &str, model: Option<&str>) {
+        let result = self.db.execute(
+            "UPDATE agents SET model = ?2 WHERE id = ?1",
+            params![agent, model],
+        );
+        self.check("saving a model", result);
+    }
+
     pub fn set_limit(&mut self, agent: &str, limit: Option<&str>) {
         let result = self.db.execute(
             "UPDATE agents SET parked_limit = ?2 WHERE id = ?1",
@@ -688,6 +696,7 @@ impl Store {
                             cwd: row.get::<_, Option<String>>(4)?.map(PathBuf::from),
                             env: Vec::new(),
                             model: row.get(5)?,
+                            effort: None,
                             permission_mode: row.get(6)?,
                             chosen_mode: false,
                             project_settings: false,
@@ -900,6 +909,7 @@ mod tests {
             cwd: Some("/tmp".into()),
             env: vec![("SECRET".into(), "x".into())],
             model: Some("haiku".into()),
+            effort: None,
             permission_mode: "default".into(),
             chosen_mode: false,
             project_settings: false,

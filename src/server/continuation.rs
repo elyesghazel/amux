@@ -319,6 +319,7 @@ mod tests {
                 cwd: Some(cmd.cwd.unwrap_or_else(|| h.dir.clone())),
                 cwd_from: None,
                 model: None,
+                effort: None,
                 prompt: cmd.prompt.map(String::from),
                 area: Area {
                     width: 120,
@@ -876,6 +877,7 @@ mod tests {
                     cwd: Some(h.dir.clone()),
                     cwd_from: None,
                     model: None,
+                    effort: None,
                     prompt: Some("go on in codex".into()),
                     area: Area {
                         width: 120,

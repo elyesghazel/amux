@@ -128,6 +128,32 @@ fn validate_model(model: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// Reasoning effort levels each provider takes (#77): Claude's `--effort`,
+/// Codex's per-turn `effort`.
+pub const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+pub const CODEX_EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh"];
+
+pub fn provider_efforts(provider: &str) -> &'static [&'static str] {
+    match provider {
+        "codex" => CODEX_EFFORTS,
+        "claude" => CLAUDE_EFFORTS,
+        _ => &[],
+    }
+}
+
+/// An effort is one of the provider's own levels, nothing else: it becomes
+/// an argument or a protocol field.
+pub fn validate_effort(provider: &str, effort: Option<&str>) -> Result<(), String> {
+    match effort {
+        Some(e) if !provider_efforts(provider).contains(&e) => Err(format!(
+            "{provider} agents have no reasoning effort '{}' (only {})",
+            plain(e),
+            provider_efforts(provider).join(", ")
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// One line of agent output, parsed on the reader thread.
 pub enum Line {
     Json(Value),
@@ -146,6 +172,9 @@ pub struct AgentSpec {
     /// The preset's extra environment.
     pub env: Vec<(String, String)>,
     pub model: Option<String>,
+    /// Reasoning effort picked in a client (#77); `None` is the provider's
+    /// default. Never stored: a restored agent starts at its default.
+    pub effort: Option<String>,
     pub permission_mode: String,
     /// The mode was chosen in a client (full scope, outside every pane), not
     /// taken from a preset: only then may it be `auto` or `bypassPermissions`.
@@ -233,7 +262,8 @@ impl AgentSpec {
                 CLAUDE_MODES.join(", ")
             ));
         }
-        validate_model(self.model.as_deref())
+        validate_model(self.model.as_deref())?;
+        validate_effort(&self.provider, self.effort.as_deref())
     }
 
     /// The full command line. `--permission-prompt-tool stdio` is always there:
@@ -267,6 +297,10 @@ impl AgentSpec {
         if let Some(model) = &self.model {
             argv.push("--model".into());
             argv.push(model.clone());
+        }
+        if let Some(effort) = &self.effort {
+            argv.push("--effort".into());
+            argv.push(effort.clone());
         }
         // One argument with `=`: an id can never be read as another flag.
         if let Some(session) = resume.filter(|s| valid_session_id(s)) {
@@ -1344,6 +1378,7 @@ impl AgentPane {
             provider: self.spec.provider.clone(),
             session_id: self.session_id.clone(),
             model: self.model.clone().or_else(|| self.spec.model.clone()),
+            effort: self.spec.effort.clone(),
             permission_mode: self.spec.permission_mode.clone(),
             last_event: self.last_id,
             untrusted: !self.spec.project_settings,
@@ -2035,6 +2070,7 @@ mod tests {
             cwd: None,
             env: Vec::new(),
             model: Some("haiku".into()),
+            effort: None,
             permission_mode: "default".into(),
             chosen_mode: false,
             project_settings: false,
@@ -2218,6 +2254,7 @@ mod tests {
             cwd: None,
             env: Vec::new(),
             model: None,
+            effort: None,
             permission_mode: "default".into(),
             chosen_mode: false,
             project_settings: false,
@@ -2291,6 +2328,7 @@ mod tests {
                 cwd: None,
                 env: Vec::new(),
                 model: None,
+                effort: None,
                 permission_mode: "default".into(),
                 chosen_mode: false,
                 project_settings: false,

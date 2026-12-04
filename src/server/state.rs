@@ -455,6 +455,7 @@ impl Server {
             command,
             Command::NewAgent { .. }
                 | Command::AgentSetMode { .. }
+                | Command::AgentSetModel { .. }
                 | Command::AgentAnswer { .. }
                 | Command::TrustFolder { .. }
                 | Command::AgentHandoff { .. }
@@ -566,6 +567,7 @@ impl Server {
                 cwd,
                 cwd_from,
                 model,
+                effort,
                 prompt,
                 area,
                 permission_mode,
@@ -582,6 +584,7 @@ impl Server {
                 }
                 let cwd = cwd.or_else(|| self.pane_cwd(cwd_from));
                 let (name, mut spec) = self.resolve_agent(provider, preset, cwd, model)?;
+                spec.effort = effort.filter(|e| !e.is_empty());
                 if let Some(mode) = permission_mode.filter(|m| *m != spec.permission_mode) {
                     spec.choose_mode(&mode, confirm_bypass)?;
                 }
@@ -649,6 +652,11 @@ impl Server {
                 mode,
                 confirm_bypass,
             } => self.agent_set_mode(pane, &mode, confirm_bypass)?,
+            Command::AgentSetModel {
+                pane,
+                model,
+                effort,
+            } => self.agent_set_model(pane, model, effort)?,
             Command::AgentHandoff { pane, provider } => {
                 self.agent_handoff(pane, &provider, false)?
             }

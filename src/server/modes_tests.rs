@@ -34,6 +34,7 @@ fn new_agent(mode: Option<&str>, confirm: bool, h: &Harness) -> Command {
         cwd: Some(h.dir.clone()),
         cwd_from: None,
         model: None,
+        effort: None,
         prompt: None,
         area: Area {
             width: 80,

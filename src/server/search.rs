@@ -869,6 +869,7 @@ mod tests {
             cwd: Some("/tmp".into()),
             env: Vec::new(),
             model: None,
+            effort: None,
             permission_mode: "default".into(),
             chosen_mode: false,
             project_settings: false,

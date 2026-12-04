@@ -591,6 +591,7 @@ mod tests {
                     cwd: Some(cwd),
                     cwd_from: None,
                     model: None,
+                    effort: None,
                     prompt: Some("limit".into()),
                     area: Area {
                         width: 80,

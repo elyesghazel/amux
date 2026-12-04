@@ -62,6 +62,7 @@ impl Server {
             cwd,
             env: preset.env.clone().into_iter().collect(),
             model: model.or_else(|| preset.model.clone()),
+            effort: None,
             permission_mode: preset
                 .permission_mode
                 .clone()
@@ -221,6 +222,59 @@ impl Server {
             vec![json!({"kind": "mode", "from": from, "to": mode})],
         );
         if relaunch {
+            self.agent_mut(pane)?.kill();
+            self.ensure_running(pane)?;
+        }
+        self.publish_state();
+        Ok(())
+    }
+
+    /// Switch agent pane `pane` to `model` and `effort` (#77); `None` is the
+    /// provider's default. The caller made sure the client is full scope and
+    /// outside every pane. Codex takes both with each `turn/start`, so the
+    /// next turn uses them. Claude reads them at launch: an idle agent
+    /// restarts at once, resuming its session, and a busy one when its turn
+    /// ends, so the next turn runs on them either way.
+    pub fn agent_set_model(
+        &mut self,
+        pane: PaneId,
+        model: Option<String>,
+        effort: Option<String>,
+    ) -> Result<(), String> {
+        let model = model.filter(|m| !m.is_empty());
+        let effort = effort.filter(|e| !e.is_empty());
+        let agent = self.active_agent_mut(pane)?;
+        if agent.spec.model == model && agent.spec.effort == effort {
+            return Ok(());
+        }
+        let mut spec = agent.spec.clone();
+        spec.model = model;
+        spec.effort = effort;
+        spec.validate()?;
+        let claude = spec.provider != "codex";
+        let running = agent.running();
+        let idle = !agent.busy && agent.pending.is_empty();
+        let event = json!({
+            "kind": "model",
+            "from": agent.spec.model,
+            "to": spec.model,
+            "from_effort": agent.spec.effort,
+            "effort": spec.effort,
+        });
+        agent.spec = spec;
+        // The reported model belongs to the old process.
+        agent.model = None;
+        let relaunch_now = claude && running && idle;
+        if claude && running && !idle {
+            agent.relaunch = true;
+        }
+        let id = agent.id.clone();
+        let model = agent.spec.model.clone();
+        if let Some(store) = self.store.as_mut() {
+            store.set_model(&id, model.as_deref());
+        }
+        self.agent_emit(pane, vec![event]);
+        if relaunch_now {
             self.agent_mut(pane)?.kill();
             self.ensure_running(pane)?;
         }
@@ -1691,6 +1745,7 @@ pub(super) mod tests {
                         cwd: Some(cwd),
                         cwd_from: None,
                         model: None,
+                        effort: None,
                         prompt: prompt.map(String::from),
                         area: Area {
                             width: 80,
@@ -2652,6 +2707,7 @@ pub(super) mod tests {
             cwd: None,
             cwd_from: None,
             model: None,
+            effort: None,
             prompt: None,
             area: Area {
                 width: 80,
@@ -3097,6 +3153,7 @@ pub(super) mod tests {
                 cwd,
                 cwd_from: None,
                 model: None,
+                effort: None,
                 prompt: None,
                 area: Area {
                     width: 80,

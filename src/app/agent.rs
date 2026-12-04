@@ -580,6 +580,7 @@ impl App {
             cwd: (!folder.is_empty()).then(|| folder.into()),
             cwd_from: None,
             model: h.model.clone(),
+            effort: None,
             prompt: Some(prompt),
             area: self.main_area.into(),
             permission_mode: Some(h.mode.clone()),
