@@ -491,6 +491,9 @@ fn colour_depths_stay_readable() {
             Depth::Ansi256,
             (|c: Color| !matches!(c, Color::Rgb(..))) as fn(Color) -> bool,
         ),
+        (Depth::Ansi16, |c: Color| {
+            !matches!(c, Color::Rgb(..) | Color::Indexed(_))
+        }),
         (Depth::None, |c: Color| c == Color::Reset),
     ] {
         let (mut a, _) = asking(depth, 1);
