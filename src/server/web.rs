@@ -562,6 +562,71 @@ mod tests {
         assert!(policy.contains("script-src 'self';"));
     }
 
+    /// The home screen icons (#103): index.html links the full-bleed Apple
+    /// icon, the manifest lists PNGs (iOS and older Android ignore SVG) plus a
+    /// maskable one, every listed file exists, and the colours are the v2
+    /// canvas and chrome.
+    #[test]
+    fn home_screen_icons_are_listed_and_present() {
+        let public = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web/public");
+        let index = std::fs::read_to_string(public.join("../index.html")).unwrap();
+        assert!(index.contains(r#"<link rel="apple-touch-icon" href="/apple-touch-icon.png" />"#));
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(public.join("manifest.webmanifest")).unwrap())
+                .unwrap();
+        assert_eq!(manifest["background_color"], "#0f0f10");
+        assert_eq!(manifest["theme_color"], "#141415");
+        let icons = manifest["icons"].as_array().unwrap();
+        let png = |size: &str, purpose: &str| {
+            icons.iter().any(|icon| {
+                icon["type"] == "image/png" && icon["sizes"] == size && icon["purpose"] == purpose
+            })
+        };
+        assert!(png("192x192", "any") && png("512x512", "any") && png("512x512", "maskable"));
+        let mut files: Vec<&str> = icons.iter().map(|i| i["src"].as_str().unwrap()).collect();
+        files.push("/apple-touch-icon.png");
+        for src in files {
+            let data = std::fs::read(public.join(src.trim_start_matches('/'))).unwrap();
+            if src.ends_with(".png") {
+                assert_eq!(&data[..8], b"\x89PNG\r\n\x1a\n", "{src}");
+                assert_eq!(content_type(src), "image/png");
+            }
+        }
+    }
+
+    /// With the web client built, the icons are served like any static file.
+    #[cfg(perch_web)]
+    #[test]
+    fn home_screen_icons_are_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let remote = Remote::open(
+            &crate::config::ServerConfig::default(),
+            &dir.path().join("devices.toml"),
+        )
+        .unwrap();
+        remote
+            .set_listener(Some(("127.0.0.1:7878".parse().unwrap(), None)))
+            .unwrap();
+        for (path, kind) in [
+            ("/apple-touch-icon.png", "image/png"),
+            ("/icon-192.png", "image/png"),
+            ("/icon-512.png", "image/png"),
+            ("/icon-maskable-512.png", "image/png"),
+            ("/manifest.webmanifest", "application/manifest+json"),
+        ] {
+            let head = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:7878\r\n\r\n");
+            let response = String::from_utf8_lossy(&respond(&head, &remote)).into_owned();
+            assert!(
+                response.starts_with("HTTP/1.1 200"),
+                "{path}: {response:.80}"
+            );
+            assert!(
+                response.contains(&format!("Content-Type: {kind}")),
+                "{path}"
+            );
+        }
+    }
+
     #[test]
     fn index_is_always_embedded() {
         let index = Bundle::get("index.html").expect("index.html embedded");

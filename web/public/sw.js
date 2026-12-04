@@ -18,7 +18,7 @@ self.addEventListener("push", (event) => {
   event.waitUntil(
     self.registration.showNotification(title, {
       body,
-      icon: "/favicon.svg",
+      icon: "/icon-192.png",
       tag: pane === null ? "perch" : `perch-pane-${pane}`,
       data: { pane },
     }),
