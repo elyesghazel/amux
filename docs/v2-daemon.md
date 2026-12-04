@@ -454,15 +454,17 @@ only that agent.
   `room_user{text, to}` and, for each turn a room started, `room_reply{from, agent, text, is_error}`; its own
   agent is not prompted and does not see them. A busy member refuses the whole message.
   - Handing over: a reply line that starts with `@handle` (outside code fences) sends that reply to the
-    member, marked as another agent's message. This also holds for a reply of the thread's own agent to a
+    member, inside `<agent-message id="…">` marks with a fresh nonce, as another agent's message (at most 4
+    handles per reply). This also holds for a reply of the thread's own agent to a
     prompt a client outside every pane sent while the thread has members.
   - Threat: agent output is untrusted and now becomes a prompt, which opens #34's "profiles take input from
     outside panes only" for text the user's room produced. Limits: only to profiles the user has mentioned in
-    that thread and that are still open, never to one in Auto or Bypass, never to a busy or archived one, and
+    that thread and that are still open, never to one in Auto, Bypass or `acceptEdits`, never to a busy or archived one, and
     at most `[agents] room_turns` (default 4, max 20, 0 off) times between two user messages. The count and
     the mark on a running turn are memory only; any other prompt to a participant (a pane, `perch send`,
-    a schedule, an automatic resume), an interrupt, a restart of the process or of the daemon ends them.
-    A member in `acceptEdits` can edit files on such a message without asking. An injected agent can still
+    a schedule, an automatic resume), an interrupt, a restart or provider switch of the process or of the daemon
+    ends them, including turns of other members still running. The web composer sends to profiles only a message
+    with a line that starts with `@handle`. An injected agent can still
     spend the allowed turns and put text in front of another member, whose own permission prompts apply.
 - Config: a preset with `agent = "claude"` (plus optional `model`, `permission_mode`) starts an agent pane
   wherever a preset is used (`new_workspace`, `split`, `perch spawn --preset`). The default config has
