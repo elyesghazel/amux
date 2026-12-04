@@ -6098,3 +6098,10 @@ input[type="radio"] {
   width: 100%;
   border-left: 0;
 }
+.dp-dir {
+  color: var(--text-3);
+  font-size: 0.6875rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

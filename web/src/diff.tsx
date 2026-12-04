@@ -191,14 +191,17 @@ export function DiffPanel({
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [commenting, setCommenting] = useState<Commenting | null>(null);
   const seq = useRef(0);
 
   const load = useCallback(async () => {
     const id = ++seq.current;
+    setLoading(true);
     const result = ok(await request({ op: "workspace_diff", ws }));
     if (id !== seq.current) return;
+    setLoading(false);
     if (!result.ok) {
       setError(result.error ?? "no diff");
       setDiff(null);
@@ -262,7 +265,7 @@ export function DiffPanel({
           </span>
         )}
         <span className="spacer" />
-        <button type="button" className="icon-btn" aria-label="Refresh" disabled={!live || busy} onClick={() => void load()}>
+        <button type="button" className="icon-btn" aria-label="Refresh" disabled={!live || busy || loading} onClick={() => void load()}>
           <Icon name="refresh" />
         </button>
         <button type="button" className="icon-btn" aria-label="Close diff" onClick={onClose}>
@@ -270,6 +273,12 @@ export function DiffPanel({
         </button>
       </div>
       <div className="sp-b">
+        {diff?.dir && (
+          <p className="dp-dir" title={diff.dir}>
+            <span className="mono">{diff.dir}</span>
+            {!diff.trusted && <span> · not trusted in perch</span>}
+          </p>
+        )}
         {error && <p className="dp-err">{error}</p>}
         {note && (
           <p className="dp-note" onClick={() => setNote(null)}>
