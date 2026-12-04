@@ -39,6 +39,8 @@ interface PhoneProps {
   overview: ReactNode;
   schedules: ReactNode;
   search: ReactNode;
+  /** The open diff panel (#41), shown over the terminal. */
+  diff?: ReactNode;
   onPalette(): void;
   banners: ReactNode;
   footer: ReactNode;
@@ -142,7 +144,8 @@ export function Phone(props: PhoneProps) {
         </div>
       )}
 
-      {view === "term" && (
+      {view === "term" && props.diff}
+      {view === "term" && !props.diff && (
         <div className="phone-term">
           {current ? (
             <>

@@ -6093,3 +6093,8 @@ input[type="radio"] {
     border-left: 0;
   }
 }
+.phone .sp-panel {
+  flex: 1;
+  width: 100%;
+  border-left: 0;
+}

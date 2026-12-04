@@ -998,7 +998,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
             label: diffOpen ? "Close diff" : "Open diff",
             hint: "changes, stage or revert hunks, comment",
             run: () => {
-              setDeskView("panes");
+              show("panes");
               setDiffOpen(!diffOpen);
             },
           },
@@ -1272,6 +1272,9 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
       )}
     </Schedules>
   );
+  const diffPanel = (ws: number) => (
+    <DiffPanel ws={ws} live={live} request={request} onClose={() => setDiffOpen(false)} />
+  );
   const search = <SearchView projects={projects} live={live} request={request} onJump={jump} />;
 
   const banners = (
@@ -1348,6 +1351,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
           overview={overview}
           schedules={schedulesView}
           search={search}
+          diff={canDiff && diffOpen && workspace ? diffPanel(workspace.id) : undefined}
           onPalette={() => setDialog("palette")}
           banners={banners}
           footer={footer}
@@ -1526,9 +1530,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
                   />
                 )}
               </DictationShown.Provider>
-              {canDiff && diffOpen && workspace && (
-                <DiffPanel ws={workspace.id} live={live} request={request} onClose={() => setDiffOpen(false)} />
-              )}
+              {canDiff && diffOpen && workspace && diffPanel(workspace.id)}
             </div>
             {(deskView === "home" || (deskView === "panes" && !workspace && live)) && (
               <Home
