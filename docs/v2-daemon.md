@@ -1022,7 +1022,8 @@ The TUI keeps working after each step.
    the page and never supplies an update URL. Signed desktop packages check their compiled-in feed
    at startup and, from an upgrade page, on request. The shell checks over HTTPS off the window
    thread, asks with a native dialog, and verifies the artifact and signed version with the
-   compiled-in key before installing. The remote page has no updater or dialog capability.
+   compiled-in key before installing. The HTTPS client caps the manifest at 256 KiB and the
+   installer at 256 MiB while reading. The remote page has no updater or dialog capability.
    Check: the Windows laptop pairs and attaches to the VPS.
 
 ## 7. Risks
