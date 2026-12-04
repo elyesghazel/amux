@@ -264,6 +264,8 @@ pub struct App {
     pub logs: HashMap<PaneId, crate::chat::AgentLog>,
     pub chats: HashMap<PaneId, crate::chat::ChatUi>,
     agent_subs: HashSet<PaneId>,
+    /// Panes the daemon refused to replay: not asked again until a reconnect.
+    agent_refused: HashSet<PaneId>,
     /// The daemon's environment name, from its welcome.
     pub env: String,
     pub home: HomeDraft,
@@ -316,6 +318,7 @@ impl App {
             logs: HashMap::new(),
             chats: HashMap::new(),
             agent_subs: HashSet::new(),
+            agent_refused: HashSet::new(),
             env: String::new(),
             home: HomeDraft::default(),
             home_shown: false,
@@ -924,6 +927,7 @@ impl App {
             ServerMsg::AgentRefused { panes, message } => {
                 for p in panes {
                     self.agent_subs.remove(&p);
+                    self.agent_refused.insert(p);
                 }
                 self.flash(message, true);
             }

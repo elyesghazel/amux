@@ -118,10 +118,13 @@ impl App {
     /// Ask for the events of agent panes this client doesn't follow yet (or
     /// all of them again after a reconnect), from what it already has.
     pub(super) fn subscribe_agents(&mut self, all: bool) {
+        if all {
+            self.agent_refused.clear();
+        }
         let mut cursors = vec![];
         for (id, p) in &self.views {
             let Some(a) = &p.meta.agent else { continue };
-            if !all && self.agent_subs.contains(id) {
+            if !all && (self.agent_subs.contains(id) || self.agent_refused.contains(id)) {
                 continue;
             }
             let log = self.logs.get(id).filter(|l| l.agent == a.id);
@@ -134,6 +137,7 @@ impl App {
         self.logs.retain(|id, _| self.views.contains_key(id));
         self.chats.retain(|id, _| self.views.contains_key(id));
         self.agent_subs.retain(|id| self.views.contains_key(id));
+        self.agent_refused.retain(|id| self.views.contains_key(id));
         if !cursors.is_empty() {
             cursors.sort_by_key(|c| c.id);
             self.agent_subs.extend(cursors.iter().map(|c| c.id));
