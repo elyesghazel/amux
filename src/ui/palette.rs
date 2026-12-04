@@ -37,9 +37,17 @@ fn row(app: &App, label: &str, detail: &str, right: bool, on: bool, width: usize
     if on { line.style(pal.selected()) } else { line }
 }
 
-pub(super) fn draw_palette(f: &mut Frame, app: &App, area: Rect, query: &str, sel: usize) {
+pub(super) fn draw_palette(
+    f: &mut Frame,
+    app: &App,
+    area: Rect,
+    query: &str,
+    sel: usize,
+    picked: Option<crate::app::palette::Pick>,
+) {
     let pal = &app.pal;
     let items = app.palette_items(query);
+    let sel = crate::app::palette::selected(&items, sel, picked);
     let w = area.width.saturating_sub(4).min(72);
     let h = area.height.saturating_sub(4).min(20);
     if w < 20 || h < 6 {

@@ -1089,7 +1089,9 @@ fn draw_overlay(f: &mut Frame, app: &App) {
                 .scroll(((*scroll).min(max), 0));
             f.render_widget(p, r);
         }
-        Overlay::Palette { query, sel } => palette::draw_palette(f, app, area, query, *sel),
+        Overlay::Palette { query, sel, picked } => {
+            palette::draw_palette(f, app, area, query, *sel, *picked)
+        }
         Overlay::Confirm(c) => {
             let text = match c {
                 Confirm::ClosePane(id) => {
@@ -1100,7 +1102,15 @@ fn draw_overlay(f: &mut Frame, app: &App) {
                         .unwrap_or_default();
                     format!("Close '{name}'? Its process is still running.")
                 }
-                Confirm::CloseWorkspace(_) => "Close this workspace and its panes?".to_string(),
+                Confirm::CloseWorkspace(ws) => {
+                    let name = app
+                        .workspaces
+                        .iter()
+                        .position(|w| w.id == *ws)
+                        .map(|i| trunc(&chat_clean(&app.ws_name(i)), 24))
+                        .unwrap_or_default();
+                    format!("Close workspace '{name}' and its panes?")
+                }
                 Confirm::Quit => "Detach from perch?".to_string(),
             };
             let r = popup(area, 52, 5);

@@ -2,7 +2,7 @@
 
 mod agent;
 mod compose;
-mod palette;
+pub(crate) mod palette;
 mod sidebar;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -199,6 +199,8 @@ pub enum Overlay {
     Palette {
         query: String,
         sel: usize,
+        /// The item `sel` showed, so Enter runs it even if the list shifted.
+        picked: Option<crate::app::palette::Pick>,
     },
     /// The permission mode picker (screen 21).
     Mode {
@@ -1435,9 +1437,11 @@ impl App {
             }
             Action::FocusSidebar => self.focus_sidebar(),
             Action::Palette => {
+                let picked = self.palette_items("").first().map(|i| i.pick);
                 self.overlay = Overlay::Palette {
                     query: String::new(),
                     sel: 0,
+                    picked,
                 }
             }
             Action::Help => self.overlay = Overlay::Help { scroll: 0 },
@@ -1603,7 +1607,7 @@ impl App {
             Overlay::Mode { target, sel } => self.mode_key(k, target, sel),
             Overlay::Bypass { target } => self.bypass_key(k, target),
             Overlay::Watch { watch, sel } => self.watch_key(k, watch, sel),
-            Overlay::Palette { query, sel } => self.palette_key(k, query, sel),
+            Overlay::Palette { query, sel, picked } => self.palette_key(k, query, sel, picked),
         };
     }
 

@@ -28,6 +28,13 @@ pub struct PaletteItem {
     pub pick: Pick,
 }
 
+/// Where the selection is: on `picked` if it is still listed, else at `sel`.
+pub fn selected(items: &[PaletteItem], sel: usize, picked: Option<Pick>) -> usize {
+    picked
+        .and_then(|p| items.iter().position(|i| i.pick == p))
+        .unwrap_or(sel)
+}
+
 /// The most the search box holds.
 const MAX_QUERY: usize = 80;
 
@@ -170,8 +177,15 @@ impl App {
             .collect()
     }
 
-    pub(super) fn palette_key(&mut self, k: KeyEvent, mut query: String, sel: usize) -> Overlay {
+    pub(super) fn palette_key(
+        &mut self,
+        k: KeyEvent,
+        mut query: String,
+        sel: usize,
+        picked: Option<Pick>,
+    ) -> Overlay {
         let items = self.palette_items(&query);
+        let sel = selected(&items, sel, picked);
         let n = items.len();
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let step = |by: usize| Some(if n == 0 { 0 } else { (sel + by) % n });
@@ -179,7 +193,13 @@ impl App {
             KeyCode::Esc => return Overlay::None,
             KeyCode::Char('k' | 'c') if ctrl => return Overlay::None,
             KeyCode::Enter => {
-                if let Some(item) = items.get(sel) {
+                // Only what was shown as selected: the list may have shifted
+                // (panes, watchers, the focused pane's kind) since the draw.
+                let item = match picked {
+                    Some(p) => items.iter().find(|i| i.pick == p),
+                    None => items.get(sel),
+                };
+                if let Some(item) = item {
                     self.pick(item.pick);
                 }
                 // What was picked may have opened its own overlay.
@@ -199,10 +219,9 @@ impl App {
             }
             _ => None,
         };
-        Overlay::Palette {
-            query,
-            sel: moved.unwrap_or(sel),
-        }
+        let sel = moved.unwrap_or(sel);
+        let picked = self.palette_items(&query).get(sel).map(|i| i.pick);
+        Overlay::Palette { query, sel, picked }
     }
 
     fn pick(&mut self, pick: Pick) {

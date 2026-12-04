@@ -800,6 +800,8 @@ fn ctrl_k_searches_everything() {
         key(&mut a, &sent, KeyCode::Char(c), none);
     }
     key(&mut a, &sent, KeyCode::Enter, none);
+    let shown = text(&render(&mut a, 120, 40));
+    assert!(shown.contains("Close workspace '"), "{shown}");
     let before = commands(&sent).len();
     key(&mut a, &sent, KeyCode::Char('y'), none);
     assert!(matches!(
@@ -810,6 +812,57 @@ fn ctrl_k_searches_everything() {
             ..
         }]
     ));
+}
+
+#[test]
+fn palette_enter_runs_the_item_shown_even_if_the_list_shifts() {
+    let (mut a, sent) = app(Depth::True);
+    let none = KeyModifiers::NONE;
+    state(&mut a, vec![pane(2, "shell", None), pane(3, "logs", None)]);
+    key(&mut a, &sent, KeyCode::Char('b'), KeyModifiers::CONTROL);
+    key(&mut a, &sent, KeyCode::Char('k'), KeyModifiers::CONTROL);
+    for c in "@logs".chars() {
+        key(&mut a, &sent, KeyCode::Char(c), none);
+    }
+    let crate::app::Overlay::Palette { picked, .. } = &a.overlay else {
+        panic!("palette closed");
+    };
+    let want = *picked;
+    assert!(matches!(want, Some(crate::app::palette::Pick::Pane(3))));
+    // A pane opens that also matches and sorts first: Enter must still go to 3.
+    let ws = WorkspaceMeta {
+        id: 1,
+        name: None,
+        root: Node::Split {
+            split: crate::layout::Split::Horizontal,
+            ratio: 0.5,
+            a: Box::new(Node::Leaf(4)),
+            b: Box::new(Node::Split {
+                split: crate::layout::Split::Horizontal,
+                ratio: 0.5,
+                a: Box::new(Node::Leaf(2)),
+                b: Box::new(Node::Leaf(3)),
+            }),
+        },
+        focus: 2,
+        worktree: None,
+    };
+    a.handle_message(ServerMsg::State {
+        rev: 2,
+        workspaces: vec![ws],
+        panes: vec![
+            pane(4, "logs old", None),
+            pane(2, "shell", None),
+            pane(3, "logs", None),
+        ],
+        usage: Vec::new(),
+        clients: 0,
+    });
+    let first = a.palette_items("@logs").first().map(|i| i.pick);
+    assert_ne!(first, want, "the test needs the list to shift");
+    key(&mut a, &sent, KeyCode::Enter, none);
+    assert!(matches!(a.overlay, crate::app::Overlay::None));
+    assert_eq!(a.focused(), Some(3));
 }
 
 #[test]
