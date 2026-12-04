@@ -32,7 +32,7 @@ const SHOW: &str = "shell:show";
 const QUIT: &str = "shell:quit";
 const ENV: &str = "shell:env:";
 
-const RING: [u8; 3] = [0xb3, 0xa7, 0x96];
+const RING: [u8; 3] = [0xa1, 0xa1, 0xa6];
 const AMBER: [u8; 3] = [0xe0, 0xb0, 0x56];
 const ICON: u32 = 32;
 
