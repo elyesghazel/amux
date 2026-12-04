@@ -47,6 +47,8 @@ pub struct Catalog {
     /// An index into `targets`, or why nothing is opened until one is chosen.
     /// The app never picks another environment by itself.
     pub start: Result<usize, String>,
+    /// An explicit pairing URL on the command line can be redeemed at launch.
+    pub pair_on_launch: bool,
 }
 
 pub const USAGE: &str = "usage: perch-desktop [ENV | --url URL]
@@ -64,10 +66,15 @@ pub fn from_args(args: &[String], config_dir: &Path) -> Result<Catalog> {
         [] => {
             let (targets, default) = environments(config_dir)?;
             let start = default_start(&targets, default.as_deref(), config_dir);
-            Ok(Catalog { targets, start })
+            Ok(Catalog {
+                targets,
+                start,
+                pair_on_launch: false,
+            })
         }
         [flag, url] if flag == "--url" => {
             let url = parse_url(url)?;
+            let pair_on_launch = url.fragment().is_some_and(|part| part.starts_with("pair="));
             let host = url.host_str().unwrap_or("perch").to_string();
             // A broken environments file must not stop an explicit URL.
             let mut targets = environments(config_dir).map(|e| e.0).unwrap_or_else(|e| {
@@ -91,6 +98,7 @@ pub fn from_args(args: &[String], config_dir: &Path) -> Result<Catalog> {
             Ok(Catalog {
                 targets,
                 start: Ok(0),
+                pair_on_launch,
             })
         }
         [name] if !name.starts_with('-') => {
@@ -110,6 +118,7 @@ pub fn from_args(args: &[String], config_dir: &Path) -> Result<Catalog> {
             Ok(Catalog {
                 targets,
                 start: Ok(at),
+                pair_on_launch: false,
             })
         }
         _ => bail!("{USAGE}"),
@@ -440,6 +449,32 @@ mod tests {
         let c = from_args(&args, dir.path()).unwrap();
         assert_eq!(names(&c), ["localhost"]);
         assert!(from_args(&[], dir.path()).is_err());
+    }
+
+    #[test]
+    fn only_a_pairing_url_given_on_the_command_line_can_auto_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        let pairing = "http://localhost:9/#pair=ABCD-EFGH";
+        write(
+            dir.path(),
+            &format!("default = \"box\"\n[box]\nurl = \"{pairing}\"\n"),
+        );
+        assert!(!from_args(&[], dir.path()).unwrap().pair_on_launch);
+        assert!(
+            !from_args(&["box".into()], dir.path())
+                .unwrap()
+                .pair_on_launch
+        );
+        assert!(
+            !from_args(&["--url".into(), "http://localhost:9/".into()], dir.path())
+                .unwrap()
+                .pair_on_launch
+        );
+        assert!(
+            from_args(&["--url".into(), pairing.into()], dir.path())
+                .unwrap()
+                .pair_on_launch
+        );
     }
 
     #[test]

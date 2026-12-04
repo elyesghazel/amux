@@ -69,7 +69,12 @@ fn main() {
                 tray: has_tray,
                 granted,
             };
-            shell::start(app.handle(), catalog.start.clone(), offer)?;
+            shell::start(
+                app.handle(),
+                catalog.start.clone(),
+                offer,
+                catalog.pair_on_launch,
+            )?;
             update::check(app.handle(), false);
             Ok(())
         })

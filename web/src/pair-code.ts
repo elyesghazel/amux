@@ -11,6 +11,6 @@ export function cleanCode(raw: string): string {
 }
 
 /** Only a complete, well-formed startup code may be submitted without user input. */
-export function shouldSubmitPairLink(code: string, desktop: boolean): boolean {
-  return desktop && /^[A-HJ-NP-Z2-9]{4}-?[A-HJ-NP-Z2-9]{4}$/i.test(code);
+export function shouldSubmitPairLink(code: string, pairOnLaunch: boolean): boolean {
+  return pairOnLaunch && /^[A-HJ-NP-Z2-9]{4}-?[A-HJ-NP-Z2-9]{4}$/i.test(code);
 }

@@ -173,7 +173,7 @@ interface Shell {
 declare global {
   interface Window {
     /** Set by the desktop app before the page loads: what it can do. */
-    __PERCH_DESKTOP__?: { tray?: boolean; notify?: boolean; environments?: boolean };
+    __PERCH_DESKTOP__?: { tray?: boolean; notify?: boolean; environments?: boolean; pairOnLaunch?: boolean };
     __TAURI_INTERNALS__?: Shell;
   }
 }

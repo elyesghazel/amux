@@ -280,15 +280,20 @@ pub fn is_daemon_window(app: &AppHandle, label: &str) -> bool {
 }
 
 /// Open the app: the start environment, or the page asking for a choice.
-pub fn start(app: &AppHandle, catalog_start: Result<usize, String>, offer: Offer) -> Result<()> {
+pub fn start(
+    app: &AppHandle,
+    catalog_start: Result<usize, String>,
+    offer: Offer,
+    pair_on_launch: bool,
+) -> Result<()> {
     let shell = app.state::<Shell>();
     *shell.offer.lock().unwrap_or_else(|e| e.into_inner()) = offer;
     match catalog_start {
         Ok(at) => {
-            open(app, Content::Page(Page::Connecting(at)), By::User)?;
-            connect(app, at, By::User)?;
+            open(app, Content::Page(Page::Connecting(at)), By::User, false)?;
+            connect(app, at, By::User, pair_on_launch)?;
         }
-        Err(why) => open(app, Content::Page(Page::Choose(why)), By::User)?,
+        Err(why) => open(app, Content::Page(Page::Choose(why)), By::User, false)?,
     }
     Ok(())
 }
@@ -304,7 +309,7 @@ pub fn switch(app: &AppHandle, name: &str, by: By) -> Result<()> {
     }
     let shown = matches!(&shell.state().window, Some((_, Content::Daemon(n))) if *n == at);
     if !shown {
-        return connect(app, at, by);
+        return connect(app, at, by, false);
     }
     // The user picking what is on screen calls off a switch on its way.
     if by == By::User {
@@ -316,7 +321,7 @@ pub fn switch(app: &AppHandle, name: &str, by: By) -> Result<()> {
 }
 
 /// Ask the daemon off the main thread, then show it or say why not.
-fn connect(app: &AppHandle, at: usize, by: By) -> Result<()> {
+fn connect(app: &AppHandle, at: usize, by: By, pair_on_launch: bool) -> Result<()> {
     let shell = app.state::<Shell>();
     let url = shell.targets[at].url.clone().map_err(|e| anyhow!(e))?;
     let wanted = {
@@ -346,7 +351,7 @@ fn connect(app: &AppHandle, at: usize, by: By) -> Result<()> {
                 state.user_pending = false;
             }
             let content = Content::after_probe(at, result);
-            if let Err(e) = open(&handle, content, by) {
+            if let Err(e) = open(&handle, content, by, pair_on_launch) {
                 eprintln!("perch-desktop: can't open a window: {e:#}");
             }
         });
@@ -424,7 +429,7 @@ fn store_id(url: &Url) -> [u8; 16] {
 }
 
 /// Put `content` in a new window and close the one before.
-fn open(app: &AppHandle, content: Content, by: By) -> Result<()> {
+fn open(app: &AppHandle, content: Content, by: By, pair_on_launch: bool) -> Result<()> {
     let shell = app.state::<Shell>();
     let offer = *shell.offer.lock().unwrap_or_else(|e| e.into_inner());
     let (label, before) = {
@@ -442,7 +447,7 @@ fn open(app: &AppHandle, content: Content, by: By) -> Result<()> {
         || old
             .as_ref()
             .is_some_and(|w| w.is_focused().unwrap_or(false));
-    let built = build(app, &shell, &label, &content, offer, focus);
+    let built = build(app, &shell, &label, &content, offer, focus, pair_on_launch);
     let window = match built {
         Ok(window) => window,
         Err(e) => {
@@ -486,6 +491,7 @@ fn build(
     content: &Content,
     offer: Offer,
     focus: bool,
+    pair_on_launch: bool,
 ) -> Result<WebviewWindow> {
     let builder = match content {
         Content::Daemon(at) => {
@@ -499,9 +505,10 @@ fn build(
             let popup_daemon = daemon.clone();
             let daemon_url = daemon.clone();
             let limit = BrowserLimit::new(Duration::from_secs(1));
+            let script = marker(offer, pair_on_launch.then_some(&url));
             let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
                 .title(format!("perch - {}", target.name))
-                .initialization_script(marker(offer))
+                .initialization_script(script)
                 // Only a page that loaded has had the pairing code.
                 .on_page_load(move |window, payload| {
                     if payload.event() == PageLoadEvent::Finished
@@ -589,10 +596,19 @@ fn retry(app: &AppHandle, name: &str) {
 }
 
 /// What the page is told before its own scripts run.
-fn marker(offer: Offer) -> String {
+fn marker(offer: Offer, pairing_url: Option<&Url>) -> String {
+    // The grant belongs to the explicit launch document, even if a redirect
+    // or a subframe loads before the daemon page.
+    let pair_on_launch = pairing_url.map_or_else(
+        || "false".to_owned(),
+        |url| {
+            let url = serde_json::to_string(url.as_str()).expect("serializing a URL string");
+            format!("window === window.top && window.location.href === {url}")
+        },
+    );
     format!(
         "Object.defineProperty(window, '__PERCH_DESKTOP__', \
-         {{ value: Object.freeze({{ tray: {}, notify: {}, environments: true }}) }});",
+         {{ value: Object.freeze({{ tray: {}, notify: {}, environments: true, pairOnLaunch: {pair_on_launch} }}) }});",
         offer.tray && offer.granted,
         notify::SUPPORTED && offer.granted
     )

@@ -59,7 +59,7 @@ export function App() {
     const code = takePairCode();
     return code ? {
       code,
-      autoSubmit: shouldSubmitPairLink(code, window.__PERCH_DESKTOP__?.environments === true),
+      autoSubmit: shouldSubmitPairLink(code, window.__PERCH_DESKTOP__?.pairOnLaunch === true),
     } : null;
   });
   const [name, setName] = useState(defaultLabel);
