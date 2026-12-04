@@ -15,7 +15,7 @@ import { type Dismissal, activity, activityLabel, buildTree, dismissal, inboxIte
 import { Overview } from "./overview";
 import { type ScheduleActions, Schedules } from "./schedules";
 import { Palette, type PaletteItem, PauseAll, Settings } from "./palette";
-import { SETTINGS_SHORTCUT, settingsKey } from "./shortcuts";
+import { SETTINGS_SHORTCUT, canOpenSettings, settingsKey } from "./shortcuts";
 import { SetupWizard, type SetupStep, setupDone } from "./setup";
 import { shouldSubmitPairLink } from "./pair-code";
 import { PairForm, Refused, defaultLabel, takePairCode } from "./pair";
@@ -931,8 +931,9 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
     },
     palette: () => setDialog((d) => (d === "palette" ? null : "palette")),
     settings: () => {
-      if (typeof usageOpen === "object" || (dialog && dialog !== "palette")) return;
-      if (document.querySelector('[aria-modal="true"]:not(.palette)')) return;
+      const usageConfirm = typeof usageOpen === "object";
+      const otherModal = document.querySelector('[aria-modal="true"]:not(.palette)') !== null;
+      if (!canOpenSettings({ dialog, usageConfirm, otherModal })) return;
       setUsageOpen(false);
       setSettingsAt(null);
       setDialog("settings");
