@@ -123,9 +123,13 @@ function notificationPermission(): NotificationPermission | "unsupported" {
 }
 
 
-/** Ctrl+K and the zoom keys, ahead of xterm (capture phase) so a terminal
- * with focus doesn't get them; the browser's own zoom is not touched. */
-function useShortcuts(handlers: { palette(): void; zoom(steps: number): void; zoomReset(): void }) {
+/** App keys run in capture phase, before xterm sees them. */
+function useShortcuts(handlers: {
+  palette(): void;
+  zoom(steps: number): void;
+  zoomReset(): void;
+  desktop(event: KeyboardEvent): boolean;
+}) {
   const ref = useRef(handlers);
   ref.current = handlers;
   useEffect(() => {
@@ -137,10 +141,10 @@ function useShortcuts(handlers: { palette(): void; zoom(steps: number): void; zo
       else if (key === "=" || key === "+") act = () => ref.current.zoom(1);
       else if (key === "-" || key === "_") act = () => ref.current.zoom(-1);
       else if (key === "0") act = ref.current.zoomReset;
-      if (!act) return;
+      if (!act && !ref.current.desktop(event)) return;
       event.preventDefault();
       event.stopPropagation();
-      act();
+      act?.();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -785,7 +789,33 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
     if (phone) setPhoneView(next === "panes" || next === "home" ? "term" : next);
   }
 
+  function askToCloseWorkspace() {
+    if (!workspace) return;
+    setClosingWs(workspace.id);
+    setDialog("close-ws");
+  }
+
   useShortcuts({
+    desktop: (event) => {
+      if (!window.__PERCH_DESKTOP__?.environments || !event.ctrlKey || event.metaKey ||
+          event.getModifierState("AltGraph") || event.isComposing) return false;
+      const key = event.key.toLowerCase();
+      if (key !== "tab" && (event.shiftKey || (key !== "t" && key !== "w"))) return false;
+      if (event.repeat || dialog || usageOpen || !live) return true;
+      if (key === "t") show("home");
+      else if (key === "w") {
+        if (deskView === "panes" && (!phone || phoneView === "term")) askToCloseWorkspace();
+      } else if (workspaces.length) {
+        const direction = event.shiftKey ? -1 : 1;
+        const index = workspaces.findIndex((ws) => ws.id === wsId);
+        const next = index < 0
+          ? (event.shiftKey ? workspaces.length - 1 : 0)
+          : (index + direction + workspaces.length) % workspaces.length;
+        setWsId(workspaces[next].id);
+        show("panes");
+      }
+      return true;
+    },
     palette: () => setDialog((d) => (d === "palette" ? null : "palette")),
     zoom: prefs.zoomBy,
     zoomReset: prefs.zoomReset,
@@ -915,10 +945,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
             label: workspace.worktree ? "Close workspace and worktree" : "Close workspace",
             hint: workspace.worktree ? `keep or remove ${workspace.worktree.branch}` : wsLabel,
             opens: true,
-            run: () => {
-              setClosingWs(workspace.id);
-              setDialog("close-ws");
-            },
+            run: askToCloseWorkspace,
           },
         ]
       : []),
