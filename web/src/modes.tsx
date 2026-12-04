@@ -86,13 +86,15 @@ export interface ModePickerProps {
   below?: boolean;
   /** The folder the agent works in, named in the Bypass confirm. */
   cwd?: string | null;
+  /** Bypass was picked before a folder: the caller asks for one first (#105). */
+  onBypassNeedsFolder?(): void;
   /** Apply the pick; Bypass only reaches this after the confirm. Resolves
    * to an error to show, or null. */
   onPick(mode: string, confirmBypass: boolean): Promise<string | null>;
 }
 
 /** The mode chip and the list it opens (21); Bypass asks first (22). */
-export function ModePicker({ provider, mode, variant, disabled, below, cwd, onPick }: ModePickerProps) {
+export function ModePicker({ provider, mode, variant, disabled, below, cwd, onBypassNeedsFolder, onPick }: ModePickerProps) {
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -119,6 +121,10 @@ export function ModePicker({ provider, mode, variant, disabled, below, cwd, onPi
     setOpen(false);
     if (next === mode) return;
     if (next === BYPASS && !confirmed) {
+      if (!cwd && onBypassNeedsFolder) {
+        onBypassNeedsFolder();
+        return;
+      }
       setConfirming(true);
       return;
     }
@@ -135,7 +141,7 @@ export function ModePicker({ provider, mode, variant, disabled, below, cwd, onPi
         aria-haspopup="listbox"
         aria-expanded={open}
         disabled={disabled}
-        title={`Permission mode: ${modeLabel(provider, mode)}`}
+        title={`Permission mode: ${modeLabel(provider, mode)}${disabled ? ", not while the agent is stopped" : ""}`}
         onClick={() => setOpen(!open)}
       >
         <Icon name={bypass ? "alert" : "shield"} />
@@ -177,7 +183,9 @@ export function ModePicker({ provider, mode, variant, disabled, below, cwd, onPi
                 <Icon name={BYPASS_OPTION.icon} />
                 <span className="pop-t">
                   <span>{BYPASS_OPTION.label}</span>
-                  <span className="faint">{BYPASS_OPTION.note}</span>
+                  <span className="faint">
+                    {!cwd && onBypassNeedsFolder ? "Pick a folder first: Bypass holds for one folder" : BYPASS_OPTION.note}
+                  </span>
                 </span>
                 {bypass && <Icon name="check" className="ok" />}
               </button>

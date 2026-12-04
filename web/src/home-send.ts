@@ -4,8 +4,13 @@ export interface HomeModeChoice {
   cwd: string | null;
 }
 
+/** The mode the next start uses. A safe mode picked before the folder is
+ * kept when a folder is picked (#105); Bypass holds only for the provider
+ * and folder its confirm named. */
 export function modeForHome(choice: HomeModeChoice | null, provider: string, cwd: string | null): string | null {
-  return choice && choice.provider === provider && choice.cwd === cwd ? choice.mode : null;
+  if (!choice || choice.provider !== provider) return null;
+  if (choice.mode === "bypassPermissions") return cwd !== null && choice.cwd === cwd ? choice.mode : null;
+  return choice.mode;
 }
 
 type HomeSendAction =

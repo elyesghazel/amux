@@ -3786,10 +3786,16 @@ button.search-hit:hover {
   white-space: nowrap;
   transition: background-color 140ms var(--ease);
 }
-.chip:not(.is-static):hover,
+.chip:not(.is-static):not(:disabled):hover,
 .chip[aria-expanded="true"] {
   background: var(--hover);
   color: var(--text);
+}
+/* A chip that can't be used yet looks it; its title says why (#105). */
+.chip:disabled,
+button.mode-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .chip .icon {
   width: 0.875rem;
@@ -4589,7 +4595,7 @@ button.search-hit:hover {
 button.mode-chip {
   cursor: pointer;
 }
-button.mode-chip:hover,
+button.mode-chip:not(:disabled):hover,
 button.mode-chip[aria-expanded="true"] {
   background: var(--hover);
   color: var(--text);

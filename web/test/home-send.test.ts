@@ -33,3 +33,13 @@ test("a Bypass choice belongs to the provider and folder shown for confirmation"
   assert.equal(modeForHome(choice, "claude", null), null);
   assert.equal(modeForHome(choice, "codex", "/srv/staging"), null);
 });
+
+test("a safe mode picked before the folder is kept when a folder is picked (#105)", () => {
+  const plan = { mode: "plan", provider: "claude", cwd: null };
+  assert.equal(modeForHome(plan, "claude", null), "plan");
+  assert.equal(modeForHome(plan, "claude", "/srv/project"), "plan");
+  assert.equal(modeForHome(plan, "codex", "/srv/project"), null);
+  // Bypass never holds without the folder its confirm named.
+  assert.equal(modeForHome({ mode: "bypassPermissions", provider: "claude", cwd: null }, "claude", null), null);
+  assert.equal(modeForHome({ mode: "bypassPermissions", provider: "claude", cwd: null }, "claude", "/srv/x"), null);
+});

@@ -53,11 +53,11 @@ export function ModelPicker({ provider, choice, disabled, below, onPick }: Model
         aria-haspopup="listbox"
         aria-expanded={open}
         disabled={disabled}
-        title={`Model and reasoning effort: ${choiceLabel(choice)}`}
+        title={`Model and reasoning effort: ${choiceLabel(choice)}${disabled ? ", not while the agent is stopped" : ""}`}
         onClick={() => setOpen(!open)}
       >
         <Icon name="sliders" />
-        <span className="mono">{choiceLabel(choice)}</span>
+        <span>{choiceLabel(choice)}</span>
         <Icon name="chevDown" className="cv" />
       </button>
       {open && (

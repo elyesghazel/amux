@@ -100,6 +100,8 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Bypass was picked before a folder: the folder list says why it opened.
+  const [bypassWaits, setBypassWaits] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
 
   // A brief can open by itself when it is ready: it takes no focus then, so
@@ -159,10 +161,11 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
     }
   }
 
-  // Bypass was confirmed for one folder: another folder starts over.
+  // A safe mode picked before the folder stays (#105); a Bypass confirmed
+  // for one folder does not carry to another (modeForHome).
   function pickFolder(next: Folder) {
     setError(null);
-    if (next.path !== folder?.path) setModeChoice(null);
+    setBypassWaits(false);
     setFolder(next);
   }
 
@@ -270,8 +273,11 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
               mode={mode ?? "default"}
               variant="chip"
               below
-              disabled={!folder}
               cwd={cwd}
+              onBypassNeedsFolder={() => {
+                setBypassWaits(true);
+                setOpen("folder");
+              }}
               onPick={async (picked) => {
                 setModeChoice({ mode: picked, provider, cwd });
                 return null;
@@ -292,6 +298,11 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
           </div>
           {open === "folder" && (
             <div className="pop home-pop" role="listbox" aria-label="Folders">
+              {bypassWaits && (
+                <p className="pop-f faint" role="status">
+                  Bypass holds for one folder: pick it here, then choose Bypass again.
+                </p>
+              )}
               <form
                 className="pop-in"
                 onSubmit={(e) => {
