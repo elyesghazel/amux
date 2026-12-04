@@ -55,6 +55,8 @@ interface SidebarProps {
   onView(view: DeskView): void;
   onSearch(): void;
   footer: ReactNode;
+  /** The desktop app's environments side by side, instead of the one name. */
+  machines?: ReactNode;
 }
 
 export function Sidebar(props: SidebarProps) {
@@ -65,12 +67,14 @@ export function Sidebar(props: SidebarProps) {
   );
   return (
     <aside className="sidebar">
-      <div className="mx" aria-label="Machine">
-        <span className="mx-m is-on" title={props.live ? `Attached to ${props.env}` : `${props.env}: not connected`}>
-          <span className={`sd ${props.live ? "done" : "needs"}`} />
-          <b>{props.env}</b>
-        </span>
-      </div>
+      {props.machines ?? (
+        <div className="mx" aria-label="Machine">
+          <span className="mx-m is-on" title={props.live ? `Attached to ${props.env}` : `${props.env}: not connected`}>
+            <span className={`sd ${props.live ? "done" : "needs"}`} />
+            <b>{props.env}</b>
+          </span>
+        </div>
+      )}
       <button type="button" className="search" onClick={props.onSearch}>
         <Icon name="search" />
         <span>Search</span>

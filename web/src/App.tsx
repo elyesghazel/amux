@@ -40,6 +40,8 @@ import { Home, type HomeStart } from "./home";
 import { Icon, Logo } from "./icons";
 import { SearchView } from "./search";
 import { type DeskView, Sidebar, shortPath } from "./sidebar";
+import { EnvStatus, Machines, useEnvironments } from "./env-view";
+import { environmentLabel } from "./environments";
 import { type TermEvents, Terminals } from "./terminal";
 import { CloseWorkspace, NewWorktree } from "./worktree";
 
@@ -797,8 +799,14 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
     }
   }
 
+  // The desktop app's environments; the name it gives this one wins over the
+  // daemon's own.
+  const envs = useEnvironments();
+  const shownEnv = envs.list.find((e) => e.current)?.name;
+  const machine = shownEnv ? environmentLabel(shownEnv) : env;
+
   useTray({
-    env,
+    env: machine,
     live,
     items,
     panes,
@@ -1169,7 +1177,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
               perch
             </span>
             <nav className="crumbs" aria-label="Location">
-              <span className="crumb-ws">{deskView === "panes" && project ? project.label : env}</span>
+              <span className="crumb-ws">{deskView === "panes" && project ? project.label : machine}</span>
               <span className="sep">/</span>
               <span className="crumb-cur">{crumb}</span>
             </nav>
@@ -1222,7 +1230,8 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
         </header>
         <div className="body">
           <Sidebar
-            env={env}
+            env={machine}
+            machines={envs.list.length ? <Machines envs={envs} live={status.kind === "live"} /> : undefined}
             live={status.kind === "live"}
             projects={projects}
             items={items}
@@ -1317,10 +1326,14 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
           </section>
         </div>
         <footer className="statusbar">
-          <span className="st-env">
-            <span className={`sd ${status.kind === "live" ? "done" : status.kind === "connecting" ? "working" : "needs"}`} />
-            {env}
-          </span>
+          {envs.list.length ? (
+            <EnvStatus envs={envs} live={status.kind === "live"} />
+          ) : (
+            <span className="st-env">
+              <span className={`sd ${status.kind === "live" ? "done" : status.kind === "connecting" ? "working" : "needs"}`} />
+              {env}
+            </span>
+          )}
           {status.kind !== "live" && <StatusLine status={status} />}
           <span className="spacer" />
           <span title="working">
