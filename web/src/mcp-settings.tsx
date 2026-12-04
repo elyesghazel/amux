@@ -60,9 +60,11 @@ export function McpSettings({
     return failed;
   };
   const toggleSkill = async (name: string, hidden: boolean) => {
+    // Flip at once; a refusal reloads what the daemon has.
+    setSkills((list) => list.map((s) => (s.name === name ? { ...s, hidden } : s)));
     const failed = failure(await request({ op: "skill_set", name, hidden }));
     setError(failed);
-    if (!failed) await load();
+    await load();
   };
 
   return (
