@@ -208,8 +208,8 @@ fn default_start(
     let path = path.display();
     match default {
         None if targets.is_empty() => Err(format!(
-            "There are no environments yet. Add one to {path}, or run \
-             perch-desktop --url https://HOST."
+            "There are no environments yet. Add one below (it is saved to {path}), \
+             or run perch-desktop --url https://HOST."
         )),
         None => Err(format!("There is no `default` in {path}.")),
         Some("local") => Err(format!("The default is `local`: {LOCAL_HELP}.")),
