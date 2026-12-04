@@ -5486,3 +5486,13 @@ button.mode-chip[aria-expanded="true"] {
 .phone .composer > .mode-pick > .chip {
   height: 2.5rem;
 }
+
+/* Settings (40) is as wide as the screen's dialog (740px) so no row wraps
+   at 1280; on a phone it is the full width like every dialog. */
+.dialog.settings:not(.wt-dialog):not(.wizard) {
+  width: min(46.25rem, 100%);
+  max-height: min(38.75rem, 86vh);
+}
+.dialog.settings:not(.wt-dialog):not(.wizard) .set-main {
+  max-height: min(31rem, calc(86vh - 7.5rem));
+}
