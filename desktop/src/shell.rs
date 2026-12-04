@@ -10,6 +10,7 @@
 //! round trip, never a URL) and to switch to a name on it.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -23,7 +24,7 @@ use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBui
 
 use crate::protocol_version::PROTOCOL_VERSION;
 use crate::target::{self, BrowserLimit, Catalog, Target};
-use crate::{health, notify, tray, update};
+use crate::{health, local, notify, tray, update};
 
 /// The scheme of the app's own pages.
 pub const SCHEME: &str = "perch-shell";
@@ -115,6 +116,11 @@ struct State {
     page_switched: Option<Instant>,
     /// The user's own switch is still on its way.
     user_pending: bool,
+    /// The daemon on this computer answered: offered while there are no
+    /// environments (#100).
+    local: Option<Url>,
+    /// Pairing with it or adding an environment is on its way.
+    adding: bool,
 }
 
 /// Who asked for a switch.
@@ -141,6 +147,8 @@ impl State {
 
 pub struct Shell {
     targets: Vec<Target>,
+    /// Where environments.toml and config.toml are.
+    config_dir: PathBuf,
     /// Pairing codes are used once: a window opened again starts without.
     used: Mutex<Vec<bool>>,
     state: Mutex<State>,
@@ -163,10 +171,11 @@ fn unix_now() -> u64 {
 }
 
 impl Shell {
-    pub fn new(targets: Vec<Target>) -> Self {
+    pub fn new(targets: Vec<Target>, config_dir: PathBuf) -> Self {
         Self {
             used: Mutex::new(vec![false; targets.len()]),
             targets,
+            config_dir,
             state: Mutex::default(),
             offer: Mutex::default(),
         }
@@ -293,9 +302,119 @@ pub fn start(
             open(app, Content::Page(Page::Connecting(at)), By::User, false)?;
             connect(app, at, By::User, pair_on_launch)?;
         }
-        Err(why) => open(app, Content::Page(Page::Choose(why)), By::User, false)?,
+        Err(why) => {
+            open(app, Content::Page(Page::Choose(why)), By::User, false)?;
+            look_for_local(app);
+        }
     }
     Ok(())
+}
+
+/// With no environments at all, ask whether a daemon answers on this
+/// computer; the page then offers it. Only a perch daemon (it names its
+/// protocol) counts.
+fn look_for_local(app: &AppHandle) {
+    let shell = app.state::<Shell>();
+    if !local::offers_local(&shell.targets) {
+        return;
+    }
+    let Some(url) = local::local_url(&shell.config_dir) else {
+        return;
+    };
+    let app = app.clone();
+    thread::spawn(move || {
+        let Ok(health::Probe {
+            protocol: Some(_), ..
+        }) = health::probe(&url)
+        else {
+            return;
+        };
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let shell = handle.state::<Shell>();
+            shell.state().local = Some(url);
+            if let Some(window) = window(&handle)
+                && matches!(
+                    &shell.state().window,
+                    Some((_, Content::Page(Page::Choose(_))))
+                )
+                && let Err(e) = window.reload()
+            {
+                eprintln!("perch-desktop: can't show the local daemon: {e}");
+            }
+        });
+    });
+}
+
+/// Whether the app's own page asking for a choice is on screen and nothing is
+/// being added yet; marks the start of an addition.
+fn begin_adding(app: &AppHandle, label: &str) -> bool {
+    let shell = app.state::<Shell>();
+    let mut state = shell.state();
+    let choosing = matches!(
+        &state.window,
+        Some((shown, Content::Page(Page::Choose(_)))) if shown == label
+    );
+    if !choosing || state.adding {
+        return false;
+    }
+    state.adding = true;
+    true
+}
+
+/// The new environment is in the file: start the app again on it.
+fn restart(app: &AppHandle, code: Option<&str>) -> Result<()> {
+    local::relaunch(code)?;
+    app.exit(0);
+    Ok(())
+}
+
+/// Something went wrong while adding: say so on the page.
+fn failed(app: &AppHandle, why: &anyhow::Error) {
+    app.state::<Shell>().state().adding = false;
+    let page = Page::Choose(format!("That didn't work: {why:#}"));
+    if let Err(e) = open(app, Content::Page(page), By::User, false) {
+        eprintln!("perch-desktop: {e:#}");
+    }
+}
+
+/// "Use perch on this computer": a fresh code from the local daemon, the
+/// environment in the file as `default`, and the app again, pairing itself.
+fn use_local(app: &AppHandle, label: &str) {
+    let shell = app.state::<Shell>();
+    let Some(url) = shell.state().local.clone() else {
+        return;
+    };
+    if !local::offers_local(&shell.targets) || !begin_adding(app, label) {
+        return;
+    }
+    let config_dir = shell.config_dir.clone();
+    let app = app.clone();
+    thread::spawn(move || {
+        let result = local::issue_code(&local::perch_binary()).and_then(|code| {
+            local::add_environment(&config_dir, local::LOCAL_ENV, url.as_str())?;
+            Ok(code)
+        });
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Err(e) = result.and_then(|code| restart(&handle, Some(&code))) {
+                failed(&handle, &e);
+            }
+        });
+    });
+}
+
+/// The form on the page: add a remote environment by name and URL.
+fn add_remote(app: &AppHandle, label: &str, name: &str, url: &str) {
+    if !begin_adding(app, label) {
+        return;
+    }
+    let config_dir = app.state::<Shell>().config_dir.clone();
+    let result = local::add_environment(&config_dir, name.trim(), url.trim())
+        .and_then(|()| restart(app, None));
+    if let Err(e) = result {
+        failed(app, &e);
+    }
 }
 
 /// Switch to the environment `name`, if it is one.
@@ -544,6 +663,19 @@ fn build(
                 .title("perch")
                 .on_navigation(move |url| match page_link(url) {
                     Some(Link::Page) => true,
+                    Some(Link::Local) => {
+                        let app = handle.clone();
+                        let label = page_label.clone();
+                        let _ = handle.run_on_main_thread(move || use_local(&app, &label));
+                        false
+                    }
+                    Some(Link::Add { name, url }) => {
+                        let app = handle.clone();
+                        let label = page_label.clone();
+                        let _ = handle
+                            .run_on_main_thread(move || add_remote(&app, &label, &name, &url));
+                        false
+                    }
                     Some(Link::Go(name)) => {
                         // The app's own page, so a click of the user.
                         let app = handle.clone();
@@ -753,18 +885,48 @@ enum Link {
     Page,
     Go(String),
     Update,
+    /// Use the daemon on this computer.
+    Local,
+    /// The form: a remote environment to add.
+    Add {
+        name: String,
+        url: String,
+    },
 }
 
 fn page_link(url: &Url) -> Option<Link> {
     // Windows serves custom schemes as http://<scheme>.localhost.
     let ours = (url.scheme() == SCHEME && url.host_str() == Some("localhost"))
         || (url.scheme() == "http" && url.host_str() == Some("perch-shell.localhost"));
-    if !ours || url.query().is_some() || url.fragment().is_some() {
+    if !ours || url.fragment().is_some() {
+        return None;
+    }
+    if url.path() == "/add" {
+        // The form's GET: exactly a name and a URL, each once.
+        let mut name = None;
+        let mut address = None;
+        for (key, value) in url.query_pairs() {
+            let slot = match key.as_ref() {
+                "name" => &mut name,
+                "url" => &mut address,
+                _ => return None,
+            };
+            if slot.replace(value.into_owned()).is_some() {
+                return None;
+            }
+        }
+        return Some(Link::Add {
+            name: name?,
+            url: address?,
+        });
+    }
+    if url.query().is_some() {
         return None;
     }
     match url.path() {
         "" | "/" => Some(Link::Page),
         "/update" => Some(Link::Update),
+        "/local" => Some(Link::Local),
         path => {
             // Encoded by `link`: a name may hold spaces and brackets (`--url`).
             let hex = path.strip_prefix("/go/")?;
@@ -807,10 +969,16 @@ li{margin:.375rem 0}
 a,.off{display:flex;justify-content:space-between;gap:1rem;padding:.625rem .875rem;border-radius:.625rem;border:1px solid var(--line);background:var(--card);color:var(--text);text-decoration:none}
 a:hover,a:focus-visible{border-color:var(--need)}
 .off{opacity:.6}
-span{color:var(--dim);overflow-wrap:anywhere}";
+span{color:var(--dim);overflow-wrap:anywhere}
+form{margin:1.5rem 0 0;display:grid;gap:.5rem}
+h2{font-size:.875rem;margin:0;color:var(--dim);font-weight:600}
+label{display:grid;gap:.25rem;color:var(--dim)}
+input{font:inherit;padding:.5rem .75rem;border-radius:.5rem;border:1px solid var(--line);background:var(--card);color:var(--text)}
+input:focus-visible{outline:none;border-color:var(--need)}
+button{justify-self:start;font:inherit;font-weight:600;padding:.5rem 1rem;border-radius:.5rem;border:0;background:var(--text);color:var(--bg);cursor:pointer}";
 
 /// The app's own page: no script, only links the window turns into switches.
-fn render(targets: &[Target], page: &Page, updates: bool) -> String {
+fn render(targets: &[Target], page: &Page, updates: bool, local: Option<&Url>) -> String {
     let named = |at: usize| escape(&targets[at].name);
     let address = |at: usize| match &targets[at].url {
         Ok(url) => {
@@ -861,6 +1029,13 @@ fn render(targets: &[Target], page: &Page, updates: bool) -> String {
         Page::Choose(_) => None,
     };
     let mut items = String::new();
+    let choosing = matches!(page, Page::Choose(_));
+    if let Some(url) = local.filter(|_| choosing && local::offers_local(targets)) {
+        items.push_str(&format!(
+            "<li><a href=\"/local\"><b>Use perch on this computer</b><span>{}</span></a></li>",
+            escape(url.as_str())
+        ));
+    }
     if updates && matches!(page, Page::Incompatible(_, version) if *version > PROTOCOL_VERSION) {
         items.push_str("<li><a href=\"/update\"><b>Check for desktop updates</b></a></li>");
     }
@@ -890,11 +1065,23 @@ fn render(targets: &[Target], page: &Page, updates: bool) -> String {
         });
     }
     let text: String = text.iter().map(|t| format!("<p>{t}</p>")).collect();
+    // Adds a remote environment to environments.toml; the window turns the
+    // submit into the addition, nothing is sent anywhere.
+    let form = if choosing {
+        "<form action=\"/add\" method=\"get\"><h2>Add an environment</h2>\
+         <label>Name<input name=\"name\" required maxlength=\"64\" \
+         pattern=\"[A-Za-z0-9_\\-]+\" placeholder=\"vps\" autocomplete=\"off\"></label>\
+         <label>Address<input name=\"url\" type=\"url\" required \
+         placeholder=\"https://vps.example.ts.net\" autocomplete=\"off\"></label>\
+         <button type=\"submit\">Add</button></form>"
+    } else {
+        ""
+    };
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <title>perch</title><style>{STYLE}</style></head><body><main>\
-         <h1>{title}</h1>{text}<ul>{items}</ul></main></body></html>"
+         <h1>{title}</h1>{text}<ul>{items}</ul>{form}</main></body></html>"
     )
 }
 
@@ -904,7 +1091,12 @@ pub fn serve(app: &AppHandle, label: &str, request: &Request<Vec<u8>>) -> Respon
         let state = shell.state();
         match &state.window {
             Some((l, Content::Page(page))) if l == label && request.uri().path() == "/" => {
-                Some(render(&shell.targets, page, update::available(app)))
+                Some(render(
+                    &shell.targets,
+                    page,
+                    update::available(app),
+                    state.local.as_ref(),
+                ))
             }
             _ => None,
         }
@@ -1028,10 +1220,13 @@ mod tests {
 
     #[test]
     fn the_list_names_environments_and_never_their_urls() {
-        let shell = Shell::new(vec![
-            target("vps", "https://vps.example.net/#pair=SECRET"),
-            target("bad", "http://10.0.0.1"),
-        ]);
+        let shell = Shell::new(
+            vec![
+                target("vps", "https://vps.example.net/#pair=SECRET"),
+                target("bad", "http://10.0.0.1"),
+            ],
+            PathBuf::new(),
+        );
         shell.state().window = Some(("env-1".into(), Content::Daemon(0)));
         let json = serde_json::to_string(&shell.view(Instant::now())).unwrap();
         for hidden in ["example", "SECRET", "10.0.0.1", "loopback"] {
@@ -1102,6 +1297,65 @@ mod tests {
     }
 
     #[test]
+    fn the_page_links_to_the_local_daemon_and_the_form() {
+        let at = |s: &str| page_link(&s.parse().unwrap());
+        assert_eq!(at("perch-shell://localhost/local"), Some(Link::Local));
+        assert_eq!(at("http://perch-shell.localhost/local"), Some(Link::Local));
+        assert_eq!(at("perch-shell://localhost/local?x=1"), None);
+        assert_eq!(
+            at("perch-shell://localhost/add?name=vps&url=https%3A%2F%2Fvps.example.net"),
+            Some(Link::Add {
+                name: "vps".into(),
+                url: "https://vps.example.net".into()
+            })
+        );
+        assert_eq!(
+            at("http://perch-shell.localhost/add?name=a+b&url=x"),
+            Some(Link::Add {
+                name: "a b".into(),
+                url: "x".into()
+            })
+        );
+        for url in [
+            "perch-shell://localhost/add",
+            "perch-shell://localhost/add?name=vps",
+            "perch-shell://localhost/add?name=a&url=b&name=c",
+            "perch-shell://localhost/add?name=a&url=b&extra=1",
+            "perch-shell://localhost/add?name=a&url=b#x",
+            "https://example.net/add?name=a&url=b",
+            "perch-shell://elsewhere/add?name=a&url=b",
+        ] {
+            assert_eq!(at(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn only_an_empty_choice_offers_this_computer() {
+        let local = target::parse_url("http://127.0.0.1:7878").unwrap();
+        let choose = Page::Choose("There are no environments yet.".into());
+        let html = render(&[], &choose, false, Some(&local));
+        assert!(html.contains("Use perch on this computer"), "{html}");
+        assert!(html.contains("href=\"/local\""));
+        assert!(html.contains("http://127.0.0.1:7878/"));
+        assert!(html.contains("action=\"/add\""));
+        assert!(!html.contains("<script"));
+        // Without an answer from it, only the form.
+        let html = render(&[], &choose, false, None);
+        assert!(!html.contains("/local"));
+        assert!(html.contains("action=\"/add\""));
+        // Never in place of a configured environment, even one that fails.
+        let targets = [target("vps", "https://vps.example.net")];
+        let unreachable = Page::Unreachable(0, "refused".into());
+        let html = render(&targets, &unreachable, false, Some(&local));
+        assert!(!html.contains("/local"));
+        assert!(!html.contains("action=\"/add\""));
+        let no_default = Page::Choose("There is no `default`".into());
+        let html = render(&targets, &no_default, false, Some(&local));
+        assert!(!html.contains("/local"));
+        assert!(html.contains("action=\"/add\""));
+    }
+
+    #[test]
     fn a_mismatch_has_its_own_page_with_retry_and_other_environments() {
         let targets = [
             target("vps", "https://vps.example.net/#pair=SECRET"),
@@ -1118,12 +1372,12 @@ mod tests {
             let Content::Page(page) = Content::after_probe(0, probe) else {
                 panic!("an incompatible daemon got a remote webview");
             };
-            let html = render(&targets, &page, true);
+            let html = render(&targets, &page, true, None);
             assert_eq!(
                 html.contains("Check for desktop updates"),
                 version > PROTOCOL_VERSION
             );
-            assert!(!render(&targets, &page, false).contains("Check for desktop updates"));
+            assert!(!render(&targets, &page, false, None).contains("Check for desktop updates"));
             assert!(html.contains(title));
             assert!(html.contains(&format!("vps uses protocol {version}")));
             assert!(html.contains("Try again"));
@@ -1147,6 +1401,7 @@ mod tests {
             &targets,
             &Page::Unreachable(0, "<script>alert(1)</script>".into()),
             false,
+            None,
         );
         assert!(html.contains("Can't reach vps"));
         assert!(html.contains("Nothing else was opened"));
@@ -1158,6 +1413,7 @@ mod tests {
             &targets,
             &Page::Choose("There is no `default`".into()),
             false,
+            None,
         );
         assert!(choose.contains("Choose an environment"));
     }

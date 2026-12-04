@@ -13,6 +13,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod health;
+mod local;
 mod notify;
 #[path = "../../src/protocol_version.rs"]
 mod protocol_version;
@@ -27,13 +28,26 @@ fn main() {
         println!("{}", target::USAGE);
         return;
     }
-    let catalog = match target::from_args(&args, &target::config_dir()) {
+    // A code handed over by the app itself when it paired with this computer's
+    // daemon (#100). Taken out before any thread starts, so nothing inherits it.
+    let pair_code = std::env::var(local::PAIR_ENV).ok();
+    if pair_code.is_some() {
+        // SAFETY: the process has a single thread at this point.
+        unsafe { std::env::remove_var(local::PAIR_ENV) };
+    }
+    let mut catalog = match target::from_args(&args, &target::config_dir()) {
         Ok(catalog) => catalog,
         Err(e) => {
             eprintln!("perch-desktop: {e:#}");
             std::process::exit(2);
         }
     };
+    if let Some(code) = pair_code
+        && args.is_empty()
+        && !catalog.pair_start_with(&code)
+    {
+        eprintln!("perch-desktop: ignored a pairing code for a non-local environment");
+    }
     if let Err(why) = &catalog.start {
         eprintln!("perch-desktop: {why}");
     }
@@ -42,7 +56,10 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(update::Updater::default())
-        .manage(shell::Shell::new(catalog.targets.clone()))
+        .manage(shell::Shell::new(
+            catalog.targets.clone(),
+            target::config_dir(),
+        ))
         .manage(notify::Notifier::new())
         .register_uri_scheme_protocol(shell::SCHEME, |context, request| {
             shell::serve(context.app_handle(), context.webview_label(), &request)
