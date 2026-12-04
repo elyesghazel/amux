@@ -21,6 +21,7 @@ import { shouldSubmitPairLink } from "./pair-code";
 import { PairForm, Refused, defaultLabel, takePairCode } from "./pair";
 import { Layout, type PaneHost } from "./panes";
 import { parsePorts } from "./ports";
+import { commandsOf, filesOf } from "./completions";
 import { type Key, Phone, type PhoneView, ctrlChar, keyBytes } from "./phone";
 import {
   OUTPUT,
@@ -777,6 +778,18 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
         const result = await request({ op: "pane_ports", pane });
         return "Ok" in result ? parsePorts(result.Ok) : null;
       },
+      commands: features.includes("composer")
+        ? async (pane) => {
+            const result = await request({ op: "agent_commands", pane });
+            return "Ok" in result ? commandsOf(result.Ok) : null;
+          }
+        : undefined,
+      findFiles: features.includes("composer")
+        ? async (pane, query) => {
+            const result = await request({ op: "agent_files", pane, query });
+            return "Ok" in result ? filesOf(result.Ok) : null;
+          }
+        : undefined,
       machine,
     }),
     [agentLogs, live, files, command, request, continueIn, openPane, threads, restore, features, machine],

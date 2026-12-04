@@ -6477,6 +6477,17 @@ input[type="radio"] {
 .phone .queue-actions .icon-btn {
   width: 2.5rem;
   height: 2.5rem;
+/* Slash commands and files in the composer menu (#82). */
+.mention-menu .menu-name {
+  flex: none;
+  font-family: var(--f-mono);
+}
+.mention-menu .menu-path {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--f-mono);
+  font-size: 0.8125rem;
 }
 
 /* Commit, push and PR (#83) */

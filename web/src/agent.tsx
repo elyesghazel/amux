@@ -24,7 +24,9 @@ import { Markdown } from "./md";
 import { type WidgetAnswer, WidgetContext } from "./widget-view";
 import { MemoryCard } from "./memory";
 import { mentionedHandles, type Profile, profileOf } from "./mentions";
-import { MentionMenu, RoomAsk, type RoomHost, RoomReply, RoomStatus, useMentionMenu } from "./rooms";
+import { ComposerMenu, useComposerMenu } from "./composer-menu";
+import type { SlashCommand } from "./completions";
+import { RoomAsk, type RoomHost, RoomReply, RoomStatus } from "./rooms";
 import { BYPASS, ModePicker, modeLabel, nextSafeMode } from "./modes";
 import { ModelPicker } from "./model-picker";
 import { type ModelChoice, choiceLabel, rememberChoice } from "./model-choice";
@@ -226,6 +228,11 @@ export interface AgentHost {
   /** The ports processes in a pane listen on (#47), or null when the
    * daemon didn't list them. */
   ports?: (pane: PaneId) => Promise<PanePorts | null>;
+  /** The agent's slash commands (#82), or null when not listed; undefined
+   * with a daemon that can't. */
+  commands?: (pane: PaneId) => Promise<SlashCommand[] | null>;
+  /** Files in the agent's folder that fit a query (#82). */
+  findFiles?: (pane: PaneId, query: string) => Promise<string[] | null>;
   /** The machine the daemon runs on, as shown to people. */
   machine?: string;
 }
@@ -567,7 +574,15 @@ export function ChatView({
   }, [text, tall]);
   const [dropping, setDropping] = useState(false);
   const canAttach = host.files && host.live;
-  const mentions = useMentionMenu(room, text, caret, (completed, at) => {
+  const sources = useMemo(
+    () => ({
+      room,
+      commands: host.commands && (() => host.commands!(pane)),
+      files: host.findFiles && ((query: string) => host.findFiles!(pane, query)),
+    }),
+    [room, host, pane],
+  );
+  const mentions = useComposerMenu(sources, text, caret, (completed, at) => {
     setText(completed);
     setCaret(at);
     requestAnimationFrame(() => {
@@ -923,7 +938,7 @@ export function ChatView({
       <ContinueBar meta={meta} host={host} />
       <QueueCards agent={agent} live={host.live} act={(action) => host.queue(pane, action)} />
       <form className={tall ? "composer is-tall" : "composer"} onSubmit={send}>
-        <MentionMenu menu={mentions} />
+        <ComposerMenu menu={mentions} />
         <AttachmentList list={attached.list} onRemove={(key) => attached.remove([key])} />
         {host.files && (
           <>

@@ -382,6 +382,8 @@ export type Request =
   | { op: "workspace_pr"; ws: number }
   | { op: "workspace_pr_create"; ws: number; title: string; body?: string; base?: string; draft?: boolean }
   | { op: "pane_ports"; pane: PaneId }
+  | { op: "agent_commands"; pane: PaneId }
+  | { op: "agent_files"; pane: PaneId; query: string }
   | { op: "remote_status" }
   | { op: "remote_set"; enabled: boolean; method?: RemoteMethod; public_url?: string }
   | { op: "setup_status" }

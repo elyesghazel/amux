@@ -1,9 +1,8 @@
-// Rooms (#36): the @ menu of the composer, and the mentioned profiles' part of
-// a thread. Names and replies are untrusted: text only.
+// Rooms (#36): the mentioned profiles' part of a thread. Names and replies
+// are untrusted: text only.
 
-import { useEffect, useRef, useState } from "react";
 import { Markdown } from "./md";
-import { complete, mentionAt, type Profile, suggestions } from "./mentions";
+import type { Profile } from "./mentions";
 import { activity, activityLabel } from "./model";
 import type { PaneId, PaneMeta } from "./protocol";
 import { visible } from "./visible";
@@ -16,89 +15,11 @@ export interface RoomHost {
   members(pane: PaneId): PaneMeta[];
 }
 
-function Avatar({ profile }: { profile: Profile }) {
+export function Avatar({ profile }: { profile: Profile }) {
   return (
     <span className="room-av" aria-hidden="true">
       {visible(profile.avatar || profile.name.slice(0, 1).toUpperCase())}
     </span>
-  );
-}
-
-/** The state of the @ menu for the composer's text and caret. */
-export function useMentionMenu(
-  room: RoomHost | undefined,
-  text: string,
-  caret: number,
-  apply: (text: string, caret: number) => void,
-) {
-  const at = room ? mentionAt(text, caret) : null;
-  const typing = at !== null;
-  const [profiles, setProfiles] = useState<Profile[]>([]);
-  const [picked, setPicked] = useState(0);
-  const [closed, setClosed] = useState<number | null>(null);
-  const roomRef = useRef(room);
-  roomRef.current = room;
-  // Read again each time a name is started, so a new profile shows up.
-  useEffect(() => {
-    if (!typing) {
-      setClosed(null);
-      return;
-    }
-    let current = true;
-    void roomRef.current?.profiles().then((list) => current && setProfiles(list));
-    return () => {
-      current = false;
-    };
-  }, [typing]);
-  useEffect(() => setPicked(0), [at?.query]);
-  const list = at && closed !== at.start ? suggestions(profiles, at.query) : [];
-  // A name typed out in full leaves Enter to send the message.
-  const shown = list.length === 1 && list[0]!.handle === at?.query ? [] : list;
-  const index = Math.min(picked, Math.max(0, shown.length - 1));
-  function accept(profile: Profile) {
-    if (!at) return;
-    const done = complete(text, at.start, caret, profile.handle);
-    apply(done.text, done.caret);
-  }
-  /** True when the menu took the key. */
-  function key(event: React.KeyboardEvent): boolean {
-    if (!shown.length || event.nativeEvent.isComposing) return false;
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      setPicked((index + (event.key === "ArrowDown" ? 1 : shown.length - 1)) % shown.length);
-    } else if ((event.key === "Enter" && !event.shiftKey) || (event.key === "Tab" && !event.shiftKey)) {
-      accept(shown[index]!);
-    } else if (event.key === "Escape") {
-      setClosed(at!.start);
-    } else {
-      return false;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    return true;
-  }
-  return { shown, index, accept, key };
-}
-
-export function MentionMenu({ menu }: { menu: ReturnType<typeof useMentionMenu> }) {
-  if (!menu.shown.length) return null;
-  return (
-    <ul className="mention-menu" role="listbox" aria-label="Agents">
-      {menu.shown.map((profile, i) => (
-        <li key={profile.handle} role="option" aria-selected={i === menu.index}>
-          <button
-            type="button"
-            tabIndex={-1}
-            // The box keeps its focus.
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => menu.accept(profile)}
-          >
-            <Avatar profile={profile} />
-            <span className="strong">@{profile.handle}</span>
-            <span className="faint">{visible(profile.name)}</span>
-          </button>
-        </li>
-      ))}
-    </ul>
   );
 }
 

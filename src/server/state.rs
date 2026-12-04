@@ -749,6 +749,7 @@ impl Server {
                     "usage".into(),
                     "rooms".into(),
                     "threads".into(),
+                    "composer".into(),
                 ],
             },
         );
