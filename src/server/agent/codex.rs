@@ -363,6 +363,11 @@ impl AgentPane {
         Ok(())
     }
 
+    /// A Codex turn was started (not just a prompt queued while it starts).
+    pub(super) fn codex_turn_active(&mut self) -> bool {
+        self.codex().turn_active
+    }
+
     pub(super) fn codex_interrupt(&mut self) -> Result<(), String> {
         let codex = self.codex();
         codex.queued.clear();
@@ -536,6 +541,15 @@ impl AgentPane {
                     "warn",
                     &format!("Codex could not resume thread {old} ({e}); starting a new thread."),
                 ));
+                // A handoff brief written in a new thread would know nothing
+                // (#57): its prompt, the only one queued, is dropped.
+                if self.brief_writing() {
+                    self.codex().queued.clear();
+                    self.busy = false;
+                    self.brief = None;
+                    out.push(json!({"kind": "brief", "state": "failed",
+                        "reason": "Codex could not resume the thread, so it has nothing to brief from"}));
+                }
                 if let Err(e) = self.codex_open_thread() {
                     out.push(notice("error", &e));
                 }

@@ -109,9 +109,35 @@ impl AgentPane {
         })
     }
 
+    /// A provider turn runs (Claude: the agent is busy; Codex: a turn was
+    /// started, not just a prompt queued while it starts).
+    pub fn turn_running(&mut self) -> bool {
+        if self.spec.provider == "codex" {
+            self.busy && self.codex_turn_active()
+        } else {
+            self.busy
+        }
+    }
+
     /// Follow the brief turn through `events`: keep its text, and when the
-    /// turn ends return the `brief` event that ends it (ready, or failed).
+    /// turn ends return the `brief` event that ends it (ready, or failed). A
+    /// turn that stops at a usage limit, or one that never ran (the agent is
+    /// idle again with no turn end), gives no brief.
     pub fn brief_turn(&mut self, events: &[Value]) -> Option<Value> {
+        if !self.brief_writing() {
+            return None;
+        }
+        let failed = if events.iter().any(|e| e["kind"] == "limit") {
+            Some("the agent stopped at a usage limit")
+        } else if !self.busy && !events.iter().any(|e| e["kind"] == "turn_end") {
+            Some("the brief turn ended without a brief")
+        } else {
+            None
+        };
+        if let Some(reason) = failed {
+            self.brief = None;
+            return Some(json!({"kind": "brief", "state": "failed", "reason": reason}));
+        }
         let Some(Brief {
             phase: BriefPhase::Writing { text, stopped },
             ..

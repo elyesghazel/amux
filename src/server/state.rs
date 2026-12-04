@@ -556,13 +556,19 @@ impl Server {
                     _ => self.add_workspace(pane, None, area),
                 };
                 self.own(client, pane);
+                let mut sent = Ok(());
                 if let Some((from, _)) = place {
                     self.continue_link(from, pane);
                     if let Some(text) = prompt.as_deref() {
-                        self.agent_prompt(pane, text)?;
+                        sent = self.agent_prompt(pane, text);
                     }
                 }
+                // The new thread exists and is linked either way: show it,
+                // then say the brief did not go out.
                 self.spawned(pane, wi, true, false);
+                sent.map_err(|e| {
+                    format!("the new thread started, but its brief was not sent: {e}")
+                })?;
             }
             Command::AgentPrompt { pane, text } => {
                 if self.client_in_pane(client) {

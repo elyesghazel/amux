@@ -138,15 +138,26 @@ impl Server {
         Ok(())
     }
 
-    /// Stop pressed during the brief turn: no brief from it.
+    /// Stop pressed during the brief turn: no brief from it. With no turn
+    /// running yet (Codex still starting: its queued brief prompt is gone)
+    /// no turn will end it, so it ends now.
     pub(super) fn brief_stopped(&mut self, pane: PaneId) {
-        if let Ok(agent) = self.agent_mut(pane)
-            && let Some(Brief {
-                phase: BriefPhase::Writing { stopped, .. },
-                ..
-            }) = agent.brief.as_mut()
+        let Ok(agent) = self.agent_mut(pane) else {
+            return;
+        };
+        if let Some(Brief {
+            phase: BriefPhase::Writing { stopped, .. },
+            ..
+        }) = agent.brief.as_mut()
         {
             *stopped = true;
+        }
+        if agent.brief_writing() && !agent.turn_running() {
+            agent.busy = false;
+            agent.brief = None;
+            let events = vec![json!({"kind": "brief", "state": "failed", "reason": "stopped"})];
+            self.agent_emit(pane, events.clone());
+            self.agent_state(pane, &events, true);
         }
     }
 
@@ -272,6 +283,7 @@ mod tests {
         for (name, key, value) in [
             ("fake-brief-tool", "FAKE_BRIEF", "tool"),
             ("fake-brief-slow", "FAKE_BRIEF_DELAY", "1"),
+            ("fake-brief-limit", "FAKE_BRIEF", "limit"),
         ] {
             let mut preset = fake_preset(&log);
             preset.name = name.into();
@@ -542,6 +554,66 @@ mod tests {
         assert_eq!(last["state"], "failed");
         assert_eq!(last["reason"], "stopped");
         assert!(h.server.panes[&pane].meta().agent.unwrap().brief.is_none());
+    }
+
+    #[test]
+    fn a_brief_turn_that_hits_a_limit_gives_no_brief() {
+        let mut h = harness("continue-limit", false);
+        let pane = new_agent(&mut h, 0, fake("fake-brief-limit")).unwrap();
+        brief(&mut h, 0, pane).unwrap();
+        h.pump("the turn", |s| {
+            s.panes[&pane].agent.as_deref().unwrap().brief.is_none()
+        });
+        let last = briefs(&h, pane).pop().unwrap();
+        assert_eq!(last["state"], "failed");
+        assert_eq!(last["reason"], "the agent stopped at a usage limit");
+    }
+
+    #[test]
+    fn stopping_a_brief_codex_has_not_started_ends_it_at_once() {
+        let mut h = harness("continue-codex-stop", false);
+        let pane = h.new_codex(None);
+        // Codex is still starting: the brief prompt waits in its queue.
+        brief(&mut h, 0, pane).unwrap();
+        assert!(agent(&h, pane).brief_writing());
+        h.server
+            .command(0, Command::AgentInterrupt { pane })
+            .unwrap();
+        assert!(agent(&h, pane).brief.is_none(), "no turn would end it");
+        assert!(!agent(&h, pane).busy);
+        assert_eq!(briefs(&h, pane).pop().unwrap()["reason"], "stopped");
+        h.pump("codex ready", |s| {
+            s.panes[&pane]
+                .agent
+                .as_deref()
+                .unwrap()
+                .session_id
+                .is_some()
+        });
+        // Prompts go through again, and the brief prompt never went out.
+        prompt_and_wait(&mut h, pane, "after the stop");
+        assert!(log(&h, "brief").is_empty());
+    }
+
+    #[test]
+    fn an_oversized_brief_starts_nothing_and_keeps_the_brief() {
+        let mut h = harness("continue-prompt-fails", false);
+        let old = new_agent(&mut h, 0, fake("fake-agent")).unwrap();
+        prompt_and_wait(&mut h, old, "the first task");
+        brief(&mut h, 0, old).unwrap();
+        ready(&mut h, old);
+        // An oversized first prompt is refused before anything starts.
+        let panes = h.server.panes.len();
+        let huge: &'static str =
+            Box::leak("x".repeat(super::agent::MAX_PROMPT + 1).into_boxed_str());
+        let cmd = NewAgent {
+            prompt: Some(huge),
+            from: Some(old),
+            ..fake("fake-agent")
+        };
+        assert!(new_agent(&mut h, 0, cmd).is_err());
+        assert_eq!(h.server.panes.len(), panes);
+        assert!(agent(&h, old).brief_ready().is_some());
     }
 
     #[test]

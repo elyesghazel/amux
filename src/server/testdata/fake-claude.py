@@ -8,7 +8,7 @@
 # reports a context of N tokens and "compact" compacts, both in the message
 # shapes of Claude Code 2.1's SDK; perch's handoff brief prompt gets a brief
 # (FAKE_BRIEF=tool asks for a tool first, =html writes markup and a bidi
-# override, =empty writes nothing; FAKE_BRIEF_DELAY waits that many seconds
+# override, =empty writes nothing, =limit hits a usage limit; FAKE_BRIEF_DELAY waits that many seconds
 # before answering); anything else is echoed.
 import json, os, sys, time, uuid
 
@@ -197,6 +197,16 @@ for line in sys.stdin:
                 out({"type": "control_request", "request_id": request_id, "request": {
                     "subtype": "can_use_tool", "tool_name": "Bash", "input": command,
                     "tool_use_id": f"toolu_{count}"}})
+            elif os.environ.get("FAKE_BRIEF") == "limit":
+                # The brief turn runs into a usage limit, reported as text.
+                info = {"status": "rejected", "resetsAt": 1767225600, "rateLimitType": "five_hour"}
+                out({"type": "rate_limit_event", "rate_limit_info": info, "uuid": str(uuid.uuid4()),
+                     "session_id": session})
+                out({"type": "assistant", "session_id": session, "error": "rate_limit",
+                     "api_error": "usage_limit_reached",
+                     "api_error_params": {"rate_limit_info": info},
+                     "message": {"content": [{"type": "text", "text": "You've hit your limit"}]}})
+                finish("You've hit your limit")
             else:
                 brief()
         elif text.startswith("[perch]"):

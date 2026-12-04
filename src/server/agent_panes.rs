@@ -945,7 +945,7 @@ impl Server {
 
     /// Map agent events onto the pane's state and rings, like hooks do for
     /// terminal panes.
-    fn agent_state(&mut self, pane: PaneId, events: &[Value], mut changed: bool) {
+    pub(super) fn agent_state(&mut self, pane: PaneId, events: &[Value], mut changed: bool) {
         let Some(p) = self.panes.get_mut(&pane) else {
             return;
         };
