@@ -911,6 +911,47 @@ The client also caps previews at 1 MiB for HTML or SVG, 32 MiB for raster images
   frames, plug-ins and inline JavaScript. Switching or closing a preview cancels its request
   and releases any object URL or PDF worker.
 
+### Port previews (#47)
+
+A development server a pane's processes listen on opens through the daemon as a Preview tab, at
+`/port/<cap>/<port>/` on the daemon's own listener (no SSH tunnel).
+
+- **Which ports.** `pane_ports{pane}` (full scope, refused inside panes) lists the TCP ports that the
+  pane's first process, its descendants or members of its session listen on, bound to loopback or any
+  address, read from `/proc/net/tcp{,6}` and the processes' sockets like `ss -p`. A listener bound to
+  another specific address, of another user, or outside the pane is never offered and never proxied,
+  so a link can't reach other services of the machine. The client polls every 3 s while the pane is
+  visible.
+- **Isolation.** Agents write the page, so it must not run as the client's origin: every proxied
+  response gets `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups allow-modals
+  allow-downloads` (an opaque origin: no cookies, storage or same-origin access to the daemon, even when
+  opened in its own tab), and the client frames it with the same `sandbox` attribute. The app's CSP
+  allows frames from `/port/` only. `Set-Cookie`, `Clear-Site-Data`, `Strict-Transport-Security`,
+  `Alt-Svc`, `Refresh`, `X-Frame-Options`, `Service-Worker-Allowed` and CORS credentials are dropped,
+  `Access-Control-Allow-Origin: *` (module scripts load from the opaque origin) and
+  `Referrer-Policy: no-referrer` added. Header lines are split at bare LFs and lines with control
+  characters or folding are dropped, so no header can hide behind another.
+- **Credential.** An opaque origin sends no cookies, so the path's `<cap>` (256 random bits per pane,
+  in memory only) is the only credential. Full-scope clients get it from `pane_ports`; the pane gets it
+  as `PERCH_PREVIEW_BASE` (`/port/<cap>/`), so a dev server can serve under its public path, e.g.
+  `npm run dev -- --port "$PORT" --strictPort --base "$PERCH_PREVIEW_BASE$PORT/"`. Revoking a device or
+  turning remote access off gives every pane a new one; dev servers started with the old base need a
+  restart in a new pane. Only the Host allowlist is checked besides; Origin is `null` from the sandbox.
+- **Request.** The upstream gets `Host: localhost:<port>`, `Connection: close` (one request per
+  connection, so every response is rewritten), and no `Cookie`, `Authorization`, `Origin`, `Referer`,
+  forwarding or `Tailscale-*` headers. A WebSocket upgrade (HMR) is tunnelled with
+  `Origin: http://localhost:<port>`. The path goes without the prefix; when that answers 404 or a
+  redirect into the prefix (a server started with the base), a bodyless `GET`/`HEAD` is asked again
+  with the full path and the port is remembered as such. Redirects to the dev server's own origin or
+  absolute paths are kept inside the preview.
+- **Limits.** 64 proxied connections at once; 5 s to connect, 60 s for the response head, 5 min idle
+  for a plain response; WebSockets use TCP keepalive.
+- **Left open.** A process that ends and another that binds the same port in the 2 s the listing is
+  cached is reached (same user, inside or outside the pane). The page can send its own URL (with the
+  capability) anywhere it likes; whoever gets it can reach that pane's ports through the daemon's
+  listener until the pane closes or a device is revoked. A server that builds absolute URLs from
+  `Host` sees `localhost:<port>`.
+
 ### Live previews and inline widgets (#37)
 
 **Live preview.** A `GET`/`HEAD` on `/files/<pane>` also answers an `ETag` built from the file's inode,
