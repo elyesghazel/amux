@@ -5873,3 +5873,223 @@ input[type="radio"] {
 .wzd-url {
   overflow-wrap: anywhere;
 }
+
+/* Workspace diff panel (#41), screen 37 */
+.sp-panel {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: min(36rem, 45%);
+  min-height: 0;
+  background: var(--canvas);
+  border-left: 1px solid var(--line);
+}
+.sp-h {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  height: 2.25rem;
+  flex: none;
+  padding: 0 0.5rem 0 0.875rem;
+  border-bottom: 1px solid var(--line);
+  color: var(--text);
+  font-size: var(--fs-s);
+  font-weight: 500;
+}
+.sp-h .icon {
+  width: 0.875rem;
+  height: 0.875rem;
+  color: var(--text-3);
+}
+.sp-h .mono {
+  font-size: 0.6875rem;
+  font-weight: 400;
+}
+.a-add {
+  color: var(--ok);
+}
+.a-del {
+  color: var(--bad);
+}
+.sp-b {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0.75rem 0.875rem;
+  display: grid;
+  gap: 0.75rem;
+  align-content: start;
+}
+.dp-err,
+.dp-note {
+  padding: 0.5rem 0.625rem;
+  border-radius: var(--r);
+  font-size: var(--fs-s);
+  overflow-wrap: anywhere;
+}
+.dp-err {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+.dp-note {
+  background: var(--raised);
+  color: var(--text-2);
+  cursor: pointer;
+}
+.dp-files {
+  display: grid;
+  gap: 1px;
+}
+.dp-f {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  height: 1.625rem;
+  padding: 0 0.5rem;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-s);
+  color: var(--text-2);
+  text-align: left;
+  min-width: 0;
+}
+.dp-f:hover {
+  background: var(--hover);
+}
+.dp-f.is-on {
+  background: var(--sel);
+  color: var(--text);
+}
+.dp-f .mono {
+  font-size: 0.6875rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dp-st {
+  flex: none;
+  width: 1rem;
+  font-family: var(--f-mono);
+  font-size: 0.625rem;
+  color: var(--text-3);
+  text-align: center;
+}
+.dp-st.added,
+.dp-st.untracked {
+  color: var(--ok);
+}
+.dp-st.deleted,
+.dp-st.conflict {
+  color: var(--bad);
+}
+.dp-file,
+.dp-side {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.dp-side-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--text-3);
+  font-size: 0.6875rem;
+}
+.dp-hunk {
+  border-radius: var(--r);
+  background: var(--inset);
+  box-shadow: inset 0 0 0 1px var(--line);
+  overflow: hidden;
+}
+.dp-hh {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 1.875rem;
+  padding: 0.125rem 0.375rem 0.125rem 0.625rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--raised);
+  color: var(--text-3);
+  font-size: 0.6875rem;
+  flex-wrap: wrap;
+}
+.dp-hh .mono {
+  color: var(--text-2);
+}
+.dp-hh .small-btn {
+  height: 1.375rem;
+  font-size: 0.6875rem;
+  padding: 0 0.5rem;
+}
+.dp-at {
+  font-family: var(--f-mono);
+}
+.dp-l {
+  display: grid;
+  grid-template-columns: 2.125rem 1fr;
+  width: 100%;
+  font-family: var(--f-mono);
+  font-size: 0.6875rem;
+  line-height: 1.75;
+  text-align: left;
+  color: var(--text-2);
+  cursor: text;
+}
+.dp-l .t {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.dp-l .n {
+  padding-right: 0.5rem;
+  text-align: right;
+  color: var(--text-3);
+  opacity: 0.7;
+}
+.dp-l:hover,
+.dp-l.is-on {
+  box-shadow: inset 2px 0 0 var(--focus);
+}
+.dp-l.ad {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.dp-l.dl {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+.dp-l.nl {
+  color: var(--text-3);
+  cursor: default;
+}
+.dp-c {
+  margin: 0.25rem 0.5rem 0.375rem 2.125rem;
+  padding: 0.5rem 0.625rem;
+  border-radius: var(--r);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  display: grid;
+  gap: 0.375rem;
+}
+.dp-c textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 0.375rem 0.5rem;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-sm);
+  background: var(--canvas);
+  font-size: var(--fs-s);
+}
+.dp-c-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.6875rem;
+}
+@media (max-width: 760px) {
+  .layout:has(.sp-panel) > :not(.sp-panel) {
+    display: none;
+  }
+  .sp-panel {
+    width: 100%;
+    border-left: 0;
+  }
+}

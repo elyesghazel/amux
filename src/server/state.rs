@@ -729,6 +729,7 @@ impl Server {
                     "watchers".into(),
                     "files".into(),
                     "worktrees".into(),
+                    "diff".into(),
                     "usage".into(),
                     "rooms".into(),
                     "threads".into(),

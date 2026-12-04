@@ -345,6 +345,9 @@ export type Request =
   | { op: "watcher_decide"; item: number; status: "pending" | "review"; approve: boolean }
   | { op: "watcher_draft"; text: string; cwd?: string }
   | { op: "worktree_info"; pane: PaneId }
+  | { op: "workspace_diff"; ws: number }
+  | { op: "diff_hunk"; ws: number; path: string; action: "stage" | "unstage" | "revert" | "stage_file"; hunk: string }
+  | { op: "diff_comment"; ws: number; path: string; text: string; line?: number; quote?: string; pane?: PaneId }
   | { op: "remote_status" }
   | { op: "remote_set"; enabled: boolean; method?: RemoteMethod; public_url?: string }
   | { op: "setup_status" }

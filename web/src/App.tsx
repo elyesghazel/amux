@@ -50,6 +50,7 @@ import { EnvStatus, Machines, useEnvironments } from "./env-view";
 import { environmentLabel } from "./environments";
 import { type TermEvents, Terminals } from "./terminal";
 import { CloseWorkspace, NewWorktree } from "./worktree";
+import { DiffPanel } from "./diff";
 
 export function App() {
   const [code, setCode] = useState(takePairCode);
@@ -217,6 +218,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
   const pending = useRef(new Map<number, (result: ReplyResult) => void>());
 
   const workspace = workspaces.find((w) => w.id === wsId);
+  const [diffOpen, setDiffOpen] = useState(false);
   const focused =
     workspace && panes.size
       ? (() => {
@@ -958,6 +960,8 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
   if (status.kind === "failed") return <Refused reason={status.reason} onRetry={onRetry} />;
 
   const current = focused !== null ? panes.get(focused) : undefined;
+  /** The diff panel (#41) is for git workspaces. */
+  const canDiff = features.includes("diff") && !!workspace && !!(workspace.worktree || current?.project);
   const wsLabel = projects.flatMap((p) => p.workspaces).find((w) => w.ws.id === wsId)?.label;
 
   const defaultPreset = presets?.default ?? "shell";
@@ -986,6 +990,20 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
       opens: true,
       run: () => void newAgent("codex"),
     },
+    ...(canDiff
+      ? [
+          {
+            id: "diff", icon: "branch" as const,
+            group: "Workspace",
+            label: diffOpen ? "Close diff" : "Open diff",
+            hint: "changes, stage or revert hunks, comment",
+            run: () => {
+              setDeskView("panes");
+              setDiffOpen(!diffOpen);
+            },
+          },
+        ]
+      : []),
     ...(features.includes("worktrees") && current?.project
       ? [
           {
@@ -1460,6 +1478,15 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
                     {shortPath(current.cwd)}
                   </span>
                 )}
+                {canDiff && (
+                  <>
+                    <span className="spacer" />
+                    <button type="button" className="button small-btn" aria-pressed={diffOpen}
+                      onClick={() => setDiffOpen(!diffOpen)}>
+                      {diffOpen ? "Close diff" : "Open diff"}
+                    </button>
+                  </>
+                )}
               </div>
             )}
             {banners}
@@ -1499,6 +1526,9 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
                   />
                 )}
               </DictationShown.Provider>
+              {canDiff && diffOpen && workspace && (
+                <DiffPanel ws={workspace.id} live={live} request={request} onClose={() => setDiffOpen(false)} />
+              )}
             </div>
             {(deskView === "home" || (deskView === "panes" && !workspace && live)) && (
               <Home
