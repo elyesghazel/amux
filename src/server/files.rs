@@ -1023,10 +1023,21 @@ pub(super) fn json_response(status: u16, body: &Value) -> Vec<u8> {
 
 /// The headers of a download: always an attachment of opaque bytes, so no
 /// browser renders what an agent wrote as a page of the app's origin.
-fn download_head(path: &str, length: u64) -> Vec<u8> {
+/// A tag that changes when the file is replaced or written to, so a live
+/// preview (#37) can ask with `HEAD` whether it has to fetch the file again.
+fn version_tag(meta: &fs::Metadata, length: u64) -> String {
+    format!(
+        "\"{:x}-{:x}.{:x}-{length:x}\"",
+        meta.ino(),
+        meta.mtime(),
+        meta.mtime_nsec()
+    )
+}
+
+fn download_head(path: &str, length: u64, tag: &str) -> Vec<u8> {
     format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {length}\r\n\
-         Content-Disposition: {}\r\nX-Content-Type-Options: nosniff\r\n\
+         ETag: {tag}\r\nContent-Disposition: {}\r\nX-Content-Type-Options: nosniff\r\n\
          Content-Security-Policy: default-src 'none'; sandbox; frame-ancestors 'none'\r\n\
          Cross-Origin-Resource-Policy: same-origin\r\nReferrer-Policy: no-referrer\r\n\
          X-Frame-Options: DENY\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
@@ -1231,8 +1242,12 @@ pub fn run(
                 Ok(opened) => opened,
                 Err(refusal) => return refuse_after(conn, refusal),
             };
+            let tag = file
+                .metadata()
+                .map(|meta| version_tag(&meta, length))
+                .unwrap_or_else(|_| "\"0\"".into());
             let mut link = Link::new(conn, &files, alive)?;
-            link.send(&download_head(&path, length))?;
+            link.send(&download_head(&path, length, &tag))?;
             if !head {
                 // Exactly the announced length, even if the file changes.
                 let mut file = file.take(length);

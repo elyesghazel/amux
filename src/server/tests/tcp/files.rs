@@ -172,6 +172,15 @@ fn a_full_device_uploads_and_downloads_as_an_attachment() {
     );
     assert_eq!(response.split_once("\r\n\r\n").unwrap().1, "");
 
+    // The tag stays while the file does and changes when it is written (#37).
+    let tag = header(&response, "etag").unwrap().to_owned();
+    assert!(tag.starts_with('"') && tag.ends_with('"'), "{tag}");
+    let (_, again) = s.fetch("HEAD", &relative, &bearer(&s.token));
+    assert_eq!(header(&again, "etag"), Some(tag.as_str()));
+    std::fs::write(&path, "<p>two</p>").unwrap();
+    let (_, changed) = s.fetch("HEAD", &relative, &bearer(&s.token));
+    assert_ne!(header(&changed, "etag"), Some(tag.as_str()));
+
     // The app's own policy is what it was.
     let (_, app) = get(&s.authority, "GET", "/", &s.authority, "");
     let csp = header(&app, "content-security-policy").unwrap();
