@@ -3461,7 +3461,11 @@ button.search-hit:hover {
   color: color-mix(in srgb, var(--need) 80%, var(--text-2));
 }
 
-/* Usage pill next to Inbox (visual shell; data arrives with #65). */
+/* Usage pill next to Inbox and its popover (05, 05b, #65). */
+.usage {
+  position: relative;
+  display: flex;
+}
 .u-pill {
   display: inline-flex;
   align-items: center;
@@ -3470,22 +3474,197 @@ button.search-hit:hover {
   padding: 0 0.6875rem 0 0.375rem;
   margin-right: 0.25rem;
   border-radius: 0.875rem;
-  background: var(--need-soft);
-  color: var(--need);
+  background: var(--raised);
+  color: var(--text-2);
   font-size: 0.78125rem;
   font-weight: 500;
 }
+.u-pill.is-hot {
+  background: var(--need-soft);
+  color: var(--need);
+}
+.u-pill.is-open {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 55%, transparent);
+}
+.g1,
 .g2 {
   width: 1.125rem;
   height: 1.125rem;
   flex: none;
 }
+.g1 {
+  width: 2rem;
+  height: 2rem;
+}
+.g1 circle,
 .g2 circle {
   fill: none;
   stroke-width: 2.2;
 }
-.g2 .g-t {
-  stroke: color-mix(in srgb, var(--need) 45%, transparent);
+.g-t {
+  stroke: color-mix(in srgb, currentColor 22%, transparent);
+}
+.g-v {
+  stroke: currentColor;
+  stroke-linecap: round;
+}
+.u-pop {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 0.375rem);
+  right: 0;
+  width: 23.25rem;
+  max-width: calc(100vw - 1rem);
+  max-height: calc(100vh - 5rem);
+  overflow-y: auto;
+  padding: 0.375rem;
+  border-radius: 0.75rem;
+  background: var(--float);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  text-align: left;
+}
+.u-pop-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.125rem 0.5rem;
+  padding: 0.5rem 0.625rem 0.375rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.u-pop-h .faint {
+  font-size: 0.6875rem;
+  font-weight: 400;
+}
+.u-p {
+  display: grid;
+  grid-template-columns: 2.125rem minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 0.75rem;
+  padding: 0.625rem;
+  border-radius: 0.5625rem;
+}
+.u-p + .u-p {
+  margin-top: 2px;
+}
+.u-p.is-full {
+  background: var(--need-soft);
+}
+.u-p.is-full > .g1 {
+  color: var(--need);
+}
+.u-pt {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  color: var(--text-3);
+  font-size: 0.71875rem;
+  overflow-wrap: anywhere;
+}
+.u-pt b {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--text);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.u-pt .icon {
+  width: 0.8125rem;
+  height: 0.8125rem;
+}
+.u-amb {
+  color: var(--need);
+}
+.u-n {
+  min-width: 2.5rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.u-free {
+  grid-column: 2 / -1;
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  margin-top: 0.5rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--line);
+}
+.u-free-t {
+  display: grid;
+  flex: 1;
+  gap: 1px;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 0.71875rem;
+  line-height: 1.4;
+}
+.u-free-t b {
+  color: var(--need);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.u-free .button {
+  flex: none;
+}
+.u-conf {
+  margin: 0.5rem 0.25rem 0.25rem;
+  padding: 0.75rem;
+  border-radius: 0.625rem;
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  color: var(--text-2);
+  font-size: 0.75rem;
+}
+.u-conf-h {
+  display: flex;
+  align-items: center;
+  gap: 0.4375rem;
+  color: var(--text);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.u-conf-h .icon,
+.u-conf-b .icon {
+  width: 0.8125rem;
+  height: 0.8125rem;
+}
+.u-conf p {
+  margin: 0.375rem 0 0;
+  line-height: 1.45;
+}
+.u-conf-b {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.375rem;
+  margin-top: 0.625rem;
+}
+.u-pop-f {
+  margin: 0;
+  padding: 0.5rem 0.625rem 0.375rem;
+  color: var(--text-3);
+  font-size: 0.6875rem;
+  line-height: 1.45;
+}
+.u-err {
+  color: var(--bad);
+}
+/* On a phone the pill is its rings, and the popover spans the screen. */
+.phone .u-label {
+  display: none;
+}
+.phone .u-pill {
+  padding: 0 0.375rem;
+}
+.phone .u-pop {
+  position: fixed;
+  top: 3.5rem;
+  right: 0.5rem;
+  left: 0.5rem;
+  width: auto;
 }
 
 /* Composer buttons: the primary is amber. */

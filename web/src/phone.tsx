@@ -30,6 +30,8 @@ interface PhoneProps {
   onWorkspace(ws: number): void;
   home: ReactNode;
   inbox: ReactNode;
+  /** The usage pill (#65), with its popover. */
+  usage?: ReactNode;
   overview: ReactNode;
   schedules: ReactNode;
   search: ReactNode;
@@ -101,6 +103,7 @@ export function Phone(props: PhoneProps) {
           <span className="ph-title">{titles[view]}</span>
           {view === "inbox" && props.items.length > 0 && <span className="count">{props.items.length}</span>}
           <span className="spacer" />
+          {props.usage}
           <span className="ph-env">
             <Logo />
             {props.env}

@@ -4,6 +4,8 @@ import { type AgentHost, AgentLogs, PermissionAnswer } from "./agent";
 import { Connection, type Status } from "./connection";
 import { type ContinueDraft, continueDraft } from "./continuation";
 import { Inbox, type InboxActions } from "./inbox";
+import { Usage, useNow } from "./usage-view";
+import { usageRows } from "./usage";
 import { type Dismissal, activity, activityLabel, buildTree, dismissal, inboxItems, workspaceOf } from "./model";
 import { Overview } from "./overview";
 import { type ScheduleActions, Schedules } from "./schedules";
@@ -29,6 +31,7 @@ import {
   type WorktreeSpec,
   inputFrame,
   leaves,
+  type ProviderUsage,
 } from "./protocol";
 import { usePrefs } from "./prefs";
 import { Home, type HomeStart } from "./home";
@@ -155,6 +158,8 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
   ctrlRef.current = ctrl;
   const [status, setStatus] = useState<Status>({ kind: "connecting" });
   const [env, setEnv] = useState("");
+  const [usage, setUsage] = useState<ProviderUsage[]>([]);
+  const [usageOpen, setUsageOpen] = useState<boolean | { confirm: string }>(false);
   const [files, setFiles] = useState(false);
   const [workspaces, setWorkspaces] = useState<WorkspaceMeta[]>([]);
   const [panes, setPanes] = useState<Map<PaneId, PaneMeta>>(new Map());
@@ -319,6 +324,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
           case "state":
             setWorkspaces(message.workspaces);
             setPanes(new Map(message.panes.map((p) => [p.id, p])));
+            setUsage(message.usage ?? []);
             break;
           case "snapshot_begin":
             terms
@@ -531,6 +537,19 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     [request, command],
   );
   const inbox = <Inbox items={items} live={live} actions={inboxActions} />;
+
+  const now = useNow();
+  const rows = useMemo(() => usageRows(usage, [...panes.values()], now), [usage, panes, now]);
+  // Daemons that report usage say so; older ones get no pill.
+  const usagePill = features.includes("usage") ? (
+    <Usage
+      rows={rows}
+      live={live}
+      open={usageOpen}
+      onOpen={setUsageOpen}
+      onReset={(provider, expect) => command({ op: "usage_reset", provider, expect })}
+    />
+  ) : null;
 
   const rings = [...panes.values()].filter((p) => p.ring).length;
   useEffect(() => {
@@ -1034,6 +1053,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
             />
           }
           inbox={inbox}
+          usage={usagePill}
           overview={overview}
           schedules={schedulesView}
           search={search}
@@ -1107,13 +1127,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
                 <Icon name="plus" />
               </button>
             </div>
-            <span className="u-pill" title="Usage per provider: the 5-hour window and weekly cap arrive with #65">
-              <svg className="g2" viewBox="0 0 20 20" aria-hidden="true">
-                <circle className="g-t" cx="10" cy="10" r="8" />
-                <circle className="g-t" cx="10" cy="10" r="4" />
-              </svg>
-              Usage
-            </span>
+            {usagePill}
             <button
               type="button"
               className="tbtn"

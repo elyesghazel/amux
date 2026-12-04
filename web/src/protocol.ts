@@ -188,7 +188,7 @@ export interface WorktreeSpec {
 
 export type ServerMsg =
   | { t: "welcome"; proto: number; version: string; env: string; client_id: number; features?: string[] }
-  | { t: "state"; rev: number; workspaces: WorkspaceMeta[]; panes: PaneMeta[] }
+  | { t: "state"; rev: number; workspaces: WorkspaceMeta[]; panes: PaneMeta[]; usage?: ProviderUsage[] }
   | { t: "snapshot_begin"; pane: PaneId; epoch: number; offset: number; rows: number; cols: number }
   | { t: "size"; pane: PaneId; rows: number; cols: number; epoch: number; owner: number | null }
   | { t: "error"; message: string }
@@ -200,6 +200,25 @@ export type ServerMsg =
   /** `agent_subscribe` was refused for these panes: not subscribed. */
   | { t: "agent_refused"; panes: PaneId[]; message: string }
   | { t: "schedules"; schedules: ScheduleMeta[] };
+
+/** `proto::ProviderUsage`: where a provider's plan stands, by its own report (#65). */
+export interface ProviderUsage {
+  provider: string;
+  windows: UsageWindow[];
+  /** Free limit resets that can be spent; absent when not reported. */
+  resets?: number;
+  /** The newest attempt to spend one. */
+  reset?: { state: "pending" | "done" | "failed"; message: string };
+  updated_at: number;
+}
+
+export interface UsageWindow {
+  kind: "five_hour" | "weekly" | "other";
+  /** Percent, 0 to 100. */
+  used: number;
+  /** Unix seconds. */
+  resets_at?: number;
+}
 
 export type Command =
   | {
@@ -237,6 +256,8 @@ export type Command =
   | { op: "trust_folder"; pane: PaneId }
   | { op: "agent_handoff"; pane: PaneId; provider: string }
   | { op: "agent_resume"; pane: PaneId }
+  /** Spend a free limit reset (#65); `expect` is the count the person saw. */
+  | { op: "usage_reset"; provider: string; expect: number }
   | {
       op: "agent_answer";
       pane: PaneId;
