@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { Icon } from "./icons";
+import { pairOffer, shareablePairUrl, type RemoteChoice } from "./remote-pair";
 import type { PairCode, PairedDevice, RemoteMethod, RemoteStatus, ReplyResult, Request } from "./protocol";
 
 type Ask = (req: Request) => Promise<ReplyResult>;
@@ -176,6 +177,8 @@ export function RemoteSettings({ request, live, env }: { request: Ask; live: boo
     return <p className="muted small">{remote.error ?? "Loading remote access..."}</p>;
   }
   const control = status.can_control && !remote.busy;
+  const offer = pairOffer(status);
+  const shown = code && shareablePairUrl(code.pair_url) ? code : null;
   const pick = (next: RemoteMethod) => {
     setMethod(next);
     if (status.enabled) void remote.set(true, next);
@@ -250,12 +253,17 @@ export function RemoteSettings({ request, live, env }: { request: Ask; live: boo
           </div>
         )}
       </div>
-      {status.listening && (
+      {offer.kind === "off" ? (
+        <div className="set-g">
+          <div className="set-t">Pair a device</div>
+          <p className="muted small">{offer.reason} Turn remote access on above to pair a phone.</p>
+        </div>
+      ) : (
         <div className="set-g">
           <div className="set-t">Pair a device</div>
           <div className="pair-row">
-            {code?.qr ? (
-              <Qr qr={code.qr} label={`Pairing QR code for ${code.pair_url}`} />
+            {shown?.qr ? (
+              <Qr qr={shown.qr} label={`Pairing QR code for ${shown.pair_url}`} />
             ) : (
               <div className="qr qr-empty" aria-hidden="true" />
             )}
@@ -263,10 +271,15 @@ export function RemoteSettings({ request, live, env }: { request: Ask; live: boo
               <span className="muted small">
                 Scan with the phone or open the link. The code works once and expires in 5 minutes.
               </span>
-              {code && (
+              {code && !shown && (
+                <p className="remote-error" role="alert">
+                  perch answered with a link only this machine can open. Check remote access, then try again.
+                </p>
+              )}
+              {shown && (
                 <div className="pair-code">
-                  <b className="mono">{code.code}</b>
-                  <button type="button" className="button small-btn" onClick={() => copy(code.pair_url)}>
+                  <b className="mono">{shown.code}</b>
+                  <button type="button" className="button small-btn" onClick={() => copy(shown.pair_url)}>
                     Copy link
                   </button>
                 </div>
@@ -358,6 +371,7 @@ export function RemoteSetup({
   env,
   tailscaleState,
   onSignIn,
+  onChoice,
   onBack,
   onDone,
 }: {
@@ -368,12 +382,15 @@ export function RemoteSetup({
   tailscaleState?: string | null;
   /** Open a terminal pane running `tailscale login`. */
   onSignIn?(): void;
+  /** The picked method, so the wizard can warn when the step is left with it still off. */
+  onChoice?(choice: RemoteChoice): void;
   onBack(): void;
   onDone(): void;
 }) {
   const remote = useRemote(request, live);
   const { status } = remote;
-  const [choice, setChoice] = useState<RemoteMethod | "domain" | "off">("tailscale");
+  const [choice, setChoice] = useState<RemoteChoice>("tailscale");
+  useEffect(() => onChoice?.(choice), [choice, onChoice]);
   const [domain, setDomain] = useState("");
   useEffect(() => {
     if (!status) return;

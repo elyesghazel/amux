@@ -16,6 +16,7 @@ import type {
   SetupStatus,
 } from "./protocol";
 import { Qr, RemoteSetup, useRemote } from "./remote";
+import { leaveRemoteWarning, pairOffer, shareablePairUrl, type RemoteChoice } from "./remote-pair";
 
 type Ask = (req: Request) => Promise<ReplyResult>;
 type Target = "claude" | "codex" | "tailscale";
@@ -159,19 +160,49 @@ function Accounts({
   );
 }
 
-function Pair({ request, live, onBack, onNext }: { request: Ask; live: boolean; onBack(): void; onNext(): void }) {
+function Pair({
+  request,
+  live,
+  picked,
+  onRemote,
+  onBack,
+  onNext,
+}: {
+  request: Ask;
+  live: boolean;
+  /** What the remote step had picked, to warn when it was left without turning it on. */
+  picked: RemoteChoice | null;
+  onRemote(): void;
+  onBack(): void;
+  onNext(): void;
+}) {
   const remote = useRemote(request, live);
   const [code, setCode] = useState<PairCode | null>(null);
   const status = remote.status;
+  const offer = status ? pairOffer(status) : null;
+  const warning = picked && status ? leaveRemoteWarning(picked, status) : null;
+  // A code whose link points at this machine is useless on a phone: never show it as a QR.
+  const shown = code && shareablePairUrl(code.pair_url) ? code : null;
+  const pair = async () => {
+    const next = await remote.pair("full");
+    setCode(next);
+  };
   return (
     <div className="wzd-m">
       <h2>Pair your phone</h2>
-      {!status ? (
+      {!status || !offer ? (
         <p className="muted small">{remote.error ?? "Loading..."}</p>
-      ) : !status.listening ? (
-        <p className="muted">
-          Remote access is off, so no other device can reach perch. Turn it on in the previous step, or skip this.
-        </p>
+      ) : offer.kind === "off" ? (
+        <>
+          <p className={warning ? "remote-error" : "muted"} role={warning ? "alert" : undefined}>
+            {warning ?? offer.reason} Turn it on in the remote access step, or skip this.
+          </p>
+          <div>
+            <button type="button" className="button" onClick={onRemote}>
+              Set up remote access
+            </button>
+          </div>
+        </>
       ) : (
         <>
           <p className="muted">
@@ -179,26 +210,31 @@ function Pair({ request, live, onBack, onNext }: { request: Ask; live: boolean; 
             minutes. The phone gets full access; pair view-only devices in Settings, Remote access.
           </p>
           <div className="pair-row">
-            {code?.qr ? (
-              <Qr qr={code.qr} label={`Pairing QR code for ${code.pair_url}`} />
+            {shown?.qr ? (
+              <Qr qr={shown.qr} label={`Pairing QR code for ${shown.pair_url}`} />
             ) : (
               <div className="qr qr-empty" aria-hidden="true" />
             )}
             <div className="pair-c">
-              {code && (
+              {shown && (
                 <>
                   <div className="pair-code">
-                    <b className="mono">{code.code}</b>
+                    <b className="mono">{shown.code}</b>
                   </div>
-                  <span className="faint mono small wzd-url">{code.pair_url}</span>
+                  <span className="faint mono small wzd-url">{shown.pair_url}</span>
                 </>
+              )}
+              {code && !shown && (
+                <p className="remote-error" role="alert">
+                  perch answered with a link only this machine can open. Check remote access, then try again.
+                </p>
               )}
               <div className="pair-act">
                 <button
                   type="button"
                   className="button primary"
                   disabled={!status.can_control}
-                  onClick={() => void remote.pair("full").then(setCode)}
+                  onClick={() => void pair()}
                 >
                   {code ? "New code" : "Show a pairing code"}
                 </button>
@@ -216,7 +252,7 @@ function Pair({ request, live, onBack, onNext }: { request: Ask; live: boolean; 
           {remote.error}
         </p>
       )}
-      <Foot onBack={onBack} onNext={onNext} next={code ? "Continue" : "Skip"} />
+      <Foot onBack={onBack} onNext={onNext} next={shown ? "Continue" : "Skip"} />
     </div>
   );
 }
@@ -628,6 +664,7 @@ export function SetupWizard({
 }) {
   const [step, setStep] = useState(Math.max(0, SETUP_STEPS.indexOf(start)));
   const [signInError, setSignInError] = useState<string | null>(null);
+  const [remoteChoice, setRemoteChoice] = useState<RemoteChoice | null>(null);
   const setup = useSetupStatus(request, live);
   useEffect(() => onStep?.(SETUP_STEPS[step]), [step, onStep]);
   const next = () => setStep((s) => Math.min(s + 1, SETUP_STEPS.length - 1));
@@ -675,11 +712,21 @@ export function SetupWizard({
               env={env}
               tailscaleState={setup.status?.tailscale?.state}
               onSignIn={() => void signIn("tailscale")}
+              onChoice={setRemoteChoice}
               onBack={back}
               onDone={next}
             />
           )}
-          {step === 2 && <Pair request={request} live={live} onBack={back} onNext={next} />}
+          {step === 2 && (
+            <Pair
+              request={request}
+              live={live}
+              picked={remoteChoice}
+              onRemote={() => setStep(1)}
+              onBack={back}
+              onNext={next}
+            />
+          )}
           {step === 3 && <Memory request={request} live={live} onBack={back} onNext={next} />}
           {step === 4 && (
             <Defaults request={request} presets={presets} onSaved={onDefaults} onBack={back} onNext={next} />
