@@ -14,7 +14,8 @@ import { useTray } from "./use-tray";
 import { type Dismissal, activity, activityLabel, buildTree, dismissal, inboxItems, workspaceOf } from "./model";
 import { Overview } from "./overview";
 import { type ScheduleActions, Schedules } from "./schedules";
-import { Palette, type PaletteItem, PauseAll, RemoteSetupDialog, Settings } from "./palette";
+import { Palette, type PaletteItem, PauseAll, Settings } from "./palette";
+import { SetupWizard, type SetupStep, setupDone } from "./setup";
 import { PairForm, Refused, defaultLabel, takePairCode } from "./pair";
 import { Layout, type PaneHost } from "./panes";
 import { type Key, Phone, type PhoneView, ctrlChar, keyBytes } from "./phone";
@@ -172,8 +173,10 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
   const [newSchedule, setNewSchedule] = useState(0);
   const [watchers, setWatchers] = useState<WatcherMeta[] | null>(null);
   const [dialog, setDialog] = useState<
-    "palette" | "settings" | "remote-setup" | "worktree" | "close-ws" | "pause-all" | null
+    "palette" | "settings" | "setup" | "worktree" | "close-ws" | "pause-all" | null
   >(null);
+  const [setupAt, setSetupAt] = useState<SetupStep>("Agent accounts");
+  const [presetsRev, setPresetsRev] = useState(0);
   // The workspace the close dialog is for, fixed when it opens.
   const [closingWs, setClosingWs] = useState<number | null>(null);
   const [repoTrusted, setRepoTrusted] = useState<boolean | null>(null);
@@ -529,6 +532,20 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
       if (stop) return;
       const body = "Ok" in result ? (result.Ok as Partial<Presets> & { ok?: boolean }) : null;
       setPresets(body?.ok && Array.isArray(body.presets) ? (body as Presets) : null);
+    });
+    return () => {
+      stop = true;
+    };
+  }, [live, request, presetsRev]);
+
+  // First run (#35): open the setup wizard once per browser, only on a
+  // client that may change remote access, i.e. on this machine.
+  useEffect(() => {
+    if (!live || setupDone()) return;
+    let stop = false;
+    void request({ op: "remote_status" }).then((result) => {
+      const body = "Ok" in result ? (result.Ok as { can_control?: boolean }) : null;
+      if (!stop && body?.can_control && !setupDone()) setDialog((d) => d ?? "setup");
     });
     return () => {
       stop = true;
@@ -1094,12 +1111,26 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
       setDialog("settings");
     } },
     {
+      id: "setup", icon: "sliders" as const,
+      group: "Settings",
+      label: "Set up perch",
+      hint: "accounts, remote, notifications",
+      opens: true,
+      run: () => {
+        setSetupAt("Agent accounts");
+        setDialog("setup");
+      },
+    },
+    {
       id: "remote-setup", icon: "globe" as const,
       group: "Settings",
       label: "Set up remote access",
       hint: "pair a phone",
       opens: true,
-      run: () => setDialog("remote-setup"),
+      run: () => {
+        setSetupAt("Remote access");
+        setDialog("setup");
+      },
     },
     {
       id: "density", icon: "sliders" as const,
@@ -1149,8 +1180,28 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
           onClose={() => setDialog(null)}
         />
       )}
-      {dialog === "remote-setup" && (
-        <RemoteSetupDialog request={request} live={live} env={env} onClose={() => setDialog(null)} />
+      {dialog === "setup" && (
+        <SetupWizard
+          request={request}
+          live={live}
+          env={env}
+          presets={presets}
+          start={setupAt}
+          onSignIn={async (target) => {
+            expectSpawn.current = true;
+            const result = await command({ op: "setup_sign_in", target, area: newArea() });
+            if ("Err" in result) {
+              expectSpawn.current = false;
+              return result.Err;
+            }
+            setSetupAt(target === "tailscale" ? "Remote access" : "Agent accounts");
+            setDialog(null);
+            setNotice("Finish signing in in the new terminal, then open Set up perch again from Ctrl+K.");
+            return null;
+          }}
+          onDefaults={() => setPresetsRev((n) => n + 1)}
+          onClose={() => setDialog(null)}
+        />
       )}
       {dialog === "settings" && (
         <Settings
@@ -1161,6 +1212,11 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
           notifications={permission}
           onNotifications={enableNotifications}
           section={settingsAt}
+          onSetup={(step) => {
+            setSettingsAt(null);
+            setSetupAt(step ?? "Agent accounts");
+            setDialog("setup");
+          }}
           memorySourceTitle={(agent) => [...panes.values()].find((p) => p.agent?.id === agent)?.title}
           openMemorySource={(agent, event) => {
             const meta = [...panes.values()].find((p) => p.agent?.id === agent);

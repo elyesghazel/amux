@@ -289,6 +289,8 @@ export type Command =
   | { op: "agent_thread"; pane: PaneId; agent: string; action: ThreadAction }
   /** Spend a free limit reset (#65); `expect` is the count the person saw. */
   | { op: "usage_reset"; provider: string; account: string; expect: number }
+  /** Open a terminal pane running the sign-in of an agent CLI or Tailscale (#35). */
+  | { op: "setup_sign_in"; target: "claude" | "codex" | "tailscale"; area: { width: number; height: number } }
   | {
       op: "agent_answer";
       pane: PaneId;
@@ -323,7 +325,14 @@ export type Request =
   | { op: "watcher_draft"; text: string; cwd?: string }
   | { op: "worktree_info"; pane: PaneId }
   | { op: "remote_status" }
-  | { op: "remote_set"; enabled: boolean; method?: RemoteMethod }
+  | { op: "remote_set"; enabled: boolean; method?: RemoteMethod; public_url?: string }
+  | { op: "setup_status" }
+  | { op: "setup_defaults"; preset: string; model?: string; mode?: string }
+  | { op: "notify_status" }
+  | { op: "push_subscribe"; endpoint: string; p256dh: string; auth: string }
+  | { op: "push_unsubscribe"; endpoint: string }
+  | { op: "ntfy_set"; url: string | null; token?: string | null }
+  | { op: "notify_test" }
   | { op: "pair"; label?: string; scope: "full" | "view" }
   | { op: "revoke"; device: string }
   | ({ op: "search" } & SearchQuery)
@@ -485,7 +494,13 @@ export interface SearchReply {
 
 /** The `presets` reply. */
 export interface Presets {
-  presets: { name: string; command: string[]; agent?: string | null; permission_mode?: string | null }[];
+  presets: {
+    name: string;
+    command: string[];
+    agent?: string | null;
+    model?: string | null;
+    permission_mode?: string | null;
+  }[];
   default: string;
 }
 
@@ -590,4 +605,29 @@ export interface PairCode {
   scope: "full" | "view";
   expires_in: number;
   qr: { size: number; modules: string } | null;
+}
+
+/** `setup_status` (#35): the agent CLIs and Tailscale on the daemon's machine. */
+export interface SetupProvider {
+  id: "claude" | "codex";
+  name: string;
+  preset: string | null;
+  installed: boolean;
+  version: string | null;
+  signed_in: boolean | null;
+  plan: string | null;
+  error: string | null;
+}
+
+export interface SetupStatus {
+  ok: true;
+  providers: SetupProvider[];
+  tailscale: { installed: boolean; version: string | null; state: string | null; error: string | null } | null;
+}
+
+/** `notify_status` (#35): Web Push key and subscriptions, optional ntfy. */
+export interface NotifyStatus {
+  ok: true;
+  push: { key: string; subscriptions: number };
+  ntfy: { url: string | null; token: boolean };
 }

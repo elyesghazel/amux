@@ -34,10 +34,12 @@ export function useRemote(request: Ask, live: boolean) {
   }, [live, refresh]);
 
   const set = useCallback(
-    async (enabled: boolean, method?: RemoteMethod) => {
+    async (enabled: boolean, method?: RemoteMethod, publicUrl?: string) => {
       setBusy(true);
       setError(null);
-      const reply = unwrap<RemoteStatus>(await request({ op: "remote_set", enabled, method }));
+      const reply = unwrap<RemoteStatus>(
+        await request({ op: "remote_set", enabled, method, ...(publicUrl ? { public_url: publicUrl } : {}) }),
+      );
       setBusy(false);
       if ("error" in reply) {
         setError(reply.error);
@@ -354,32 +356,47 @@ export function RemoteSetup({
   request,
   live,
   env,
+  tailscaleState,
+  onSignIn,
   onBack,
   onDone,
 }: {
   request: Ask;
   live: boolean;
   env: string;
+  /** `tailscale status` BackendState from `setup_status`, when known. */
+  tailscaleState?: string | null;
+  /** Open a terminal pane running `tailscale login`. */
+  onSignIn?(): void;
   onBack(): void;
   onDone(): void;
 }) {
   const remote = useRemote(request, live);
   const { status } = remote;
-  const [choice, setChoice] = useState<RemoteMethod | "off">("tailscale");
+  const [choice, setChoice] = useState<RemoteMethod | "domain" | "off">("tailscale");
+  const [domain, setDomain] = useState("");
   useEffect(() => {
-    if (status) setChoice(status.enabled && status.method ? status.method : "tailscale");
+    if (!status) return;
+    const own = status.method === "loopback" && status.url && !/\/\/(127\.|localhost|\[::1\])/.test(status.url);
+    if (own) setDomain(status.url ?? "");
+    setChoice(status.enabled && status.method ? (own ? "domain" : status.method) : "tailscale");
   }, [status]);
   const control = !!status?.can_control && !remote.busy;
+  const domainOk = /^https:\/\/[^/\s]+\/?$/.test(domain.trim());
   const go = async () => {
     const ok =
       choice === "off"
         ? status?.enabled
           ? await remote.set(false)
           : true
-        : await remote.set(true, choice);
+        : choice === "domain"
+          ? await remote.set(true, "loopback", domain.trim().replace(/\/$/, ""))
+          : await remote.set(true, choice);
     if (ok) onDone();
   };
-  const label = choice === "tailscale" ? "Set up Tailscale" : choice === "loopback" ? "Turn on" : "Continue";
+  const needsLogin = choice === "tailscale" && tailscaleState === "NeedsLogin";
+  const label =
+    choice === "tailscale" ? "Set up Tailscale" : choice === "off" ? "Continue" : "Turn on";
   return (
     <div className="wzd-m">
       <h2>Reach perch from other devices?</h2>
@@ -408,6 +425,23 @@ export function RemoteSetup({
             )}
           </Method>
         ))}
+        <Method id="domain" name="Own domain" on={choice === "domain"} disabled={!control} onPick={() => setChoice("domain")}>
+          Your reverse proxy serves perch over HTTPS on a domain you own and forwards to {status?.listen || "127.0.0.1"}.
+        </Method>
+        {choice === "domain" && (
+          <label className="set-field">
+            <span className="small">Address</span>
+            <input
+              className="input mono"
+              type="url"
+              placeholder="https://perch.example.com"
+              value={domain}
+              disabled={!control}
+              aria-invalid={domain !== "" && !domainOk}
+              onChange={(e) => setDomain(e.target.value)}
+            />
+          </label>
+        )}
         <Method
           id="off"
           name="Only this machine"
@@ -420,10 +454,19 @@ export function RemoteSetup({
       </div>
       {status && choice === "tailscale" && (
         <p className={status.tailscale.found ? "muted small" : "remote-error"}>
-          {status.tailscale.found
-            ? "tailscale found. The next step pairs your phone with a single-use code."
-            : status.tailscale.error}
+          {!status.tailscale.found
+            ? status.tailscale.error
+            : needsLogin
+              ? "Tailscale is installed but not logged in. Log in first; the link opens in a terminal pane."
+              : "tailscale found. The next step pairs your phone with a single-use code."}
         </p>
+      )}
+      {needsLogin && onSignIn && (
+        <div>
+          <button type="button" className="button" disabled={!control} onClick={onSignIn}>
+            Log in to Tailscale
+          </button>
+        </div>
       )}
       {status && !status.can_control && <p className="set-note">{status.control_error}</p>}
       {remote.error && (
@@ -436,7 +479,12 @@ export function RemoteSetup({
           Back
         </button>
         <span className="spacer" />
-        <button type="button" className="button primary" disabled={!control} onClick={() => void go()}>
+        <button
+          type="button"
+          className="button primary"
+          disabled={!control || (choice === "domain" && !domainOk)}
+          onClick={() => void go()}
+        >
           {remote.busy ? "Working..." : label}
         </button>
       </div>

@@ -1,0 +1,10 @@
+{
+  "name": "perch",
+  "short_name": "perch",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#191612",
+  "theme_color": "#191612",
+  "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

@@ -5498,6 +5498,8 @@ button.mode-chip[aria-expanded="true"] {
 
 /* Time of day without a native picker (#70): type it or pick it. */
 .time-label {
+/* First-run setup wizard (#35). */
+.set-field {
   display: grid;
   gap: 0.25rem;
   min-width: 0;
@@ -5623,4 +5625,64 @@ button.mode-chip[aria-expanded="true"] {
 input[type="checkbox"],
 input[type="radio"] {
   accent-color: var(--btn);
+.set-field input,
+.set-field select {
+  width: 100%;
+  min-width: 0;
+  padding: 0.375rem 0.5rem;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-sm);
+  background: var(--inset);
+  color: var(--text);
+  font-size: var(--fs);
+}
+.set-field input[aria-invalid="true"] {
+  border-color: var(--danger, #c33);
+}
+.set-field .mono,
+.set-field input.mono {
+  font-family: var(--f-mono);
+}
+.wzd-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 2.75rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.wzd-row:last-child {
+  border-bottom: 0;
+}
+.wzd-row > span {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.wzd-row .faint {
+  overflow: hidden;
+  font-size: var(--fs-s);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wzd-ok {
+  color: var(--ok, var(--text-2));
+  font-size: var(--fs-s);
+}
+.wzd-s button {
+  all: unset;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 0.625rem;
+  cursor: pointer;
+}
+.wzd-s button:focus-visible {
+  outline: 2px solid var(--accent, currentColor);
+  outline-offset: 2px;
+}
+.wzd-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.75rem;
 }

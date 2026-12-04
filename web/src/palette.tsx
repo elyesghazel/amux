@@ -8,7 +8,8 @@ import { agents } from "./usage";
 import { Icon, type IconName, ProviderMark } from "./icons";
 import { type PrefsApi, ZOOM_MAX, ZOOM_MIN } from "./prefs";
 import type { PaneMeta, ReplyResult, Request } from "./protocol";
-import { RemoteSettings, RemoteSetup } from "./remote";
+import { RemoteSettings } from "./remote";
+import type { SetupStep } from "./setup";
 import { desktopTray } from "./tray";
 import { TraySection } from "./tray-settings";
 import { Avatar } from "./sidebar";
@@ -234,6 +235,8 @@ interface SettingsProps {
   section?: string | null;
   openMemorySource(agent: string, event: number): void;
   memorySourceTitle(agent: string): string | undefined;
+  /** Open the setup wizard (#35), at a step. */
+  onSetup(step?: SetupStep): void;
   onClose(): void;
 }
 
@@ -248,7 +251,7 @@ const sections = [
   { id: "shortcuts", name: "Shortcuts", icon: "search" },
 ] as const;
 
-export function Settings({ prefs, request, live, env, notifications, onNotifications, section, openMemorySource, memorySourceTitle, onClose }: SettingsProps) {
+export function Settings({ prefs, request, live, env, notifications, onNotifications, section, openMemorySource, memorySourceTitle, onSetup, onClose }: SettingsProps) {
   const first = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     first.current?.focus();
@@ -281,6 +284,12 @@ export function Settings({ prefs, request, live, env, notifications, onNotificat
             ))}
           </nav>
           <div className="set-main">
+            <div className="setting">
+              <span>Accounts, remote access, pairing, memory, defaults and notifications in one go</span>
+              <button type="button" className="button" onClick={() => onSetup()}>
+                Run setup
+              </button>
+            </div>
             <h3 id="set-appearance">Appearance</h3>
         <div className="setting">
           <span>Density</span>
@@ -333,6 +342,12 @@ export function Settings({ prefs, request, live, env, notifications, onNotificat
             <RemoteSettings request={request} live={live} env={env} />
             <h3 id="set-notifications">Notifications</h3>
         <div className="setting">
+          <span>Web Push and ntfy</span>
+          <button type="button" className="button" onClick={() => onSetup("Notifications")}>
+            Set up
+          </button>
+        </div>
+        <div className="setting">
           <span>Notifications</span>
           {notifications === "default" ? (
             <button type="button" className="button" onClick={onNotifications}>
@@ -362,50 +377,6 @@ export function Settings({ prefs, request, live, env, notifications, onNotificat
             Close
           </button>
         </div>
-      </div>
-    </Dialog>
-  );
-}
-
-const WIZARD_STEPS = [
-  "Where perch runs",
-  "Agent accounts",
-  "First workspace",
-  "Defaults",
-  "Remote access",
-  "Phone and notifications",
-];
-
-/** The setup wizard's remote access step (47), on its own until the wizard
- * (#35) has the other steps. */
-export function RemoteSetupDialog({
-  request,
-  live,
-  env,
-  onClose,
-}: {
-  request(req: Request): Promise<ReplyResult>;
-  live: boolean;
-  env: string;
-  onClose(): void;
-}) {
-  return (
-    <Dialog label="Set up remote access" onClose={onClose} className="settings wizard">
-      <div
-        className="wzd"
-        onKeyDown={(event) => {
-          if (event.key === "Escape") onClose();
-        }}
-      >
-        <ol className="wzd-steps" aria-label="Setup steps">
-          {WIZARD_STEPS.map((step, i) => (
-            <li key={step} className={`wzd-s${i === 4 ? " is-on" : ""}`} aria-current={i === 4 ? "step" : undefined}>
-              <span className="n">{i + 1}</span>
-              {step}
-            </li>
-          ))}
-        </ol>
-        <RemoteSetup request={request} live={live} env={env} onBack={onClose} onDone={onClose} />
       </div>
     </Dialog>
   );
