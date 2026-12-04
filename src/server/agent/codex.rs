@@ -271,7 +271,12 @@ impl AgentPane {
         codex.next_id += 1;
         let id = format!("perch-{}", codex.next_id);
         codex.calls.insert(id.clone(), call);
-        self.send(&json!({"id": id, "method": method, "params": params}))
+        let sent = self.send(&json!({"id": id, "method": method, "params": params}));
+        if sent.is_err() {
+            // Nothing will answer it.
+            self.codex().calls.remove(&id);
+        }
+        sent
     }
 
     /// A fresh process: forget the old one's state and say hello.
