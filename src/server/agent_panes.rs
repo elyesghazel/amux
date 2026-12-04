@@ -299,7 +299,7 @@ impl Server {
         agent.preset = label.to_string();
         agent.continue_at = self.cfg.agents.continue_at();
         let mut env = self.agent_env(id, parent);
-        let allocation = self.worktree_environment(agent.spec.cwd.as_deref(), &mut env)?;
+        let (allocation, warning) = self.worktree_environment(agent.spec.cwd.as_deref(), &mut env);
         agent.start(id, &env, self.events.clone())?;
         if let Some(store) = self.store.as_mut() {
             store.add_agent(&agent.id, label, &agent.spec, now_ms());
@@ -309,7 +309,8 @@ impl Server {
         session.worktree_env = allocation;
         self.claim_pane_id(id);
         self.panes.insert(id, session);
-        self.agent_emit(id, untrusted.into_iter().collect());
+        let warning = warning.map(Self::warn_notice);
+        self.agent_emit(id, untrusted.into_iter().chain(warning).collect());
         if let Some(task) = task.filter(|t| !t.trim().is_empty()) {
             self.agent_prompt(id, task)?;
         }
@@ -482,7 +483,7 @@ impl Server {
         let events = self.events.clone();
         let spec = agent.spec.clone();
         let trusted = self.folder_trusted(&spec);
-        let allocation = self.worktree_environment(spec.cwd.as_deref(), &mut env)?;
+        let (allocation, warning) = self.worktree_environment(spec.cwd.as_deref(), &mut env);
         let agent = self.agent_mut(pane)?;
         agent.spec.project_settings = trusted;
         let resumed = agent.session_id.clone();
@@ -493,11 +494,14 @@ impl Server {
             Some(session) => format!("restarted, resuming session {session}"),
             None => "restarted".into(),
         };
-        self.agent_emit(
-            pane,
-            vec![json!({"kind": "notice", "level": "info", "text": text})],
-        );
+        let mut events = vec![json!({"kind": "notice", "level": "info", "text": text})];
+        events.extend(warning.map(Self::warn_notice));
+        self.agent_emit(pane, events);
         Ok(())
+    }
+
+    fn warn_notice(text: String) -> Value {
+        json!({"kind": "notice", "level": "warn", "text": text})
     }
 
     /// Refuse a prompt from inside a pane when `pane` runs Claude in Auto or

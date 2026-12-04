@@ -454,8 +454,14 @@ only that agent.
     starting folder. The default list is empty. The importer supports single-line `KEY=value` entries
     with optional quotes, comments, and an `export` prefix. Values are literal, without interpolation or
     escape processing. Only list application keys you want to pass to both terminal and agent processes.
-    The allocated ports and perch's identity variables take precedence. Perch reads a regular file
-    up to 64 KiB, refuses symlinks, and never writes the file or persists its values.
+    A listed key replaces the same variable from the preset. Variables that choose which code runs or
+    where an agent connects are never imported, listed or not: `PATH`, `HOME`, `SHELL`, `LD_*`,
+    `DYLD_*`, `NODE_OPTIONS`, `PYTHON*`, `TERM*`, `GIT_*`, `SSH_*`, `XDG_*`, `*_PROXY`,
+    `ANTHROPIC_*`, `OPENAI_*`, `CLAUDE_*`, `CODEX_*` and similar shell and runtime hooks. The
+    allocated ports and perch's identity variables take precedence. Perch reads a regular file up to
+    64 KiB, does not follow a symlinked `.env`, and never writes the file or persists its values.
+    Neither a bad `.env` nor a lack of free ranges stops a pane: it starts without them and says so
+    (a notice in agent panes, a line in terminals).
   - Location: `<repo>.worktrees/<branch>` next to the repository by default (`/` in the branch becomes
     `-`). `[worktrees] dir` in the config, read at daemon start, changes it: an absolute dir gives
     `<dir>/<repo>/<branch>`, a relative one `<repo>/<dir>/<branch>` inside the repository. An explicit

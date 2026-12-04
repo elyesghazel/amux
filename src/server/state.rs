@@ -104,7 +104,7 @@ pub(super) struct Server {
     pub(super) zone: super::cron::Zone,
     /// The search thread, started by the first search (#29).
     pub(super) searcher: Option<super::search::Searcher>,
-    worktree_envs: super::worktree_env::WorktreeEnvironments,
+    pub(super) worktree_envs: super::worktree_env::WorktreeEnvironments,
 }
 
 impl Server {
@@ -873,30 +873,37 @@ impl Server {
         self.spawn_with(preset_name, cwd, rows, cols, None, None, None)
     }
 
+    /// The port range and `.env` values of the linked worktree at `cwd`, added
+    /// to `env`. Best effort: a pane starts without what can't be had, and the
+    /// second value says what that was.
     pub(super) fn worktree_environment(
         &mut self,
         cwd: Option<&std::path::Path>,
         env: &mut Vec<(String, String)>,
-    ) -> Result<Option<std::sync::Arc<super::worktree_env::WorktreeEnvironment>>, String> {
-        let runtime = self.socket.parent().ok_or("missing socket directory")?;
-        let allocation = self
-            .worktree_envs
-            .for_dir(runtime, cwd)
-            .map_err(|err| format!("allocating worktree ports: {err:#}"))?;
-        if let Some(allocation) = &allocation {
-            let keys = &self.cfg.worktrees.env_keys;
-            let trusted = if keys.is_empty() {
-                false
-            } else {
-                self.trust.reload();
-                self.trust.contains(allocation.root())
-                    && cwd.is_some_and(|cwd| self.trust.contains(cwd))
-            };
-            allocation
-                .append(env, keys, trusted)
-                .map_err(|err| format!("{err:#}"))?;
-        }
-        Ok(allocation)
+    ) -> (
+        Option<std::sync::Arc<super::worktree_env::WorktreeEnvironment>>,
+        Option<String>,
+    ) {
+        let allocation = match self.socket.parent() {
+            Some(runtime) => self.worktree_envs.for_dir(runtime, cwd),
+            None => Err(anyhow::anyhow!("missing socket directory")),
+        };
+        let allocation = match allocation {
+            Ok(Some(allocation)) => allocation,
+            Ok(None) => return (None, None),
+            Err(err) => return (None, Some(format!("no worktree ports: {err:#}"))),
+        };
+        let keys = &self.cfg.worktrees.env_keys;
+        let trusted = if keys.is_empty() {
+            false
+        } else {
+            self.trust.reload();
+            self.trust.contains(allocation.root())
+                && cwd.is_some_and(|cwd| self.trust.contains(cwd))
+        };
+        let warnings = allocation.append(env, keys, trusted);
+        let warning = (!warnings.is_empty()).then(|| warnings.join("; "));
+        (Some(allocation), warning)
     }
 
     /// Start a pane from a preset. `task` is handed to the agent as its first
@@ -979,7 +986,7 @@ impl Server {
         if let Some(pp) = parent {
             env.push(("PERCH_PARENT".into(), pp.to_string()));
         }
-        let allocation = self.worktree_environment(cwd.as_deref(), &mut env)?;
+        let (allocation, warning) = self.worktree_environment(cwd.as_deref(), &mut env);
         let id = self.next_pane;
         let label = if command.is_some() {
             "command"
@@ -1004,6 +1011,10 @@ impl Server {
         p.worktree_env = allocation;
         self.next_pane += 1;
         self.panes.insert(id, p);
+        if let Some(warning) = warning {
+            let line = format!("\x1b[33mperch: {warning}\x1b[0m\r\n");
+            self.output(id, line.into_bytes());
+        }
         Ok(id)
     }
 

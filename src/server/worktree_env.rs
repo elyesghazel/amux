@@ -18,6 +18,7 @@ const PORTS_PER_WORKTREE: u16 = 16;
 const PORT_BLOCKS: u16 = 256;
 const DOTENV_LIMIT: u64 = 64 * 1024;
 const GIT_PATH_LIMIT: u64 = 4096;
+const MAX_WARNINGS: usize = 5;
 
 #[derive(Default)]
 pub(super) struct WorktreeEnvironments {
@@ -84,18 +85,24 @@ impl WorktreeEnvironment {
         &self.root
     }
 
+    /// Add this worktree's variables. A `.env` that can't be used never stops
+    /// a pane from starting: what was left out comes back as warnings.
     pub fn append(
         &self,
         variables: &mut Vec<(String, String)>,
         keys: &[String],
         trusted: bool,
-    ) -> Result<()> {
+    ) -> Vec<String> {
         let path = self.root.join(".env");
+        let mut warnings = Vec::new();
         if trusted && !keys.is_empty() {
             match read_small_file(&path, DOTENV_LIMIT) {
-                Ok(text) => append_dotenv(variables, keys, &text)?,
+                Ok(text) => warnings = append_dotenv(variables, keys, &text),
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-                Err(err) => return Err(err).context("reading the worktree .env"),
+                Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {
+                    warnings.push("the worktree .env is a symlink and was not imported".into());
+                }
+                Err(err) => warnings.push(format!("the worktree .env was not imported: {err}")),
             }
         }
         let first = self.first_port.to_string();
@@ -108,7 +115,7 @@ impl WorktreeEnvironment {
         if let Some(path) = path.to_str() {
             variables.push(("PERCH_WORKTREE_ENV_FILE".into(), path.into()));
         }
-        Ok(())
+        warnings
     }
 }
 
@@ -177,7 +184,12 @@ fn read_small_file(path: &Path, limit: u64) -> io::Result<String> {
 
 /// Import explicitly selected keys as literal values. The dotenv file never
 /// runs in a shell, and cannot override perch metadata or the reserved ports.
-fn append_dotenv(variables: &mut Vec<(String, String)>, keys: &[String], text: &str) -> Result<()> {
+fn append_dotenv(
+    variables: &mut Vec<(String, String)>,
+    keys: &[String],
+    text: &str,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
     for (line_number, line) in text.lines().enumerate() {
         let line = line.trim();
         let line = line.strip_prefix("export ").unwrap_or(line);
@@ -197,11 +209,64 @@ fn append_dotenv(variables: &mut Vec<(String, String)>, keys: &[String], text: &
         {
             continue;
         }
-        let value =
-            dotenv_value(raw).with_context(|| format!("worktree .env line {}", line_number + 1))?;
-        variables.push((key.into(), value.into()));
+        if reserved_key(key) {
+            warnings.push(format!(
+                "{key} changes how programs run and is never imported from .env"
+            ));
+            continue;
+        }
+        match dotenv_value(raw) {
+            Ok(value) => variables.push((key.into(), value.into())),
+            Err(err) => warnings.push(format!(
+                "worktree .env line {} skipped: {err}",
+                line_number + 1
+            )),
+        }
     }
-    Ok(())
+    warnings.truncate(MAX_WARNINGS);
+    warnings
+}
+
+/// Variables that pick which code runs, where an agent sends its requests or
+/// what the terminal is. Whoever can write a worktree's .env must not set them,
+/// even when `env_keys` lists them.
+fn reserved_key(key: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "PATH",
+        "HOME",
+        "SHELL",
+        "IFS",
+        "ENV",
+        "BASH_ENV",
+        "ZDOTDIR",
+        "PROMPT_COMMAND",
+        "COLORTERM",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "PERL5LIB",
+        "PERL5OPT",
+        "RUBYLIB",
+        "RUBYOPT",
+        "JAVA_TOOL_OPTIONS",
+        "GCONV_PATH",
+    ];
+    const PREFIXES: &[&str] = &[
+        "LD_",
+        "DYLD_",
+        "PYTHON",
+        "TERM",
+        "GIT_",
+        "SSH_",
+        "XDG_",
+        "ANTHROPIC_",
+        "OPENAI_",
+        "CLAUDE_",
+        "CODEX_",
+    ];
+    let key = key.to_ascii_uppercase();
+    NAMES.contains(&key.as_str())
+        || PREFIXES.iter().any(|prefix| key.starts_with(prefix))
+        || key.ends_with("_PROXY")
 }
 
 fn dotenv_value(raw: &str) -> Result<&str> {
@@ -216,7 +281,15 @@ fn dotenv_value(raw: &str) -> Result<&str> {
         }
         return Ok(quoted);
     }
-    Ok(value.split('#').next().unwrap_or_default().trim_end())
+    // As in a shell, `#` starts a comment only at the start or after a space.
+    let comment = value.char_indices().find(|&(i, c)| {
+        c == '#'
+            && value[..i]
+                .chars()
+                .next_back()
+                .is_none_or(char::is_whitespace)
+    });
+    Ok(value[..comment.map_or(value.len(), |(i, _)| i)].trim_end())
 }
 
 #[cfg(test)]
@@ -246,7 +319,10 @@ mod tests {
         trusted: bool,
     ) -> HashMap<String, String> {
         let mut env = Vec::new();
-        allocation.append(&mut env, keys, trusted).unwrap();
+        assert_eq!(
+            allocation.append(&mut env, keys, trusted),
+            Vec::<String>::new()
+        );
         env.into_iter().collect()
     }
 
@@ -319,9 +395,100 @@ mod tests {
 
         fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink(repo.join("README"), &path).unwrap();
-        assert!(allocation.append(&mut Vec::new(), &keys, true).is_err());
-        assert!(allocation.append(&mut Vec::new(), &keys, false).is_ok());
+        let mut env = Vec::new();
+        let warnings = allocation.append(&mut env, &keys, true);
+        assert!(warnings[0].contains("symlink"), "{warnings:?}");
+        assert!(env.iter().any(|(key, _)| key == "PORT"));
+        assert!(!env.iter().any(|(key, _)| key == "APP_COLOR"));
+        assert!(allocation.append(&mut Vec::new(), &keys, false).is_empty());
         drop(allocation);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bad_lines_and_reserved_keys_are_left_out_with_a_warning() {
+        let keys = [
+            "A",
+            "B",
+            "C",
+            "PATH",
+            "LD_PRELOAD",
+            "http_proxy",
+            "ANTHROPIC_BASE_URL",
+        ]
+        .map(str::to_owned);
+        let mut env = Vec::new();
+        let warnings = append_dotenv(
+            &mut env,
+            &keys,
+            "A='open secret\nB=http://h/#x # comment\nC= # empty\nPATH=/tmp\n\
+             LD_PRELOAD=x.so\nhttp_proxy=y\nANTHROPIC_BASE_URL=z\n",
+        );
+        assert_eq!(
+            env,
+            [("B", "http://h/#x"), ("C", "")].map(|(k, v)| (k.to_owned(), v.to_owned()))
+        );
+        assert_eq!(warnings.len(), 5, "{warnings:?}");
+        assert!(warnings[0].contains("line 1"));
+        assert!(!warnings.iter().any(|w| w.contains("secret")));
+    }
+
+    #[test]
+    fn panes_start_when_ports_or_the_dotenv_cannot_be_used() {
+        let (dir, repo) = repo("worktree-degraded");
+        let root = dir.join("topic");
+        add_worktree(&repo, &root, "topic");
+        std::os::unix::fs::symlink(repo.join("README"), root.join(".env")).unwrap();
+        let mut h = Harness::new("worktree-degraded");
+        h.server.trust.trust(&root).unwrap();
+        h.server.cfg.worktrees.env_keys = vec!["APP_COLOR".into()];
+        let agent = h
+            .server
+            .spawn("fake-agent", Some(root.clone()), 24, 80)
+            .unwrap();
+        let warned = |h: &Harness, pane, text: &str| {
+            h.events(pane).iter().any(|e| {
+                e["level"] == "warn" && e["text"].as_str().is_some_and(|t| t.contains(text))
+            })
+        };
+        assert!(warned(&h, agent, "symlink"));
+        let terminal = |h: &mut Harness| {
+            h.server
+                .spawn_with(
+                    "shell",
+                    Some(root.clone()),
+                    24,
+                    80,
+                    None,
+                    Some("sleep 30"),
+                    None,
+                )
+                .unwrap()
+        };
+        let shell = terminal(&mut h);
+        assert!(h.server.panes[&shell].screen_text(24).contains("symlink"));
+
+        // No range can be locked: a file stands where the lock folder goes.
+        for pane in [agent, shell] {
+            h.server.panes.get_mut(&pane).unwrap().worktree_env = None;
+        }
+        h.server.worktree_envs = Default::default();
+        let locks = h.dir.join("worktree-ports");
+        fs::remove_dir_all(&locks).unwrap();
+        fs::write(&locks, "").unwrap();
+        h.server.agent_mut(agent).unwrap().kill();
+        h.server.ensure_running(agent).unwrap();
+        assert!(warned(&h, agent, "no worktree ports"));
+        let shell = terminal(&mut h);
+        assert!(h.server.panes[&shell].worktree_env.is_none());
+        assert!(
+            h.server.panes[&shell]
+                .screen_text(24)
+                .contains("no worktree ports")
+        );
+        let runtime = h.dir.clone();
+        drop(h);
+        fs::remove_dir_all(runtime).unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
 
