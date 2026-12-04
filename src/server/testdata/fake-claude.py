@@ -175,13 +175,16 @@ for line in sys.stdin:
             out({"type": "result", "subtype": "success", "is_error": True,
                  "result": "You've hit your limit", "session_id": session,
                  "duration_ms": 5, "total_cost_usd": 0.0})
-        elif re.search(r"loop @[a-z0-9-]+ @[a-z0-9-]+", text):
+        elif re.search(r"loop @[a-z0-9-]+ @[a-z0-9-]+", text.replace("{at}", "@")):
             # Two room members handing back and forth for ever (#36).
-            to, back = re.search(r"loop (@[a-z0-9-]+) (@[a-z0-9-]+)", text).groups()
+            to, back = re.search(r"loop (@[a-z0-9-]+) (@[a-z0-9-]+)",
+                                 text.replace("{at}", "@")).groups()
             finish(f"{to}\nloop {back} {to}")
         elif re.search(r"(?m)^say .+$", text):
-            # Reply with the rest of the line; a literal \n breaks lines.
-            finish(re.search(r"(?m)^say (.+)$", text).group(1).replace("\\n", "\n"))
+            # Reply with the rest of the line; a literal \n breaks lines and
+            # {at} is an @ the prompt itself does not mention anyone with.
+            said = re.search(r"(?m)^say (.+)$", text).group(1)
+            finish(said.replace("\\n", "\n").replace("{at}", "@"))
         elif text == "limit" or text.startswith("limit "):
             # Claude Code 2.1: a rejected rate_limit_event, then the turn's
             # assistant message carrying error "rate_limit" and api_error
