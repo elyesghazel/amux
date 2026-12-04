@@ -84,19 +84,49 @@ pub fn pair(args: &[String]) -> Result<()> {
     let url = reply["url"].as_str().unwrap_or_default();
     let pair_url = reply["pair_url"].as_str().unwrap_or_default();
     let scope = reply["scope"].as_str().unwrap_or("full");
-    let qr = QrCode::new(pair_url.as_bytes())?
-        .render::<Dense1x2>()
-        // Light modules as blocks: scans on the usual dark terminal background.
-        .dark_color(Dense1x2::Light)
-        .light_color(Dense1x2::Dark)
-        .quiet_zone(true)
-        .build();
-    println!("{qr}");
+    // A phone cannot open this machine's loopback: no QR for it (#101).
+    if loopback_url(pair_url) {
+        println!("remote access is off: the link only opens on this machine (perch remote on)");
+    } else {
+        let qr = QrCode::new(pair_url.as_bytes())?
+            .render::<Dense1x2>()
+            // Light modules as blocks: scans on the usual dark terminal background.
+            .dark_color(Dense1x2::Light)
+            .light_color(Dense1x2::Dark)
+            .quiet_zone(true)
+            .build();
+        println!("{qr}");
+    }
     println!("pairing code for '{label}' ({scope}): {code}");
     println!("single use, expires in 5 minutes");
     println!("  open {pair_url}");
     println!("  or run: perch pair --redeem {code} --url {url}");
     Ok(())
+}
+
+/// Whether `url`'s host is this machine only (loopback, localhost, unspecified).
+fn loopback_url(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '#', '?']).next().unwrap_or_default();
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => authority
+            .rsplit_once(':')
+            .map_or(authority, |(host, _)| host),
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() || host == "localhost" || host.ends_with(".localhost") {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V6(ip)) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+        Ok(ip) => ip.is_loopback() || ip.is_unspecified(),
+        Err(_) => false,
+    }
 }
 
 /// `perch remote [status|on [--method tailscale|local]|off]` (#64).
@@ -444,6 +474,29 @@ pub fn load_token(key: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loopback_pair_links_are_not_shown_as_a_qr() {
+        for url in [
+            "http://127.0.0.1:7878/#pair=ABCD-EFGH",
+            "http://127.3.0.1/#pair=X",
+            "http://localhost:7878",
+            "http://perch.localhost",
+            "http://[::1]:7878/#pair=X",
+            "http://0.0.0.0:7878",
+            "http://[::ffff:127.0.0.1]:7878",
+        ] {
+            assert!(loopback_url(url), "{url}");
+        }
+        for url in [
+            "https://box.tail1234.ts.net/#pair=ABCD-EFGH",
+            "https://perch.example.com",
+            "http://192.168.1.20:7878/#pair=X",
+            "http://[fd7a:115c::1]:7878",
+        ] {
+            assert!(!loopback_url(url), "{url}");
+        }
+    }
 
     #[test]
     fn redeem_refuses_plain_http_to_another_host_before_connecting() {
