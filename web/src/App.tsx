@@ -63,7 +63,7 @@ export function App() {
     } : null;
   });
   const [name, setName] = useState(defaultLabel);
-  const [session, setSession] = useState(0);
+  const [session, setSession] = useState({ key: 0, home: false });
 
   useEffect(() => {
     const onHash = () => {
@@ -82,19 +82,20 @@ export function App() {
         onPaired={(label) => {
           if (label) setName(label);
           setPairLink(null);
-          setSession((n) => n + 1);
+          setSession(({ key }) => ({ key: key + 1, home: pairLink.autoSubmit }));
         }}
       />
     );
   }
   return (
     <Session
-      key={session}
+      key={session.key}
       name={name}
-      onRetry={() => setSession((n) => n + 1)}
+      openHome={session.home}
+      onRetry={() => setSession(({ key }) => ({ key: key + 1, home: false }))}
       onPaired={(label) => {
         setName(label);
-        setSession((n) => n + 1);
+        setSession(({ key }) => ({ key: key + 1, home: false }));
       }}
     />
   );
@@ -169,16 +170,17 @@ function useShortcuts(handlers: {
 
 interface SessionProps {
   name: string;
+  openHome: boolean;
   onRetry(): void;
   onPaired(label: string): void;
 }
 
-function Session({ name, onRetry, onPaired }: SessionProps) {
+function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
   const phone = usePhone();
   useVisualViewport();
   const prefs = usePrefs();
-  const [phoneView, setPhoneView] = useState<PhoneView>("inbox");
-  const [deskView, setDeskView] = useState<DeskView>("panes");
+  const [phoneView, setPhoneView] = useState<PhoneView>(openHome ? "home" : "inbox");
+  const [deskView, setDeskView] = useState<DeskView>(openHome ? "home" : "panes");
   const [schedules, setSchedules] = useState<ScheduleMeta[] | null>(null);
   const [newSchedule, setNewSchedule] = useState(0);
   const [watchers, setWatchers] = useState<WatcherMeta[] | null>(null);
