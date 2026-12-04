@@ -898,6 +898,35 @@ The client also caps previews at 1 MiB for HTML or SVG, 32 MiB for raster images
   frames, plug-ins and inline JavaScript. Switching or closing a preview cancels its request
   and releases any object URL or PDF worker.
 
+### Live previews and inline widgets (#37)
+
+**Live preview.** A `GET`/`HEAD` on `/files/<pane>` also answers an `ETag` built from the file's inode,
+modification time and length. While a preview is open, the web app sends a `HEAD` 300 ms after each
+finished tool or turn, and every 2.5 s while the agent works, and fetches the file again only when the
+tag changed. It goes through the same full-scope, path and size checks as a download. A failed update
+keeps the last good version on screen with "Not updated: ..."; Reload fetches by hand. The header shows
+"Live" while the agent works and the time of the last update.
+
+**Inline widgets.** A reply can hold a fenced block tagged `perch-widget` with JSON:
+
+| `type` | Fields | Sends on click |
+|---|---|---|
+| `choice` | `prompt`, `options` (1-12) | the option's text |
+| `checklist` | `prompt`, `items` (1-20) | `- item` per ticked item |
+| `form` | `prompt`, `fields` (1-10: `text`, `number`, `range`, `select`, `toggle`), `submit` | `Name: value` per field |
+| `chart` | `title`, `unit`, `bars` (1-24 of `label`, `value`) | nothing |
+| `progress` | `label`, `value`, `max` | nothing |
+
+- The JSON is data: `widgets.ts` checks it against these kinds with bounded sizes (8,000 characters,
+  labels 200, numbers finite and at most 1e12, no repeated options) and React builds it from fixed parts;
+  every string is a text node. Anything else stays a code block with "Widget not shown: <why>".
+- An answer is sent only on a click, as an ordinary prompt to the same agent, and is the text the
+  person sees (labels and values; numbers clamped to the field's range, selects to its options). Only the
+  latest reply's widgets answer, and only while the agent is idle and the client is connected; older
+  ones stay visible but inert. A view-scope device's prompt is refused by the daemon as before.
+- Agents are not told about the format automatically; add the table above to a profile's instructions
+  or the project's agent notes.
+
 ### Dictation (#63)
 
 | Request | Does |
