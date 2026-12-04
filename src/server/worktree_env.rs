@@ -353,11 +353,16 @@ mod tests {
 
         // A non-perch service using any of the ports makes us skip the block.
         let busy = TcpListener::bind((Ipv4Addr::LOCALHOST, port + 5)).unwrap();
+        assert!(!loopback_port_available(port + 5));
         let other_block = first.for_dir(&dir, Some(&root)).unwrap().unwrap();
         assert_ne!(other_block.first_port, port);
         drop((busy, other_block));
-        let released = first.for_dir(&dir, Some(&root)).unwrap().unwrap();
-        assert_eq!(released.first_port, port);
+
+        // Check the release independently of the shared TCP port space.
+        // This path is private to the test. A fork in another test can hold
+        // an inherited descriptor briefly, until its child execs.
+        let released =
+            ipc::lock(&dir.join("worktree-ports").join(port.to_string()), false).unwrap();
         drop((b, same_checkout, released));
         fs::remove_dir_all(dir).unwrap();
     }
