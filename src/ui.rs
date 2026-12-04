@@ -1452,13 +1452,15 @@ fn draw_overlay(f: &mut Frame, app: &App) {
         Overlay::Mode { target, sel } => {
             let (provider, mode) = app.mode_of(*target);
             let opts = App::mode_options(&provider);
-            let r = popup(area, 64, opts.len() as u16 + 7);
+            let r = popup(area, 80, opts.len() as u16 + 7);
             f.render_widget(Clear, r);
+            // Label column, the ✓ and the borders: notes are cut, never wrapped.
+            let note_w = (r.width as usize).saturating_sub(2 + 14 + 3);
             let mut lines = vec![];
             for (i, (id, label, note)) in opts.iter().enumerate() {
                 if *id == BYPASS {
                     lines.push(Line::from(Span::styled(
-                        "─".repeat(58),
+                        "─".repeat((r.width as usize).saturating_sub(2)),
                         Style::default().fg(pal.border),
                     )));
                 }
@@ -1474,7 +1476,10 @@ fn draw_overlay(f: &mut Frame, app: &App) {
                         format!(" {:<13}", if *id == BYPASS { "⚠ Bypass" } else { label }),
                         st,
                     ),
-                    Span::styled(format!(" {note}"), Style::default().fg(pal.muted)),
+                    Span::styled(
+                        format!(" {}", trunc(note, note_w)),
+                        Style::default().fg(pal.muted),
+                    ),
                 ];
                 if *id == mode {
                     row.push(Span::styled(" ✓", Style::default().fg(pal.done)));
