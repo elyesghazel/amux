@@ -21,4 +21,10 @@ for (const name of ["entities", "parse5", "pdfjs-dist"]) {
   copyFileSync(`node_modules/${name}/LICENSE`, `dist/licenses/${name}.txt`);
 }
 
+// The PDF decoder must be the one `pdf-budget.js` limited.
+const decoders = readdirSync("dist/assets").filter((name) => /^pdf\.worker.*\.m?js$/.test(name));
+if (!decoders.length || !decoders.every((name) => readFileSync(join("dist/assets", name), "utf8").includes("perchPdfBudget"))) {
+  throw new Error("the built PDF worker has no decoding limits");
+}
+
 walk("dist");

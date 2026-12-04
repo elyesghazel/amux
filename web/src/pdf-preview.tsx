@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { AnnotationMode, getDocument, PDFWorker } from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
-import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
+// Built through `pdf-budget.js`, which bounds what the decoder may allocate.
+import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.mjs?worker&url";
 
 const decodeTimeout = 30_000;
 
@@ -20,6 +21,11 @@ export default function PdfPreview({ file, onError }: { file: Blob; onError(mess
     function fail() {
       if (active) onError("This PDF could not be opened. It may be damaged or password-protected.");
     }
+    function overBudget(event: MessageEvent) {
+      if (!event.data?.perchPdfBudget) return;
+      port?.terminate();
+      if (active) onError("This PDF expands past the preview limit. Download it to open it.");
+    }
 
     void file.arrayBuffer().then(async (data) => {
       if (!active) return;
@@ -27,6 +33,7 @@ export default function PdfPreview({ file, onError }: { file: Blob; onError(mess
       // back to running the document parser on the app's main thread.
       port = new Worker(workerUrl, { type: "module" });
       port.addEventListener("error", fail);
+      port.addEventListener("message", overBudget);
       worker = PDFWorker.create({ port });
       task = getDocument({
         data, worker, useWasm: false, disableWorkerRendering: true,
@@ -42,6 +49,7 @@ export default function PdfPreview({ file, onError }: { file: Blob; onError(mess
       active = false;
       clearTimeout(timer);
       port?.removeEventListener("error", fail);
+      port?.removeEventListener("message", overBudget);
       const release = () => {
         worker?.destroy();
         port?.terminate();

@@ -1,10 +1,12 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { pdfBudget } from "./pdf-budget.js";
 
 // The daemon serves dist/ with a CSP that forbids inline scripts, so the
 // build must not inline any (the module preload polyfill would).
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), pdfBudget()],
+  worker: { format: "es", plugins: () => [pdfBudget()] },
   build: {
     outDir: "dist",
     emptyOutDir: true,

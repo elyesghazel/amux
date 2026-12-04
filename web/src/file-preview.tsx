@@ -65,7 +65,8 @@ export function FilePreview({
         if (format.kind === "html") {
           const { staticHtml } = await import("./html-preview");
           const text = await file.text();
-          if (!request.signal.aborted) setContent({ kind: "html", markup: staticHtml(text) });
+          const markup = await staticHtml(text, request.signal);
+          if (!request.signal.aborted) setContent({ kind: "html", markup });
         } else if (format.kind === "pdf") {
           const { default: View } = await import("./pdf-preview");
           if (!request.signal.aborted) setContent({ kind: "pdf", file, View });

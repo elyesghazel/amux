@@ -824,9 +824,15 @@ The client also caps previews at 1 MiB for HTML or SVG, 32 MiB for raster images
 - HTML is parsed away from the browser document and rebuilt from an allowlist of passive
   elements and inline style properties in a shadow root. Scripts, frames, links, forms and
   external resources are discarded. Self-contained raster images can appear in the HTML.
+  Parsing runs in a worker that is killed after 5 s; it stops at 10,000 parser nodes, depth 64
+  or 4 MiB of copied text and attributes.
 - Raster images and video use typed in-memory URLs. Playback depends on the browser's codecs.
   SVG uses an opaque data URL in an image element. PDF.js renders one page at a time onto a
   canvas from a same-origin worker, with no scripting, forms or clickable annotations.
+  `web/pdf-budget.js` limits the worker at build time: 64 MiB per decoded buffer and 384 MiB
+  in total per preview, JPEG block buffers included. It decodes with PDF.js's JavaScript
+  decoders (the browser's decompressor can't be stopped part way) and refuses Brotli streams.
+  A `pdfjs-dist` update that moves one of these allocations fails the build.
 - The app CSP allows blob images and media and same-origin workers. It continues to forbid
   frames, plug-ins and inline JavaScript. Switching or closing a preview cancels its request
   and releases any object URL or PDF worker.
