@@ -31,14 +31,14 @@ test("html bounds the text copied along with repeated elements", () => {
   assert.throws(() => passiveHtml(`<p><i style="${style}">${"<p>y".repeat(100)}`), { message: tooComplex });
 });
 
-/** A one-page PDF whose compressed content stream expands to `size` bytes. */
-function pdf(size: number): Uint8Array {
-  const content = deflateSync(Buffer.alloc(size, " "));
+/** A one-page PDF from the page's resources, its content and further objects (numbered from 5). */
+function pdf(resources: string, content: Buffer, filter: string, more: Buffer[] = []): Uint8Array {
   const objects = [
     Buffer.from("<< /Type /Catalog /Pages 2 0 R >>"),
     Buffer.from("<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
-    Buffer.from("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>"),
-    Buffer.concat([Buffer.from(`<< /Filter /FlateDecode /Length ${content.length} >>\nstream\n`), content, Buffer.from("\nendstream")]),
+    Buffer.from(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << ${resources} >> >>`),
+    stream(filter, content),
+    ...more,
   ];
   let doc = Buffer.from("%PDF-1.6\n");
   const offsets: number[] = [];
@@ -52,24 +52,58 @@ function pdf(size: number): Uint8Array {
   )]));
 }
 
-test("the patched pdf decoder reads a normal page and refuses one that expands past the limit", async (t) => {
+function stream(dictionary: string, body: Buffer): Buffer {
+  return Buffer.concat([Buffer.from(`<< ${dictionary} /Length ${body.length} >>\nstream\n`), body, Buffer.from("\nendstream")]);
+}
+
+/** A compressed content stream that expands to `size` bytes. */
+const expanding = (size: number) => pdf("", deflateSync(Buffer.alloc(size, " ")), "/Filter /FlateDecode");
+
+/** Images that claim to be far larger than their data. */
+function largeImages(count: number): Uint8Array {
+  const names = Array.from({ length: count }, (_, i) => `/I${i} ${5 + i} 0 R`).join(" ");
+  const image = stream("/Type /XObject /Subtype /Image /Width 4000 /Height 4000 /ColorSpace /DeviceGray /BitsPerComponent 8", Buffer.alloc(8));
+  const draw = Array.from({ length: count }, (_, i) => `/I${i} Do`).join(" ");
+  return pdf(`/XObject << ${names} >>`, Buffer.from(draw), "", Array.from({ length: count }, () => image));
+}
+
+/** Forms that draw forms: `fan` to the power of `depth` rectangles. */
+function nestedForms(fan: number, depth: number): Uint8Array {
+  const draw = Buffer.from("/F Do ".repeat(fan));
+  const form = (resources: string, body: Buffer) => stream(`/Type /XObject /Subtype /Form /BBox [0 0 1 1] ${resources}`, body);
+  const forms = [form("", Buffer.from("0 0 1 1 re f"))];
+  for (let level = 1; level < depth; level++) {
+    forms.push(form(`/Resources << /XObject << /F ${4 + level} 0 R >> >>`, draw));
+  }
+  return pdf(`/XObject << /F ${4 + depth} 0 R >>`, draw, "", forms);
+}
+
+test("the patched pdf decoder reads a normal page and refuses ones over its limits", { timeout: 60_000 }, async (t) => {
   const require = createRequire(import.meta.url);
   const directory = mkdtempSync(join(tmpdir(), "perch-pdf-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const patched = join(directory, "pdf.worker.mjs");
   writeFileSync(patched, limitPdfWorker(readFileSync(require.resolve("pdfjs-dist/legacy/build/pdf.worker.mjs"), "utf8")));
-  const told: unknown[] = [];
-  const host = globalThis as { postMessage?: (message: unknown) => void };
+  const told: { perchPdfBudget?: boolean; perchPdfReady?: boolean }[] = [];
+  const host = globalThis as { postMessage?: (message: (typeof told)[number]) => void };
   host.postMessage = (message) => told.push(message);
-  t.after(() => delete host.postMessage);
+  t.after(() => void delete host.postMessage);
 
   const { getDocument, GlobalWorkerOptions } = await import("pdfjs-dist/legacy/build/pdf.mjs");
   GlobalWorkerOptions.workerSrc = pathToFileURL(patched).href;
-  for (const [size, refused] of [[64 * 1024, false], [maxStreamBytes + 1024, true]] as const) {
-    const task = getDocument({ data: pdf(size), useWasm: false, verbosity: 0 });
+  const cases = [
+    ["a normal page", expanding(64 * 1024), false],
+    ["a few large images", largeImages(2), false],
+    ["a stream past the limit", expanding(maxStreamBytes + 1024), true],
+    ["many large images", largeImages(12), true],
+    ["nested forms", nestedForms(10, 6), true],
+  ] as const;
+  for (const [name, data, refused] of cases) {
+    told.length = 0;
+    const task = getDocument({ data, useWasm: false, verbosity: 0, maxImageSize: 16_000_000 });
     const page = await (await task.promise).getPage(1);
     await page.getOperatorList().catch(() => undefined);
-    assert.deepEqual(told.length > 0, refused, `${size} bytes`);
+    assert.equal(told.some((message) => message.perchPdfBudget), refused, name);
     await task.destroy();
   }
 });

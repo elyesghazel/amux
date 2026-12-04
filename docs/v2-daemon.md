@@ -829,10 +829,15 @@ The client also caps previews at 1 MiB for HTML or SVG, 32 MiB for raster images
 - Raster images and video use typed in-memory URLs. Playback depends on the browser's codecs.
   SVG uses an opaque data URL in an image element. PDF.js renders one page at a time onto a
   canvas from a same-origin worker, with no scripting, forms or clickable annotations.
-  `web/pdf-budget.js` limits the worker at build time: 64 MiB per decoded buffer and 384 MiB
-  in total per preview, JPEG block buffers included. It decodes with PDF.js's JavaScript
-  decoders (the browser's decompressor can't be stopped part way) and refuses Brotli streams.
-  A `pdfjs-dist` update that moves one of these allocations fails the build.
+  `web/pdf-budget.js` limits the worker at build time. Per page shown: 64 MiB for one decoded
+  buffer or image, 384 MiB for all of them and 1,000,000 operators (forms can draw forms). It
+  decodes with PDF.js's JavaScript decoders (the browser's decompressor can't be stopped part
+  way) and refuses Brotli streams. The build fails if a `pdfjs-dist` update moves a patched
+  line, and the app opens no document with a worker that doesn't report itself as patched.
+  JBIG2, CCITT and JPX images (common in scans) are not decoded, so they stay blank.
+- Not bounded: the browser's own decoding of an image or SVG with huge dimensions or costly
+  filters can stall the tab, and an SVG opened in a new tab is a `data:` document with an
+  opaque origin, where its scripts can run without access to perch.
 - The app CSP allows blob images and media and same-origin workers. It continues to forbid
   frames, plug-ins and inline JavaScript. Switching or closing a preview cancels its request
   and releases any object URL or PDF worker.

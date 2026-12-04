@@ -6,18 +6,33 @@
 // moves one fails the build instead of shipping an unbounded decoder.
 
 export const maxStreamBytes = 64 * 1024 * 1024;
-export const maxDocumentBytes = 384 * 1024 * 1024;
+export const maxPageBytes = 384 * 1024 * 1024;
+export const maxPageOperations = 1_000_000;
 
 const budget = `
 let perchDecodedBytes = 0;
+let perchOperations = 0;
+function perchRefuse() {
+  // PDF.js recovers from errors inside a page, so the app is told directly.
+  globalThis.postMessage?.({ perchPdfBudget: true });
+  throw new Error("PDF decoding limit");
+}
 function perchCharge(bytes) {
   perchDecodedBytes += bytes;
-  if (bytes > ${maxStreamBytes} || perchDecodedBytes > ${maxDocumentBytes}) {
-    // PDF.js recovers from errors inside a page, so the app is told directly.
-    globalThis.postMessage?.({ perchPdfBudget: true });
-    throw new Error("PDF decoding limit");
-  }
+  if (!(bytes <= ${maxStreamBytes}) || perchDecodedBytes > ${maxPageBytes}) perchRefuse();
 }
+// Forms can draw forms, so a tiny file can ask for any number of operations.
+// Glyphs and path coordinates travel inside one operation and count too.
+function perchOperation(args) {
+  perchOperations += 1 + (Array.isArray(args?.[0]) ? args[0].length : 0) + ((args?.[1]?.[0]?.length ?? 0) >> 3);
+  if (perchOperations > ${maxPageOperations}) perchRefuse();
+}
+function perchNewPage() {
+  perchDecodedBytes = 0;
+  perchOperations = 0;
+}
+// The app opens no document with a worker that doesn't say this.
+globalThis.postMessage?.({ perchPdfReady: true });
 `;
 
 const patches = [
@@ -41,6 +56,26 @@ const patches = [
   [
     "    component.blockData = new Int16Array(blocksBufferSize);\n",
     "    perchCharge(2 * blocksBufferSize);\n    component.blockData = new Int16Array(blocksBufferSize);\n",
+  ],
+  // Image output is sized from the PDF's own dimensions, or its mask's, and
+  // JPEG and image decoders fill it without passing the buffers above.
+  [
+    "  async createImageData(forceRGBA = false, isOffscreenCanvasSupported = false) {\n    const drawWidth = this.drawWidth;\n    const drawHeight = this.drawHeight;\n",
+    "  async createImageData(forceRGBA = false, isOffscreenCanvasSupported = false) {\n    const drawWidth = this.drawWidth;\n    const drawHeight = this.drawHeight;\n    perchCharge(4 * drawWidth * drawHeight);\n",
+  ],
+  [
+    "    const computedLength = (width + 7 >> 3) * height;\n    const imgArray = await image.getImageData(computedLength);\n",
+    "    const computedLength = (width + 7 >> 3) * height;\n    perchCharge(4 * width * height);\n    const imgArray = await image.getImageData(computedLength);\n",
+  ],
+  // Every operator of a page is kept by the app until the page is dropped.
+  [
+    "  addOp(fn, args) {\n    this.optimizer.push(fn, args);\n",
+    "  addOp(fn, args) {\n    perchOperation(args);\n    this.optimizer.push(fn, args);\n",
+  ],
+  // The totals are per page shown.
+  [
+    "        const task = new WorkerTask(`GetOperatorList: page ${pageIndex}`);\n",
+    "        perchNewPage();\n        const task = new WorkerTask(`GetOperatorList: page ${pageIndex}`);\n",
   ],
 ];
 
