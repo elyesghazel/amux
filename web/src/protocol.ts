@@ -733,7 +733,7 @@ export interface ProviderCard {
 /** `provider_suggest` (#79): local runtimes and vetted packages. */
 export interface ProviderSuggest {
   ok: true;
-  runtimes: { id: string; name: string; base_url: string; models: string[] }[];
+  runtimes: { id: string; name: string; base_url: string; models: string[]; local: boolean }[];
   packages: ProviderPackage[];
   clis: Record<string, boolean>;
 }
@@ -760,6 +760,7 @@ export interface InstallPlan {
   preset: string;
   preset_command: string[];
   agent_config: [string, unknown] | null;
+  notes: string[];
 }
 
 export interface ProviderChange {

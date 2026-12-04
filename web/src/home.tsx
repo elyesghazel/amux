@@ -144,8 +144,9 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
       mode,
       cwd: sendAction.cwd,
       prompt: sendAction.prompt,
-      model,
-      effort: choice.effort,
+      // ACP agents take their model from their own config (#79).
+      model: provider === "acp" ? null : model,
+      effort: provider === "acp" ? null : choice.effort,
       continueFrom: draft?.from,
     });
     setBusy(false);

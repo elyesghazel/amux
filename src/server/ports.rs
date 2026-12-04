@@ -261,6 +261,20 @@ fn pane_processes(root: u32) -> HashSet<u32> {
     members
 }
 
+/// The uid that owns the socket listening on `port` (#79), to tell a local
+/// runtime from another user's process on the same port.
+pub(super) fn listener_uid(port: u16) -> Option<u32> {
+    ["/proc/net/tcp", "/proc/net/tcp6"]
+        .iter()
+        .find_map(|table| {
+            let text = std::fs::read_to_string(table).ok()?;
+            listeners(&text)
+                .into_iter()
+                .find(|(addr, _, _)| addr.port() == port)
+                .map(|(_, uid, _)| uid)
+        })
+}
+
 /// The LISTEN sockets of a /proc/net/tcp{,6} table: address, uid, inode.
 fn listeners(table: &str) -> Vec<(SocketAddr, u32, u64)> {
     table

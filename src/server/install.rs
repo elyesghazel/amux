@@ -11,15 +11,15 @@
 //! No shell, no `curl | sh`.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -30,7 +30,7 @@ use crate::config::Preset;
 use crate::proto::ServerMsg;
 
 use super::state::{IN_PANE, Server};
-use super::tailscale::{clean, executable, run_bounded};
+use super::tailscale::{clean, run_bounded};
 use super::{ClientId, ServerEvent};
 
 /// One downloadable build of a package for this machine.
@@ -98,6 +98,8 @@ pub(crate) struct Installer {
     pub lmstudio: String,
     pub protocols: &'static str,
     pub busy: Arc<AtomicBool>,
+    /// A `provider_suggest` probe is running: one at a time.
+    pub probing: Arc<AtomicBool>,
 }
 
 impl Default for Installer {
@@ -113,6 +115,7 @@ impl Default for Installer {
             lmstudio: "127.0.0.1:1234".into(),
             protocols: "=https",
             busy: Default::default(),
+            probing: Default::default(),
         }
     }
 }
@@ -137,13 +140,21 @@ fn runtime_model(name: &str) -> bool {
 
 const MAX_BODY: u64 = 256 * 1024;
 const PROBE_TIMEOUT: Duration = Duration::from_millis(800);
+const PROBE_DEADLINE: Duration = Duration::from_secs(3);
 
-/// `GET path` over plain HTTP on a local runtime; its JSON body.
-fn get_json(host: &str, path: &str) -> Result<Value> {
-    let addr: SocketAddr = host
-        .to_socket_addrs()?
-        .next()
-        .context("no address for the runtime")?;
+/// The address of `host`: an IP literal or `localhost`, never a DNS lookup.
+fn runtime_addr(host: &str) -> Option<SocketAddr> {
+    let host = match host.strip_prefix("localhost:") {
+        Some(port) => format!("127.0.0.1:{port}"),
+        None => host.to_owned(),
+    };
+    host.parse().ok()
+}
+
+/// `GET path` over plain HTTP on a runtime; its JSON body. Bounded in size
+/// and in total time, not just per read.
+fn get_json(addr: SocketAddr, host: &str, path: &str) -> Result<Value> {
+    let deadline = Instant::now() + PROBE_DEADLINE;
     let mut stream = TcpStream::connect_timeout(&addr, PROBE_TIMEOUT)?;
     stream.set_read_timeout(Some(PROBE_TIMEOUT))?;
     stream.set_write_timeout(Some(PROBE_TIMEOUT))?;
@@ -151,7 +162,19 @@ fn get_json(host: &str, path: &str) -> Result<Value> {
         format!("GET {path} HTTP/1.0\r\nHost: {host}\r\nAccept: application/json\r\n\r\n");
     stream.write_all(request.as_bytes())?;
     let mut raw = Vec::new();
-    stream.take(MAX_BODY).read_to_end(&mut raw)?;
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        ensure!(Instant::now() < deadline, "the runtime took too long");
+        let n = stream.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&chunk[..n]);
+        ensure!(
+            raw.len() as u64 <= MAX_BODY,
+            "the runtime's answer is too long"
+        );
+    }
     let text = String::from_utf8_lossy(&raw);
     let (head, body) = text.split_once("\r\n\r\n").context("no HTTP answer")?;
     let status = head.lines().next().unwrap_or_default();
@@ -163,13 +186,27 @@ fn get_json(host: &str, path: &str) -> Result<Value> {
     Ok(serde_json::from_str(body)?)
 }
 
-/// A runtime found on this machine, with the models it serves.
+/// Whether the process listening on loopback `port` is this user's or a
+/// system service's (uid below 1000, like the `ollama` service user), not
+/// another login on the same machine.
+fn trusted_listener(port: u16) -> bool {
+    super::ports::listener_uid(port).is_some_and(|uid| uid == crate::ipc::uid() || uid < 1000)
+}
+
+/// A runtime found on this machine, with the models it serves. `local` is
+/// false for an `OLLAMA_HOST` elsewhere; such a runtime is listed but never
+/// suggested. A loopback port held by another user is not listed at all.
 fn runtime(id: &str, host: &str) -> Option<Value> {
     let (name, path, list, key) = match id {
         "ollama" => ("Ollama", "/api/tags", "models", "name"),
         _ => ("LM Studio", "/v1/models", "data", "id"),
     };
-    let body = get_json(host, path).ok()?;
+    let addr = runtime_addr(host)?;
+    let local = addr.ip().is_loopback();
+    if local && !trusted_listener(addr.port()) {
+        return None;
+    }
+    let body = get_json(addr, host, path).ok()?;
     let models: Vec<&str> = body[list]
         .as_array()?
         .iter()
@@ -182,6 +219,7 @@ fn runtime(id: &str, host: &str) -> Option<Value> {
         "name": name,
         "base_url": format!("http://{host}/v1"),
         "models": models,
+        "local": local,
     }))
 }
 
@@ -192,6 +230,8 @@ struct Record {
     version: String,
     url: String,
     sha256: String,
+    /// The unpacked program's own hash, checked again before it is reused.
+    program_sha256: String,
     installed_at: u64,
 }
 
@@ -209,16 +249,17 @@ pub(crate) struct Plan {
     pub commands: Vec<Vec<String>>,
     pub preset: String,
     pub preset_command: Vec<String>,
-    /// The agent config file and its content, for a local runtime.
+    /// The agent config file perch writes and its content.
     pub agent_config: Option<(PathBuf, Value)>,
+    /// What else the user should know: unencrypted traffic, a replaced
+    /// preset, how the agent config combines with others.
+    pub notes: Vec<String>,
 }
 
 impl Plan {
     /// The hash a client sends back to confirm this exact plan.
-    pub fn confirm(&self) -> String {
-        hex(&Sha256::digest(
-            serde_json::to_vec(self).unwrap_or_default(),
-        ))
+    pub fn confirm(&self) -> Result<String> {
+        Ok(hex(&Sha256::digest(serde_json::to_vec(self)?)))
     }
 }
 
@@ -241,77 +282,114 @@ fn base_url_ok(url: &str) -> bool {
     })
 }
 
-/// OpenCode's config for one OpenAI-compatible runtime and model.
-fn opencode_config(runtime: &str, title: &str, base_url: &str, model: &str) -> Value {
-    json!({
+/// OpenCode's config: it asks before edits, commands and fetches, so
+/// perch's approvals see them (OpenCode allows them by default), and with a
+/// runtime, that runtime's model.
+fn opencode_config(runtime: Option<(&str, &str, &str, &str)>) -> Value {
+    let mut config = json!({
         "$schema": "https://opencode.ai/config.json",
-        "model": format!("{runtime}/{model}"),
-        "provider": {
-            runtime: {
+        "permission": {"edit": "ask", "bash": "ask", "webfetch": "ask"},
+    });
+    if let Some((key, title, base_url, model)) = runtime {
+        config["model"] = json!(format!("{key}/{model}"));
+        config["provider"] = json!({
+            key: {
                 "npm": "@ai-sdk/openai-compatible",
                 "name": title,
                 "options": {"baseURL": base_url},
                 "models": {model: {"name": model}},
             }
-        }
-    })
+        });
+    }
+    config
+}
+
+/// Create `dir` (mode 0700) if it is missing and check it: a real folder,
+/// not a link, ours, and writable by nobody else.
+fn private_dir(dir: &Path) -> Result<()> {
+    match DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e).with_context(|| format!("creating {}", dir.display())),
+    }
+    let meta = fs::symlink_metadata(dir)?;
+    ensure!(
+        meta.is_dir() && meta.uid() == crate::ipc::uid() && meta.permissions().mode() & 0o022 == 0,
+        "{} is not a private folder of this user: remove it first",
+        dir.display()
+    );
+    Ok(())
+}
+
+fn sha256_file(file: &mut File) -> Result<String> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut hasher = Sha256::new();
+    std::io::copy(file, &mut hasher)?;
+    Ok(hex(&hasher.finalize()))
 }
 
 /// Download, check and unpack `plan`; nothing it fetched runs here. Returns
 /// the recorded hash.
 pub(crate) fn fetch(plan: &Plan, protocols: &str) -> Result<String> {
     let a = &plan.artifact;
+    let package = plan.folder.parent().context("no package folder")?;
+    let providers = package.parent().context("no providers folder")?;
+    for dir in [providers, package, &plan.folder] {
+        private_dir(dir)?;
+    }
     if let Some(record) = read_record(&plan.folder)
         && record.sha256 == a.sha256
-        && executable(&plan.program)
+        && let Ok(mut program) = File::open(&plan.program)
+        && sha256_file(&mut program)? == record.program_sha256
     {
         return Ok(record.sha256);
     }
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&plan.folder)
-        .with_context(|| format!("creating {}", plan.folder.display()))?;
-    let archive = plan.folder.join("download.tar.gz");
-    let _ = fs::remove_file(&archive);
+    // Our own names: another install (or another daemon on this config
+    // folder) can't swap the archive between the check and the unpacking.
+    let mut archive = tempfile::Builder::new()
+        .prefix("download-")
+        .suffix(".tar.gz")
+        .tempfile_in(&plan.folder)?;
     let mut curl = Command::new("curl");
-    curl.args(curl_args(&a.url, &archive, protocols));
+    curl.args(curl_args(&a.url, archive.path(), protocols));
     let out = run_bounded(curl, "curl", Duration::from_secs(20 * 60))?;
     ensure!(
         out.status.success(),
         "the download failed: {}",
         clean(out.stderr.lines().last().unwrap_or("curl failed"))
     );
-    let mut hasher = Sha256::new();
-    let mut file = File::open(&archive)?;
-    std::io::copy(&mut file, &mut hasher)?;
-    let got = hex(&hasher.finalize());
-    if got != a.sha256 {
-        let _ = fs::remove_file(&archive);
-        bail!(
-            "the download's SHA-256 is {got}, not the pinned {}: nothing was installed",
-            a.sha256
-        );
-    }
-    let _ = fs::remove_file(&plan.program);
+    let got = sha256_file(archive.as_file_mut())?;
+    ensure!(
+        got == a.sha256,
+        "the download's SHA-256 is {got}, not the pinned {}: nothing was installed",
+        a.sha256
+    );
+    let unpacked = tempfile::Builder::new()
+        .prefix("unpack-")
+        .tempdir_in(&plan.folder)?;
     let mut tar = Command::new("tar");
-    tar.args(tar_args(&archive, &plan.folder, &a.member));
+    tar.args(tar_args(archive.path(), unpacked.path(), &a.member))
+        .env_remove("TAR_OPTIONS");
     let out = run_bounded(tar, "tar", Duration::from_secs(5 * 60))?;
-    let _ = fs::remove_file(&archive);
+    drop(archive);
     ensure!(
         out.status.success(),
         "unpacking failed: {}",
         clean(out.stderr.lines().last().unwrap_or("tar failed"))
     );
-    let meta = fs::symlink_metadata(&plan.program)
+    let member = unpacked.path().join(&a.member);
+    let meta = fs::symlink_metadata(&member)
         .with_context(|| format!("{} is not in the archive", a.member))?;
     ensure!(meta.is_file(), "{} in the archive is not a file", a.member);
-    fs::set_permissions(&plan.program, fs::Permissions::from_mode(0o700))?;
+    fs::set_permissions(&member, fs::Permissions::from_mode(0o700))?;
+    let program_sha256 = sha256_file(&mut File::open(&member)?)?;
+    fs::rename(&member, &plan.program)?;
     let record = Record {
         package: a.package.clone(),
         version: a.version.clone(),
         url: a.url.clone(),
         sha256: got.clone(),
+        program_sha256,
         installed_at: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs()),
@@ -325,6 +403,7 @@ pub(crate) fn fetch(plan: &Plan, protocols: &str) -> Result<String> {
 
 fn curl_args(url: &str, archive: &Path, protocols: &str) -> Vec<String> {
     [
+        "-q",
         "--fail",
         "--silent",
         "--show-error",
@@ -403,10 +482,11 @@ impl Server {
             .join(&artifact.package)
             .join(&artifact.version);
         let program = folder.join(&artifact.member);
-        let archive = folder.join("download.tar.gz");
+        let archive = folder.join("download-XXXXXX.tar.gz");
         let mut preset_command = vec![program.display().to_string()];
         preset_command.extend(artifact.args.iter().cloned());
-        let agent_config = match ask.runtime.as_deref() {
+        let mut notes = Vec::new();
+        let runtime = match ask.runtime.as_deref() {
             None => None,
             Some(runtime) => {
                 let model = ask.model.as_deref().unwrap_or_default();
@@ -432,13 +512,39 @@ impl Server {
                     }
                     _ => bail!("the runtime is ollama, lmstudio or openai"),
                 };
-                let file = self
-                    .providers_dir()
-                    .join(&artifact.package)
-                    .join(format!("{runtime}.json"));
-                Some((file, opencode_config(key, title, &base_url, model)))
+                if let Some(rest) = base_url.strip_prefix("http://") {
+                    let host = rest.split('/').next().unwrap_or_default();
+                    let local = runtime_addr(host).is_some_and(|a| a.ip().is_loopback());
+                    notes.push(if local {
+                        format!("{} prompts and the code it reads go to {base_url} on this machine, unencrypted.", artifact.name)
+                    } else {
+                        format!("{} prompts and the code it reads go to {base_url} on another machine, unencrypted.", artifact.name)
+                    });
+                }
+                Some((key, title, base_url, model.to_owned()))
             }
         };
+        let file = self.providers_dir().join(&artifact.package).join(format!(
+            "{}.json",
+            ask.runtime.as_deref().unwrap_or("perch")
+        ));
+        let content = opencode_config(
+            runtime
+                .as_ref()
+                .map(|(k, t, u, m)| (*k, *t, u.as_str(), m.as_str())),
+        );
+        notes.push(format!(
+            "{} asks before edits, commands and web fetches; OPENCODE_CONFIG is merged with its own global and project config.",
+            artifact.name
+        ));
+        let preset = format!("{}-agent", artifact.package);
+        if let Some(old) = self.cfg.presets.iter().find(|p| p.name == preset) {
+            notes.push(format!(
+                "Replaces preset {preset}, which runs `{}` now.",
+                clean(&old.command.join(" "))
+            ));
+        }
+        let agent_config = Some((file, content));
         Ok(Plan {
             artifact: artifact.clone(),
             commands: vec![
@@ -453,28 +559,50 @@ impl Server {
                 ],
                 [String::from("tar")]
                     .into_iter()
-                    .chain(tar_args(&archive, &folder, &artifact.member))
+                    .chain(tar_args(
+                        &archive,
+                        &folder.join("unpack-XXXXXX"),
+                        &artifact.member,
+                    ))
                     .collect(),
+                vec![
+                    "mv".into(),
+                    folder
+                        .join("unpack-XXXXXX")
+                        .join(&artifact.member)
+                        .display()
+                        .to_string(),
+                    program.display().to_string(),
+                ],
             ],
             folder,
             program,
-            preset: format!("{}-agent", artifact.package),
+            preset,
             preset_command,
             agent_config,
+            notes,
         })
     }
 
     /// `provider_suggest` (#79): runtimes and CLIs found here, and what fits.
     pub(super) fn provider_suggest(&mut self, client: ClientId, id: u64) {
-        if self.client_in_pane(client) {
+        let refused = if self.client_in_pane(client) {
+            Some(IN_PANE)
+        } else if self.installer.probing.swap(true, Ordering::SeqCst) {
+            Some("a provider check is already running")
+        } else {
+            None
+        };
+        if let Some(error) = refused {
             return self.send_to(
                 client,
                 ServerMsg::Reply {
                     id,
-                    result: Ok(json!({"ok": false, "error": IN_PANE})),
+                    result: Ok(json!({"ok": false, "error": error})),
                 },
             );
         }
+        let probing = self.installer.probing.clone();
         let hosts = [
             ("ollama", self.installer.ollama.clone()),
             ("lmstudio", self.installer.lmstudio.clone()),
@@ -501,9 +629,10 @@ impl Server {
                     .filter_map(|p| p.join().ok().flatten())
                     .collect()
             });
-            let local = found
-                .iter()
-                .find(|r| r["models"].as_array().is_some_and(|m| !m.is_empty()));
+            probing.store(false, Ordering::SeqCst);
+            let local = found.iter().find(|r| {
+                r["local"] == true && r["models"].as_array().is_some_and(|m| !m.is_empty())
+            });
             let packages: Vec<Value> = catalog
                 .iter()
                 .map(|a| {
@@ -567,7 +696,10 @@ impl Server {
             Ok(plan) => plan,
             Err(e) => return reply(self, json!({"ok": false, "error": format!("{e:#}")})),
         };
-        let hash = plan.confirm();
+        let hash = match plan.confirm() {
+            Ok(hash) => hash,
+            Err(e) => return reply(self, json!({"ok": false, "error": format!("{e:#}")})),
+        };
         let Some(confirm) = confirm else {
             return reply(self, json!({"ok": true, "plan": plan, "confirm": hash}));
         };
@@ -766,6 +898,13 @@ mod tests {
     fn ollama_is_found_and_opencode_suggested_with_its_model() {
         let (mut h, _) = harness("install-suggest");
         h.server.installer.ollama = fake_ollama();
+        let port = runtime_addr(&h.server.installer.ollama).unwrap().port();
+        assert!(trusted_listener(port), "our own listener is trusted");
+        assert!(!trusted_listener(9), "no listener, nothing trusted");
+        assert!(
+            runtime_addr("ollama.example:11434").is_none(),
+            "no DNS lookups"
+        );
         // Nothing listens there.
         h.server.installer.lmstudio = "127.0.0.1:9".into();
         h.attach_as(3, false);
@@ -805,7 +944,7 @@ mod tests {
             .server
             .install_plan(&ask(Some("ollama"), Some("llama3")))
             .unwrap();
-        assert_ne!(plan.confirm(), other.confirm());
+        assert_ne!(plan.confirm().unwrap(), other.confirm().unwrap());
         // Nothing was written by planning.
         assert!(!plan.folder.exists());
 
@@ -819,8 +958,21 @@ mod tests {
             !plan.folder.join("evil").exists(),
             "only the program is unpacked"
         );
-        assert!(!plan.folder.join("download.tar.gz").exists());
+        let left: Vec<_> = fs::read_dir(&plan.folder)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(
+            left.len(),
+            2,
+            "only the program and its record stay: {left:?}"
+        );
         let record = read_record(&plan.folder).unwrap();
+        assert_eq!(
+            record.program_sha256,
+            hex(&Sha256::digest(fs::read(&plan.program).unwrap()))
+        );
         assert_eq!(record.sha256, a.sha256);
         assert_eq!(record.version, "9.9.9");
         let mode = fs::metadata(plan.folder.join("install.json"))
@@ -843,6 +995,34 @@ mod tests {
         assert_eq!(preset.env["OPENCODE_CONFIG"], file.display().to_string());
         let written: Value = serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
         assert_eq!(written["model"], "ollama/qwen3:8b");
+        assert_eq!(written["permission"]["bash"], "ask");
+        assert!(plan.notes.iter().any(|n| n.contains("unencrypted")));
+        let again = h
+            .server
+            .install_plan(&ask(Some("ollama"), Some("qwen3:8b")))
+            .unwrap();
+        assert!(
+            again
+                .notes
+                .iter()
+                .any(|n| n.contains("Replaces preset opencode-agent"))
+        );
+
+        // A changed program is not reused: it is fetched and checked again.
+        fs::write(&plan.program, "#!/bin/sh\necho planted\n").unwrap();
+        fetch(&plan, "=file").unwrap();
+        assert_eq!(
+            fs::read_to_string(&plan.program).unwrap(),
+            "#!/bin/sh\necho 9.9.9\n"
+        );
+        // A folder others can write to is refused.
+        fs::set_permissions(&plan.folder, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(
+            fetch(&plan, "=file")
+                .unwrap_err()
+                .to_string()
+                .contains("not a private folder")
+        );
         assert_eq!(
             written["provider"]["ollama"]["options"]["baseURL"],
             format!("http://{}/v1", h.server.installer.ollama)
@@ -860,7 +1040,11 @@ mod tests {
         let error = fetch(&plan, "=file").unwrap_err().to_string();
         assert!(error.contains("not the pinned"), "{error}");
         assert!(!plan.program.exists());
-        assert!(!plan.folder.join("download.tar.gz").exists());
+        assert_eq!(
+            fs::read_dir(&plan.folder).unwrap().count(),
+            0,
+            "no archive left"
+        );
         assert!(read_record(&plan.folder).is_none());
     }
 

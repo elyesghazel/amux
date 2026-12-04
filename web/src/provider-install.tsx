@@ -249,6 +249,11 @@ function Package({
           {plan.plan.agent_config && (
             <pre>{JSON.stringify(plan.plan.agent_config[1], null, 2)}</pre>
           )}
+          {plan.plan.notes.map((note) => (
+            <p key={note} className="small muted">
+              {note}
+            </p>
+          ))}
         </div>
       )}
       {error && (
