@@ -481,7 +481,8 @@ only that agent.
   event queue (its reader waits beyond that, so a flooding agent holds at most 16 MiB there), and each agent
   keeps its newest 1000 events in memory.
 - Processes: each agent runs in its own session (`setsid`, so also its own process group): closing the pane
-  stops the tools it started, and the pane check below finds tools that daemonized by their session. An
+  stops the tools it started, and the pane check below finds tools that daemonized, by their session or,
+  once they detach into a session of their own, because the daemon adopted them (section 5, pane check). An
   agent pane gets `PERCH_ENV`, `PERCH`, `PERCH_PANE` and `PERCH_PARENT`, but neither `PERCH_SOCKET` nor
   `PERCH_PANE_TOKEN`: nothing in it needs them (no hooks, no perch MCP server), and with `PERCH_PANE` but no
   token a `perch` call from its tools is rejected instead of acting as the pane. Prompts and agent output are
@@ -489,8 +490,8 @@ only that agent.
 - Not from inside a pane: `agent_answer`, `new_agent`, `agent_set_mode`, `trust_folder`, `agent_handoff`, `agent_resume`, `config_set`,
   `agents_purge`, `schedule_save`, `schedule_enable`, `schedule_delete` and `schedule_run`,
   and `/allow`, `/deny`, `/always`, `/trust`, `/handoff`, `/resume` typed into an agent pane, are refused when the WebSocket peer on the local socket is a pane's process or a
-  descendant of one (terminal or agent pane), the same `SO_PEERCRED` + `/proc` walk as for `perch pair`
-  (section 5), decided once per connection and failing closed. A process in a pane could otherwise approve its
+  descendant of one (terminal or agent pane) or of the daemon, the same `SO_PEERCRED` + `/proc` walk as for
+  `perch pair` (section 5, pane check), decided once per connection and failing closed. A process in a pane could otherwise approve its
   own agent's requests through the socket. A prompt typed or sent from a pane still works (that is how a
   parent drives a sub-agent). TCP peers can't be traced to a process; they need a device token, which a pane
   doesn't have.
@@ -666,9 +667,9 @@ setting to loosen this.
   device stops a running transfer before its file is named.
 - Unix socket (the local CLI): uid check as always, and refused for a process a pane started, by the same
   descendant check as `perch pair`, for uploads and downloads. A TCP peer can't be traced to a process;
-  there the token is the whole check. Like `perch pair`'s check this is a guardrail: a pane process that
-  detaches with `setsid`, or reads a token file, gets through, and gains only what its own file access
-  already gives it.
+  there the token is the whole check. Like `perch pair`'s check this is a guardrail (section 5, pane check):
+  a pane process that gets another program to act for it, or reads a token file, gets through, and gains
+  only what its own file access already gives it.
 
 **Where.** Only agent panes: their folder is fixed when the agent is created, while a terminal pane's
 working folder can be set by anything that prints an escape sequence. An agent in `/`, in the home folder
@@ -746,6 +747,37 @@ the daemon itself dies mid-upload; uploads are not deleted when the agent is clo
 The daemon is a remote shell. One auth or Origin bug means remote code execution on the VPS.
 
 - **Unix socket:** 0700 directory plus an `SO_PEERCRED` uid check, no token needed.
+- **Pane check (#68).** Requests that would let an agent act beyond its pane (listed in section 3 and
+  below) are refused when the local peer runs inside perch. On Linux the daemon reads the peer's pid
+  (`SO_PEERCRED`) and walks `/proc/<pid>/stat` up to pid 1 (at most 128 hops; an unreadable entry fails
+  closed). The peer is inside when it or an ancestor is a process a pane started, when it is in the session
+  such a process leads, or when the daemon itself is a proper ancestor: perch started it, directly or not.
+  - Detaching doesn't leave: at start the daemon makes itself a child subreaper
+    (`PR_SET_CHILD_SUBREAPER`), so a process that leaves its pane with `setsid` plus a double fork is
+    reparented to the daemon instead of init and is still found by the walk, even after its pane closed.
+  - Reaping: the daemon reaps those adopted orphans on a reaper thread (once a second, only when
+    `waitid(WNOWAIT)` reports an exited child). It reaps a zombie child only when it is outside the daemon's
+    own session (git and other plain commands stay in it) and was not started through `reaper::own`, which
+    records every child the daemon starts with `setsid` (panes, agents, notify commands) under the lock the
+    reaper scans with. So a pane's or an agent's exit status always goes to its owner; a missed orphan only
+    stays a zombie until the daemon exits.
+  - Why not cgroups: a per-pane cgroup v2 needs a delegated subtree. An auto-started daemon runs in the
+    login session's scope, which the user can't write without root, so it would only work under a systemd
+    user unit, and the same user can move a process to another cgroup it owns (`systemd-run --user`) just
+    as it can leave a process tree. The subreaper needs no root, works under any Linux since 3.4, in
+    containers too, and covers every way of leaving by fork. Per-pane tokens in the environment stay a
+    complement (a process can drop them).
+  - Fallback: if `prctl` fails, the daemon logs it and keeps the parent walk alone, which then misses a
+    process that detached. It does not fail closed for every caller it can't place: without the subreaper a
+    detached pane process and a shell outside perch look the same (both end at init or the user manager),
+    so failing closed would refuse `perch pair`, `perch config` and schedules from every normal shell. Other
+    platforms skip the check.
+  - Limits: a guardrail against an agent driving perch, not a sandbox. Still outside the check: a process
+    that gets something outside perch to run a command for it (`systemd-run --user`, `at`, cron, an
+    existing tmux server, `ssh localhost`, a shell rc file), one that ptraces a process outside perch,
+    and a detached process that outlives the daemon (a restart hands it to init; the panes die with the old
+    daemon, it doesn't). A process that can write the config or the state dir as the same user is out of
+    scope anyway.
 - **TCP is off by default.** It is enabled with `[server] listen = "127.0.0.1:7878"`. The recommended remote path is `tailscale serve`: real TLS (iOS needs a secure context for notifications and the clipboard), and it stays inside the tailnet. No TLS in the daemon for v2.0.
 - **TLS client.** The CLI/TUI client speaks TLS itself (rustls with the webpki roots, blocking IO, verification always on, no insecure flag): `https://` for the pairing POST, `wss://` for attach; an environment `url = "https://host"` attaches to `wss://host/`, like `http` maps to `ws`. Plain `http://` / `ws://` is refused before any network IO unless the host is 127.0.0.1, ::1 or localhost (and a plain connection only goes to loopback addresses), so the device token never crosses a network in the clear. Idle detection, connect timeout, reconnect with backoff and token re-auth run unchanged over TLS.
 - **Plain loopback links don't auto-reconnect.** A `ws://127.0.0.1:PORT` environment (e.g. an SSH port tunnel) cannot authenticate the server: if the tunnel drops, any local user or process can bind the freed port and would receive the Bearer token on the next retry. So a plain link gets one immediate reconnect attempt, then the TUI exits and says why; run `perch` again once the tunnel is back. Only `https://` / `wss://` links retry in the background with backoff (250 ms up to 5 s) until the daemon answers. Prefer TLS via `tailscale serve` over SSH port tunnels.
@@ -761,7 +793,7 @@ The daemon is a remote shell. One auth or Origin bug means remote code execution
   - The cookie lasts 30 days from pairing (it isn't renewed on use), so a browser or the desktop app stays paired across restarts, then pairs again. Expiry only makes the client drop the cookie; the device and its token stay valid until `perch devices revoke`, which refuses the cookie at once because every upgrade is checked against the device list.
   - Cookie isolation is per host, not per port: every other service on the same host name (another localhost port, another `tailscale serve` port on the same name) receives the cookie too. `__Host-` and `Secure` keep other hosts from setting or reading it, not other ports. Don't serve untrusted apps on the daemon's host name.
   - Scopes: `full` and `view`.
-  - Not from inside a pane: on Linux the daemon reads the requester's pid (`SO_PEERCRED`) and refuses `pair` and `devices revoke` when that process or an ancestor (walking `/proc/<pid>/stat` up to pid 1, at most 128 hops) is a process a pane started, or when it is in the session such a process leads (reparented orphans keep it). Unreadable `/proc` entries fail closed. The error says to run `perch pair` from a shell outside perch; `perch devices ls` stays allowed. This stops an agent minting a network credential by running `perch pair`, not a process that deliberately detaches into a new session (`setsid`, `systemd-run`); like the pane token, it is a guardrail, not a sandbox. Other platforms skip the check.
+  - Not from inside a pane: on Linux the daemon reads the requester's pid (`SO_PEERCRED`) and refuses `pair` and `devices revoke` when that process or an ancestor (walking `/proc/<pid>/stat` up to pid 1, at most 128 hops) is a process a pane started, when it is in the session such a process leads, or when the daemon started it (pane check above: a process that detaches with `setsid` is adopted by the daemon and still caught). Unreadable `/proc` entries fail closed. The error says to run `perch pair` from a shell outside perch; `perch devices ls` stays allowed. This stops an agent minting a network credential by running `perch pair`, not one that gets a program outside perch to run it (`systemd-run --user`); like the pane token, it is a guardrail, not a sandbox. Other platforms skip the check.
 - **Origin and Host checks:** always check `Origin` against the daemon's own origin plus the Tauri origins (WebSocket upgrades are not covered by CORS), and check `Host` against an allowlist (against DNS rebinding).
 - `Tailscale-User-Login` may be logged, and is trusted only when the peer is 127.0.0.1 behind `tailscale serve`. It never replaces the token.
 - **Permission modes (#62):** Bypass runs every tool without asking, so picking a mode is agent control: a
@@ -769,10 +801,10 @@ The daemon is a remote shell. One auth or Origin bug means remote code execution
   legacy socket, the CLI and the MCP tools, and Auto/Bypass are never preset or schedule modes, so an agent
   can't escalate itself or a sibling by spawning one either. Bypass also needs an explicit `confirm_bypass`,
   starts only between turns and ends with the daemon, and an agent in Auto or Bypass takes no prompt from a
-  pane. All of this rests on the pane check, with its gap: a process that detaches into a new session
-  (`setsid` plus a double fork, `systemd-run`) is no longer seen as inside a pane and can pick a mode like
-  any local client. Like the pane token, this is a guardrail against an agent driving perch, not a sandbox:
-  a process that can write the config or the state dir as the same user is out of scope.
+  pane. All of this rests on the pane check above: since #68 a process that detaches into a new session
+  (`setsid` plus a double fork) is still inside, because the daemon adopts it; one that gets a program
+  outside perch to act for it (`systemd-run --user` and the other limits listed there) is not. Like the pane
+  token, this is a guardrail against an agent driving perch, not a sandbox.
 - **Never the default:** binding 0.0.0.0, skipping auth for "trusted networks", tokens in query strings, `view` clients sending input, or the auto-started local daemon opening TCP.
 
 ## 6. Migration steps
