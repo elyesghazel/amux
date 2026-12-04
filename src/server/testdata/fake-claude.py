@@ -214,6 +214,23 @@ for line in sys.stdin:
             finish("metered", total_cost_usd=spent["cost"], modelUsage={
                 "fake-model": model,
                 "fake-small": model | {"cacheReadInputTokens": 0, "contextWindow": 100000}})
+        elif text.startswith("plan "):
+            # The todo list as a TodoWrite call: the first done, the second
+            # in progress; a sub-agent's list is its own.
+            todos = [{"content": f"Step {i + 1}", "activeForm": f"Doing step {i + 1}",
+                      "status": "completed" if i == 0 else "in_progress" if i == 1 else "pending"}
+                     for i in range(int(text.split()[1]))]
+            out({"type": "assistant", "session_id": session, "parent_tool_use_id": "toolu_sub",
+                 "message": {"content": [{"type": "tool_use", "id": "toolu_subplan",
+                     "name": "TodoWrite", "input": {"todos": [{"content": "Sub", "status": "pending",
+                     "activeForm": "Sub"}]}}]}})
+            out({"type": "assistant", "session_id": session, "parent_tool_use_id": None,
+                 "message": {"content": [{"type": "tool_use", "id": f"toolu_plan{len(todos)}",
+                     "name": "TodoWrite", "input": {"todos": todos}}]}})
+            out({"type": "user", "session_id": session, "message": {"content": [{
+                "type": "tool_result", "tool_use_id": f"toolu_plan{len(todos)}",
+                "content": "Todos have been modified successfully."}]}})
+            finish("planned")
         elif text == "compact":
             out({"type": "system", "subtype": "compact_boundary", "session_id": session,
                  "uuid": str(uuid.uuid4()), "compact_metadata": {

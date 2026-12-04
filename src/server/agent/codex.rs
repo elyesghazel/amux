@@ -973,6 +973,14 @@ impl AgentPane {
                 out.push(notice("warn", str_at(params, "summary").unwrap_or("")));
             }
             "thread/tokenUsage/updated" => self.codex_token_usage(params),
+            // The agent's todo list (#46).
+            "turn/plan/updated" => {
+                if let Some(plan) =
+                    super::plan::from_codex(params, crate::server::agent_panes::now_ms())
+                {
+                    self.plan = super::plan::keep(plan);
+                }
+            }
             "account/rateLimits/updated" => self.usage_report = usage::codex_update(params),
             // Deprecated for the `contextCompaction` item.
             "thread/compacted" if !self.codex().compaction_items => {

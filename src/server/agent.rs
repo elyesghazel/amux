@@ -22,7 +22,8 @@ use serde_json::{Value, json};
 
 use crate::layout::PaneId;
 use crate::proto::{
-    AgentDecision, AgentLimit, AgentMeta, AgentMeters, AgentProfileMeta, PendingPermission,
+    AgentDecision, AgentLimit, AgentMeta, AgentMeters, AgentPlan, AgentProfileMeta,
+    PendingPermission,
 };
 
 use super::profiles;
@@ -32,6 +33,7 @@ use super::ServerEvent;
 pub mod brief;
 mod codex;
 mod meters;
+pub mod plan;
 pub mod usage;
 
 pub use brief::{Brief, BriefPhase, Links};
@@ -405,6 +407,10 @@ pub struct AgentPane {
     pub meters: AgentMeters,
     /// The meters as last written to the store.
     pub saved_meters: AgentMeters,
+    /// The agent's newest todo list (#46, see `plan.rs`).
+    pub plan: Option<AgentPlan>,
+    /// The plan as last written to the store.
+    pub saved_plan: Option<AgentPlan>,
     /// Claude: the model of the newest main-loop message, the one whose
     /// context the meter shows (sub-agents have their own).
     main_model: Option<String>,
@@ -460,6 +466,8 @@ impl AgentPane {
             usage_asked: None,
             meters: AgentMeters::default(),
             saved_meters: AgentMeters::default(),
+            plan: None,
+            saved_plan: None,
             main_model: None,
             window_model: None,
             relaunch: false,
@@ -1048,12 +1056,23 @@ impl AgentPane {
                                 out.push(json!({"kind": "text", "text": clip(text, MAX_TEXT)}));
                             }
                         }
-                        Some("tool_use") => out.push(json!({
+                        Some("tool_use") => {
+                            // The main loop's todo list (#46); a sub-agent's
+                            // is its own.
+                            if str_at(block, "name") == Some("TodoWrite")
+                                && message["parent_tool_use_id"].is_null()
+                                && let Some(plan) =
+                                    plan::from_claude(&block["input"], super::agent_panes::now_ms())
+                            {
+                                self.plan = plan::keep(plan);
+                            }
+                            out.push(json!({
                             "kind": "tool_use",
                             "tool_use_id": str_at(block, "id").map(|s| clip(s, 200)),
                             "name": clip(str_at(block, "name").unwrap_or("tool"), 200),
                             "input": clip_json(block.get("input").unwrap_or(&Value::Null), MAX_INPUT_JSON),
-                        })),
+                            }));
+                        }
                         _ => {}
                     }
                 }
@@ -1338,6 +1357,7 @@ impl AgentPane {
                 .map(|p| p.spec.provider.clone())
                 .collect(),
             meters: self.meters.clone(),
+            plan: self.plan.clone(),
             continue_at: self.continue_at,
             brief: self.brief_meta(),
             continued_to: self.links.continued_to.clone(),

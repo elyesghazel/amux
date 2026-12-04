@@ -524,6 +524,9 @@ pub struct AgentMeta {
     /// Context, tokens, cost and run time, as far as they are known.
     #[serde(default, skip_serializing_if = "AgentMeters::is_empty")]
     pub meters: AgentMeters,
+    /// The agent's newest todo list (#46), from its own tool calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<AgentPlan>,
     /// Context use in percent from which the pane offers "Continue in new
     /// thread" (#57, `[agents] handoff_at`); absent when the offer is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -671,6 +674,39 @@ impl AgentMeters {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+}
+
+/// The todo list an agent keeps while it works (#46): Claude's `TodoWrite`
+/// calls, Codex's `turn/plan/updated`. The newest list replaces the last.
+/// It is the agent's own text, shown as plain text, never acted on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentPlan {
+    pub items: Vec<AgentPlanItem>,
+    /// Codex's note on why the plan changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explanation: Option<String>,
+    /// Who wrote it: it stays after a handoff until the new provider writes one.
+    pub provider: String,
+    /// When perch saw it (Unix ms).
+    pub updated_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentPlanItem {
+    pub text: String,
+    /// Claude's present-tense form of an item in progress ("Running tests").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<String>,
+    pub status: AgentPlanStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPlanStatus {
+    Pending,
+    InProgress,
+    Completed,
 }
 
 /// A session cost, in millionths of a US dollar.

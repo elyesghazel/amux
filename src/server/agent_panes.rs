@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::config::Preset;
 use crate::layout::PaneId;
 use crate::proto::{
-    AgentCursor, AgentDecision, AgentMeters, AgentState, PaneToken, RingKind, ServerMsg,
+    AgentCursor, AgentDecision, AgentMeters, AgentPlan, AgentState, PaneToken, RingKind, ServerMsg,
 };
 use crate::transport;
 
@@ -539,6 +539,12 @@ impl Server {
             })
             .unwrap_or_default();
         agent.saved_meters = agent.meters.clone();
+        agent.plan = stored
+            .plan
+            .as_deref()
+            .and_then(|json| serde_json::from_str::<AgentPlan>(json).ok())
+            .and_then(agent::plan::keep);
+        agent.saved_plan = agent.plan.clone();
         // A turn the old daemon never saw end counts up to its last event.
         let last_seen = tail
             .last()
@@ -1081,6 +1087,16 @@ impl Server {
         else {
             return;
         };
+        if agent.plan != agent.saved_plan {
+            agent.saved_plan = agent.plan.clone();
+            if let Some(store) = self.store.as_mut() {
+                let json = agent
+                    .plan
+                    .as_ref()
+                    .and_then(|plan| serde_json::to_string(plan).ok());
+                store.set_plan(&agent.id, json.as_deref());
+            }
+        }
         if agent.meters == agent.saved_meters {
             return;
         }
@@ -1120,6 +1136,7 @@ impl Server {
         }
         let before = (agent.busy, agent.pending.len(), agent.session_id.clone());
         let meters = agent.meters.clone();
+        let plan = agent.plan.clone();
         let events = match line {
             Line::Json(message) => {
                 let mut events = agent.ingest(message);
@@ -1136,7 +1153,8 @@ impl Server {
         };
         let after = (agent.busy, agent.pending.len(), agent.session_id.clone());
         let session = (before.2 != after.2).then(|| (agent.id.clone(), after.2.clone()));
-        let metered = agent.meters != meters;
+        // A new todo list (#46) goes out and to the store like the meters.
+        let metered = agent.meters != meters || agent.plan != plan;
         if events.is_empty() && before == after {
             // Only the numbers moved: nothing to record or draw. They go out
             // with the next refresh, so a flood of usage lines costs no

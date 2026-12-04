@@ -11,7 +11,8 @@
 # NAME" asks to apply a file change that creates NAME, "hang" asks and never
 # finishes; "limit" fails the turn with the usageLimitExceeded error; "meter N"
 # reports a context of N tokens, "compact" compacts and reports the smaller
-# context, "compact-quiet" compacts without reporting it; anything else is
+# context, "compact-quiet" compacts without reporting it; "plan N" reports a
+# plan of N steps, the first done and the second in progress; anything else is
 # echoed back as an agent message. FAKE_RESETS=N reports N reset credits;
 # FAKE_RESET_OUTCOME names what spending one answers ("silent": nothing,
 # "error": a JSON-RPC error).
@@ -159,6 +160,13 @@ for line in sys.stdin:
         elif word == "meter":
             token_usage(turn, int(text.split()[1]))
             finish(turn, "metered")
+        elif word == "plan":
+            steps = [{"step": f"Step {i + 1}",
+                      "status": "completed" if i == 0 else "inProgress" if i == 1 else "pending"}
+                     for i in range(int(text.split()[1]))]
+            out({"method": "turn/plan/updated", "params": {"threadId": thread, "turnId": turn,
+                 "explanation": "Fake plan", "plan": steps}})
+            finish(turn, "planned")
         elif word in ("compact", "compact-quiet"):
             item = {"type": "contextCompaction", "id": f"cc_{count}"}
             item_note("item/started", item, turn)

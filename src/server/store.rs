@@ -87,8 +87,9 @@ const BUSY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Schema version: 2 added `agents.legs` (#55), 3 `agents.parked_limit`
 /// (#31), 4 the schedules (#26), 5 the search index (#29), 6 `agents.meters`
-/// (#45), 7 `agents.links` (#57), 8 `agents.profile` (#34).
-const VERSION: i64 = 8;
+/// (#45), 7 `agents.links` (#57), 8 `agents.profile` (#34), 9 `agents.plan`
+/// (#46).
+const VERSION: i64 = 9;
 /// Pre-profile daemons reject this provider instead of resuming the session
 /// with the ordinary Claude preset. Current readers require its binding.
 const PROFILE_PROVIDER: &str = "claude-profile";
@@ -108,6 +109,8 @@ pub struct StoredAgent {
     pub limit: Option<String>,
     /// The agent's meters (`proto::AgentMeters`), as JSON.
     pub meters: Option<String>,
+    /// The agent's todo list (`proto::AgentPlan`, #46), as JSON.
+    pub plan: Option<String>,
     /// Continued in / from another thread (#57, `agent::Links`), as JSON.
     pub links: Option<String>,
     pub last_activity_ms: u64,
@@ -226,6 +229,14 @@ impl Store {
             db.execute_batch("ALTER TABLE agents ADD COLUMN profile TEXT;")
                 .context("upgrading the agent store")?;
         }
+        // Version 9 (#46): the agent's todo list.
+        let has_plan = db
+            .prepare("SELECT 1 FROM pragma_table_info('agents') WHERE name = 'plan'")?
+            .exists([])?;
+        if !has_plan {
+            db.execute_batch("ALTER TABLE agents ADD COLUMN plan TEXT;")
+                .context("upgrading the agent store")?;
+        }
         // Version 5 (#29): the search index, built from the events already
         // stored, in batches. The version is set once every event is in, so
         // a start cut short goes on at the next one; an older perch that set
@@ -312,6 +323,14 @@ impl Store {
             params![agent, meters],
         );
         self.check("saving an agent's meters", result);
+    }
+
+    pub fn set_plan(&mut self, agent: &str, plan: Option<&str>) {
+        let result = self.db.execute(
+            "UPDATE agents SET plan = ?2 WHERE id = ?1",
+            params![agent, plan],
+        );
+        self.check("saving an agent's plan", result);
     }
 
     /// The agent moved to another provider (#55): its current provider and
@@ -645,7 +664,7 @@ impl Store {
             let mut query = self.db.prepare(&format!(
                 "SELECT id, label, provider, program, cwd, model, permission_mode, session_id,
                         (SELECT MAX(id) FROM events WHERE agent = agents.id), legs, parked_limit, meters,
-                        links, profile, COALESCE(
+                        links, profile, plan, COALESCE(
                             (SELECT ts FROM events WHERE agent = agents.id AND kind IN ('user', 'turn_end')
                              ORDER BY id DESC LIMIT 1), created_ms)
                  FROM agents WHERE {filter}",
@@ -681,7 +700,8 @@ impl Store {
                         meters: row.get(11)?,
                         links: row.get(12)?,
                         profile,
-                        last_activity_ms: row.get::<_, i64>(14)?.max(0) as u64,
+                        plan: row.get(14)?,
+                        last_activity_ms: row.get::<_, i64>(15)?.max(0) as u64,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -920,6 +940,7 @@ mod tests {
         store.append("a1", &rows, &[("req-1", 2)], &[]);
         store.set_session("a1", Some("sess-1"));
         store.set_meters("a1", r#"{"run_ms":42}"#);
+        store.set_plan("a1", Some(r#"{"items":[]}"#));
         drop(store);
         for file in [path.clone(), path.with_extension("sqlite-wal")] {
             if let Ok(meta) = std::fs::metadata(&file) {
@@ -935,6 +956,7 @@ mod tests {
         assert_eq!(a.session_id.as_deref(), Some("sess-1"));
         assert_eq!(a.last_id, 3);
         assert_eq!(a.meters.as_deref(), Some(r#"{"run_ms":42}"#));
+        assert_eq!(a.plan.as_deref(), Some(r#"{"items":[]}"#));
         assert_eq!(a.pending, vec!["req-1".to_string()]);
         assert!(a.spec.env.is_empty(), "preset env is never stored");
         assert_eq!(a.spec.program, vec!["claude".to_string()]);

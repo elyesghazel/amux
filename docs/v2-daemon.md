@@ -359,6 +359,14 @@ only that agent.
     run time stays, and so does `cost`, labelled with the provider that reported it until the new one
     reports its own.
   - Only agent panes have meters. Terminal panes running an agent report none.
+- Plan panel (#46): `AgentMeta.plan?:{items:[{text, active?, status:"pending"|"in_progress"|"completed"}],
+  explanation?, provider, updated_ms}`, the agent's newest todo list, read from what the provider sends:
+  Claude's main-loop `TodoWrite` tool call (`todos[].content/activeForm/status`; a sub-agent's list, with a
+  `parent_tool_use_id`, is its own) and Codex's `turn/plan/updated` (`plan[].step/status`, `explanation`).
+  The newest list replaces the last, an empty one clears it, and it stays across a handoff until the new
+  provider writes one. At most 100 items of 500 bytes, 2000 bytes of explanation. Stored as JSON in
+  `agents.plan` (store v9) and published like the meters. It is the agent's own text: clients show it as
+  plain text, never as markup or links. Claude Code's newer `TaskCreate`/`TaskUpdate` tools are not read.
 - Plan usage (#65): `state.usage?:[{provider, account, label, agents:[pane],
   windows:[{kind:"five_hour"|"weekly"|"other", used (percent), resets_at?}], resets?,
   reset?:{state:"pending"|"done"|"failed", message}, updated_at}]`, one entry per account: agents with the
