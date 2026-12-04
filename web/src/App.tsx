@@ -54,6 +54,7 @@ import { environmentLabel } from "./environments";
 import { type TermEvents, Terminals } from "./terminal";
 import { CloseWorkspace, NewWorktree } from "./worktree";
 import { DiffPanel } from "./diff";
+import { statusCounters } from "./status-counts";
 
 export function App() {
   const [pairLink, setPairLink] = useState(() => {
@@ -1393,7 +1394,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
   }
 
   const allPanes = projects.flatMap((p) => p.workspaces.flatMap((w) => w.agents.map((a) => activity(a.pane))));
-  const tally = (a: string) => allPanes.filter((x) => x === a).length;
+  const counters = statusCounters(allPanes);
   const project = projects.find((p) => p.workspaces.some((w) => w.ws.id === wsId));
   const crumb =
     deskView === "inbox"
@@ -1587,18 +1588,17 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
           )}
           {status.kind !== "live" && <StatusLine status={status} />}
           <span className="spacer" />
-          <span title="working">
-            <span className="sd working" />
-            {tally("working")}
-          </span>
-          <span className="st-need" title="need you">
-            <span className="sd needs" />
-            {tally("needs")} need you
-          </span>
-          <span title="done">
-            <span className="sd done" />
-            {tally("done")}
-          </span>
+          {counters.map((c) => (
+            <span
+              key={c.kind}
+              className={`st-count st-${c.kind}${c.zero ? " zero" : ""}`}
+              title={c.title}
+              aria-label={c.title}
+            >
+              <span className={`sd ${c.kind}`} />
+              {c.count} {c.label}
+            </span>
+          ))}
         </footer>
         {dialogs}
       </div>

@@ -4164,8 +4164,11 @@ button.search-hit:hover {
 .statusbar > span {
   gap: 0.375rem;
 }
-.statusbar .st-need {
+.statusbar .st-needs:not(.zero) {
   color: var(--need);
+}
+.statusbar .st-count.zero {
+  opacity: 0.5;
 }
 
 /* Machines first: the attached machine tops the sidebar. */
