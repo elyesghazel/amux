@@ -145,7 +145,12 @@ daemon; refused from inside a pane):
   perch download ID PATH [-o DEST] [--force]
                              fetch PATH, relative to the agent's folder
 
-devices (needs [server] listen = \"127.0.0.1:7878\" and perch serve):
+devices (needs perch serve and remote access on, or [server] listen):
+  perch remote [status]       whether other devices can connect, and how
+  perch remote on [--method tailscale|local]
+                             start the loopback listener; tailscale (the
+                             default) also runs tailscale serve with HTTPS
+  perch remote off            undo what perch set up for remote access
   perch pair --label NAME [--scope full|view]
                              print a single-use pairing code and QR (5 min)
   perch pair --redeem CODE (-e ENV | --url https://HOST) [--label NAME]
@@ -270,6 +275,10 @@ fn real_main() -> Result<()> {
         Some("devices") => {
             attach_only("devices")?;
             return pairing::devices(&args[1..]);
+        }
+        Some("remote") => {
+            attach_only("remote")?;
+            return pairing::remote(&args[1..]);
         }
         Some("mcp") => return mcp::serve(),
         Some("agents") => {

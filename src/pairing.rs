@@ -99,6 +99,61 @@ pub fn pair(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// `perch remote [status|on [--method tailscale|local]|off]` (#64).
+pub fn remote(args: &[String]) -> Result<()> {
+    const USAGE: &str = "usage: perch remote [status | on [--method tailscale|local] | off]";
+    let reply = match args.first().map(String::as_str) {
+        None | Some("status") => ipc::request(&Request::RemoteStatus)?,
+        Some("on") => {
+            let method = match flag(args, "--method")?.as_deref() {
+                None => None,
+                Some("tailscale") => Some(crate::config::RemoteMethod::Tailscale),
+                Some("local" | "loopback") => Some(crate::config::RemoteMethod::Loopback),
+                Some(other) => bail!("unknown method '{other}'\n{USAGE}"),
+            };
+            ipc::request(&Request::RemoteSet {
+                enabled: true,
+                method,
+            })?
+        }
+        Some("off") => ipc::request(&Request::RemoteSet {
+            enabled: false,
+            method: None,
+        })?,
+        Some(_) => bail!(USAGE),
+    };
+    if reply["ok"] != true {
+        bail!(
+            "{}",
+            reply["error"].as_str().unwrap_or("perch did not answer")
+        );
+    }
+    let method = match reply["method"].as_str() {
+        Some("tailscale") => "Tailscale",
+        Some("loopback") => "local network only",
+        _ => "-",
+    };
+    if reply["enabled"] == true {
+        println!("remote access: on ({method})");
+        println!("  url     {}", reply["url"].as_str().unwrap_or("-"));
+    } else {
+        println!("remote access: off");
+    }
+    if let Some(listen) = reply["listen"].as_str() {
+        println!("  listen  {listen}");
+    }
+    if reply["tailscale"]["found"] == false {
+        println!(
+            "  tailscale: {}",
+            reply["tailscale"]["error"].as_str().unwrap_or("not found")
+        );
+    }
+    if reply["enabled"] == true {
+        println!("pair a device with: perch pair --label NAME");
+    }
+    Ok(())
+}
+
 pub fn devices(args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
         None | Some("ls" | "list") => {
