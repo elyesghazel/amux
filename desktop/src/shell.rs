@@ -388,6 +388,7 @@ fn fnv(seed: u64, text: &str) -> u64 {
 /// Where a daemon keeps its cookies. Browsers hand a host's cookies to every
 /// port of it, so every origin gets a store of its own: a readable start and a
 /// hash of the whole origin.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn store_name(url: &Url) -> String {
     let origin = origin(url);
     let readable: String = origin

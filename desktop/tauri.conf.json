@@ -23,6 +23,9 @@
       "../assets/icon-192.png",
       "../assets/icon-512.png",
       "icons/icon.ico"
-    ]
+    ],
+    "macOS": {
+      "minimumSystemVersion": "14.0"
+    }
   }
 }
