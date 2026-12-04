@@ -920,6 +920,13 @@ impl Server {
             let e = format!("workspace {ws} has no worktree perch created");
             return self.deliver(reply, Err(Refused::other(e)));
         };
+        let archived = self.archived_in(ws, &meta.path);
+        if archived > 0 {
+            let e = format!(
+                "{archived} archived thread(s) work in this worktree: restore and close them first, or keep the worktree"
+            );
+            return self.deliver(reply, Err(Refused::other(e)));
+        }
         self.trust.reload();
         let trusted = self.trust.contains(&meta.repo);
         if force {

@@ -1050,8 +1050,8 @@ impl Server {
         self.publish_state();
     }
 
-    /// Remove a pane from the active layout, keeping the workspace if it still has other panes.
-    pub(super) fn detach_pane(&mut self, id: PaneId, wi: usize) -> Option<Workspace> {
+    /// Drop queued output, sizes and subscriptions of a pane that leaves.
+    pub(super) fn unwatch(&mut self, id: PaneId) {
         self.pending_output.remove(&id);
         self.sizing.remove(&id);
         for view in self.views.values_mut() {
@@ -1061,6 +1061,11 @@ impl Server {
             client.unsubscribe(id);
             client.agent_unsubscribe(id);
         }
+    }
+
+    /// Remove a pane from the active layout, keeping the workspace if it still has other panes.
+    pub(super) fn detach_pane(&mut self, id: PaneId, wi: usize) -> Option<Workspace> {
+        self.unwatch(id);
         let ws = self.workspaces.remove(wi);
         let removed = if matches!(ws.root, Node::Leaf(_)) {
             Some(ws)
@@ -1186,11 +1191,14 @@ impl Server {
             self.detach(id);
         }
         for (pane, bytes) in std::mem::take(&mut self.pending_output) {
+            let Some(offset) = self.panes.get(&pane).map(|p| p.offset) else {
+                continue;
+            };
             self.stream(
                 pane,
                 &ServerMsg::Output {
                     pane,
-                    offset: self.panes[&pane].offset,
+                    offset,
                     bytes,
                 },
                 now,

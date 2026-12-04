@@ -994,6 +994,10 @@ impl App {
         panes: Vec<PaneMeta>,
         resubscribe: bool,
     ) {
+        // Archived threads (#32) are in no workspace: nothing to draw or follow.
+        let panes = panes
+            .into_iter()
+            .filter(|p| !p.agent.as_ref().is_some_and(|a| a.archived));
         let active = self.ws().map(|ws| ws.id);
         let layout_changed = !self
             .workspaces
@@ -1867,6 +1871,27 @@ mod tests {
             panes,
             usage: Vec::new(),
         });
+    }
+
+    #[test]
+    fn an_archived_thread_is_neither_viewed_nor_subscribed() {
+        let mut app = App::new(Config::default(), |_| {});
+        emit_state(&mut app, vec![workspace(1, 1, Node::Leaf(1))]);
+        let agent: crate::proto::AgentMeta = serde_json::from_value(serde_json::json!({
+            "id": "a", "provider": "claude", "permission_mode": "default", "last_event": 0,
+            "busy": false, "running": false, "pending": [], "archived": true
+        }))
+        .unwrap();
+        let mut archived = app.views[&1].meta.clone();
+        archived.id = 2;
+        archived.agent = Some(agent);
+        app.handle_message(ServerMsg::State {
+            rev: app.rev + 1,
+            workspaces: vec![workspace(1, 1, Node::Leaf(1))],
+            panes: vec![app.views[&1].meta.clone(), archived],
+            usage: Vec::new(),
+        });
+        assert!(!app.views.contains_key(&2));
     }
 
     #[test]

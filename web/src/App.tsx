@@ -671,10 +671,15 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
       },
       continueIn,
       paneOf: (agent) => [...panesRef.current.values()].find((p) => p.agent?.id === agent)?.id ?? null,
-      openPane,
+      // A linked thread may be archived: restoring it opens it.
+      openPane: (pane) => {
+        const meta = panesRef.current.get(pane);
+        if (meta?.agent?.archived) restore(meta);
+        else openPane(pane);
+      },
       thread: threads,
     }),
-    [agentLogs, live, files, command, continueIn, openPane, threads],
+    [agentLogs, live, files, command, continueIn, openPane, threads, restore],
   );
 
   const host: PaneHost = useMemo(

@@ -217,10 +217,19 @@ impl Server {
         }
     }
 
-    /// Every pane, in workspace order.
+    /// Panes in the layout, then the archived threads: a parent waiting for a
+    /// helper that was put aside still finds it.
     fn all_panes(&self) -> Vec<PaneId> {
+        let mut archived: Vec<PaneId> = self
+            .panes
+            .keys()
+            .copied()
+            .filter(|&id| self.archived(id))
+            .collect();
+        archived.sort_unstable();
         (0..self.workspaces.len())
             .flat_map(|i| self.ws_panes(i))
+            .chain(archived)
             .collect()
     }
 
@@ -235,6 +244,7 @@ impl Server {
             "preset": p.preset,
             "parent": p.parent,
             "workspace": ws.map(|w| self.ws_name(w)),
+            "archived": self.archived(id),
             "state": p.state.as_str(),
             "message": p.last_message,
             "exit_code": p.exited,
@@ -323,6 +333,7 @@ impl Server {
             .panes
             .values()
             .filter(|p| p.parent.is_some() && p.exited.is_none())
+            .filter(|p| !p.agent.as_ref().is_some_and(|a| a.links.archived))
             .count();
         if live >= a.max_agents {
             return Err(format!(

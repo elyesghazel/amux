@@ -120,7 +120,7 @@ impl Server {
     /// it loads them on its next start.
     pub(super) fn trust_folder(&mut self, pane: PaneId) -> Result<(), String> {
         let dir = self
-            .agent_mut(pane)?
+            .active_agent_mut(pane)?
             .spec
             .workdir()
             .ok_or("the agent has no folder")?;

@@ -420,6 +420,10 @@ only that agent.
   like any pane. `[agents] settle_after_days` and `archive_after_days` (0 = off, the default) do the same
   to threads without a prompt or finished turn for that long; threads waiting for you are left alone and
   pinned threads are never archived automatically. Without a history store the commands fail.
+  Archiving ends the agent's process group, so background commands it left running (dev servers,
+  watchers) stop too, also on automatic archiving; perch can't tell they exist. An archived thread
+  gives up its worktree ports, stays in `perch ls` with `archived: true`, and blocks removing the
+  worktree it works in.
 - Config: a preset with `agent = "claude"` (plus optional `model`, `permission_mode`) starts an agent pane
   wherever a preset is used (`new_workspace`, `split`, `perch spawn --preset`). The default config has
   `claude-agent` and `codex-agent`. A Claude preset's `command` may add arguments, but none that perch sets or that weaken prompting: an

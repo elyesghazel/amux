@@ -2,10 +2,12 @@
 //! process and takes it out of the layout, with its history and provider
 //! session still attached to the same agent.
 
+use std::path::Path;
+
 use ratatui::layout::Rect;
 
 use crate::layout::{Node, PaneId};
-use crate::proto::{AgentState, ThreadAction};
+use crate::proto::{AgentState, ThreadAction, WorkspaceId};
 
 use super::agent::AgentPane;
 use super::state::{Server, Workspace};
@@ -31,10 +33,7 @@ impl Server {
     /// An archived thread was closed: drop what only it still held on to.
     /// Returns its workspace if no other archived thread came from it.
     pub(super) fn forget_archived(&mut self, pane: PaneId) -> Option<Workspace> {
-        for client in self.clients.values_mut() {
-            client.unsubscribe(pane);
-            client.agent_unsubscribe(pane);
-        }
+        self.unwatch(pane);
         let wanted: Vec<_> = self
             .panes
             .values()
@@ -46,6 +45,23 @@ impl Server {
             .copied()
             .find(|id| !wanted.contains(id))?;
         self.archived_workspaces.remove(&orphan)
+    }
+
+    /// Archived threads that came from workspace `ws` or work below `dir`:
+    /// removing that worktree would leave them without a folder.
+    pub(super) fn archived_in(&self, ws: WorkspaceId, dir: &Path) -> usize {
+        self.panes
+            .values()
+            .filter_map(|p| p.agent.as_deref())
+            .filter(|a| a.links.archived)
+            .filter(|a| {
+                a.archived_from == Some(ws)
+                    || a.spec
+                        .cwd
+                        .as_deref()
+                        .is_some_and(|cwd| cwd.starts_with(dir))
+            })
+            .count()
     }
 
     pub(super) fn thread_action(
@@ -134,8 +150,14 @@ impl Server {
                 .get_mut(&pane)
                 .expect("the agent pane is still kept");
             session.ring = None;
-            session.state = AgentState::Done;
+            if session.state != AgentState::Exited {
+                session.state = AgentState::Done;
+            }
             session.working = false;
+            if archiving {
+                // Its worktree ports are free for others until it runs again.
+                session.worktree_env = None;
+            }
         }
         Ok(true)
     }
@@ -337,6 +359,44 @@ mod tests {
         act(&mut h, plain, ThreadAction::Restore).unwrap();
         h.server.threads_due();
         assert!(!meta(&h, plain).settled && !meta(&h, plain).archived);
+    }
+
+    #[test]
+    fn closing_an_archived_pane_with_queued_output_does_not_panic() {
+        let mut h = Harness::with_store("archive-flush");
+        let pane = h.new_agent();
+        turn(&mut h, pane, "hello");
+        act(&mut h, pane, ThreadAction::Archive).unwrap();
+        assert!(h.server.trust_folder(pane).is_err());
+        h.attach_as(1, false);
+        h.server.agents_purge(Some(pane)).unwrap();
+        h.server.close_pane(pane);
+        h.server.flush_streams(std::time::Instant::now());
+        assert!(!h.server.panes.contains_key(&pane));
+    }
+
+    #[test]
+    fn an_archived_thread_is_still_listed_and_guards_its_folder() {
+        let mut h = Harness::with_store("archive-list");
+        let pane = h.new_agent();
+        turn(&mut h, pane, "hello");
+        let ws = h.server.workspaces[h.server.ws_of(pane).unwrap()].id;
+        let dir = h.server.panes[&pane]
+            .agent
+            .as_deref()
+            .unwrap()
+            .spec
+            .workdir()
+            .unwrap();
+        assert_eq!(h.server.archived_in(ws, &dir), 0);
+        act(&mut h, pane, ThreadAction::Archive).unwrap();
+        assert_eq!(
+            h.server.archived_in(ws, std::path::Path::new("/elsewhere")),
+            1
+        );
+        let list = h.server.request(crate::proto::Request::List);
+        assert_eq!(list["panes"][0]["id"], pane, "{list}");
+        assert_eq!(list["panes"][0]["archived"], true);
     }
 
     #[test]
