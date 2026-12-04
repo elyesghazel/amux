@@ -1007,10 +1007,13 @@ The TUI keeps working after each step.
    doesn't answer gets the app's own page (`perch-shell:` protocol, no script, `default-src 'none'`, served
    only to the window showing it) with the reason and links the window's navigation handler turns into a
    switch. Daemon pages get `environments` (names, state, round trip, offline since; no URLs) and
-   `switch_environment(name)` (a configured name, once per 2 s), refused unless the caller is the window on
-   screen showing a daemon. The title "perch - <name>" and the tray's environment entries belong to the shell,
-   so a page can't rename or remove them. Cookies aren't separated by port, so plain-http origins and origins
-   sharing a host name each get their own webview data directory. The configured daemons are trusted to the
+   `switch_environment(name)` (a configured name, once per 2 s, refused while the user's own switch is on its
+   way), refused unless the caller is the window on screen, showing a daemon and still on its origin. A window
+   opened on a page's request takes focus only if the one before had it. The title "perch - <name>" and the tray's environment entries belong to the shell,
+   so a page can't rename or remove them. Cookies aren't separated by port, so every origin gets its own webview data
+   directory, named after a hash of the origin (on macOS a data store identifier, hence macOS 14; not verified
+   there). A `#pair=` code is dropped from later windows once a page has loaded with it.
+   The configured daemons are trusted to the
    extent that any of them can move the window to another one.
    Check: the Windows laptop pairs and attaches to the VPS.
 

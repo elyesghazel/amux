@@ -311,10 +311,9 @@ pick it in the tray. Switching opens that daemon in a fresh window. If it
 doesn't answer, the app says so, with the reason, on a page of its own where
 you can retry or pick another: it never opens a different environment (or a
 local daemon) by itself. Each daemon is paired separately; a `#pair=CODE` in
-its `url` is used the first time the app opens it. Daemons on plain-http
-loopback addresses, or sharing a host name, get their own cookie store, so
-their logins don't overwrite each other (after an update such a daemon may ask
-to pair once more). New environments are added in the file; restart the app to
+its `url` is used the first time the app opens it. Every daemon keeps its login
+in a cookie store of its own, so none sees or overwrites another's (macOS needs
+version 14 for that; after an update the app may ask to pair once more). New environments are added in the file; restart the app to
 pick them up.
 
 The window runs the page on the daemon's own origin, so pairing works as in a
@@ -329,7 +328,8 @@ refused except for the microphone, which dictation needs and which the
 daemon's page gets without a further prompt from the app (the system's own
 microphone setting still applies), and it can't navigate away from the daemon's
 origin. Every daemon you list can ask to switch to another (at most once every
-two seconds), so list only daemons you trust. A web link that asks for a
+two seconds, and never over a switch of yours that is still connecting), so
+list only daemons you trust. A web link that asks for a
 new window opens in the system browser, at most one per second; any other
 attempt to leave is dropped. The daemon's cookie lasts 30 days, so the app
 stays paired across restarts and has to pair again after that, or once its
