@@ -7074,6 +7074,7 @@ input[type="radio"] {
 .dict-act select {
   max-width: 100%;
   min-width: 0;
+}
 /* Keymap (#111): the shortcut overlay, the find bar, a hidden sidebar. */
 .keys-overlay {
   width: min(34rem, calc(100vw - 2rem));
