@@ -27,3 +27,9 @@ export const FIELD_SELECTOR = 'input, textarea, select, [contenteditable]:not([c
 
 /** The smallest font size a field may have on a touch screen. */
 export const MIN_FIELD_PX = 16;
+
+/** The phone layout: narrow windows, and touch screens held sideways (a
+ * phone in landscape is wider than 720px but has no room for the desktop
+ * layout, least of all with the keyboard up). styles.css uses the same
+ * query. */
+export const PHONE_QUERY = "(max-width: 720px), (pointer: coarse) and (max-height: 500px)";

@@ -105,9 +105,10 @@ export function Home({ projects, env, onStart, onOpen, draft, onDiscard }: HomeP
   const box = useRef<HTMLTextAreaElement>(null);
 
   // A brief can open by itself when it is ready: it takes no focus then, so
-  // keys meant for something else don't land in it.
+  // keys meant for something else don't land in it. On a touch screen the
+  // box waits for a tap: focus there means the keyboard (102).
   useEffect(() => {
-    if (!draft) box.current?.focus();
+    if (!draft && matchMedia("(pointer: fine)").matches) box.current?.focus();
   }, [draft]);
 
   // Dictated text (#63). A brief is only ever sent by pressing Send.

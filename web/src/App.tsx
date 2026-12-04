@@ -58,7 +58,7 @@ import { DiffPanel } from "./diff";
 import type { PrInfo } from "./ship";
 import { safeUrl } from "./ship-parse";
 import { statusCounters } from "./status-counts";
-import { FIELD_SELECTOR, viewportVars } from "./viewport";
+import { FIELD_SELECTOR, PHONE_QUERY, viewportVars } from "./viewport";
 
 export function App() {
   const [pairLink, setPairLink] = useState(() => {
@@ -108,7 +108,7 @@ export function App() {
 }
 
 const coarse = window.matchMedia("(pointer: coarse)").matches;
-const phoneQuery = window.matchMedia("(max-width: 720px)");
+const phoneQuery = window.matchMedia(PHONE_QUERY);
 
 /** iOS keeps the layout viewport when the keyboard opens: pin the app to
  * the visual viewport so the composer and key bar sit right above the

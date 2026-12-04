@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { MIN_FIELD_PX, viewportVars } from "../src/viewport.ts";
+import { MIN_FIELD_PX, PHONE_QUERY, viewportVars } from "../src/viewport.ts";
 
 const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
 const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
@@ -60,4 +60,13 @@ test("no height is measured against the layout viewport", () => {
   const code = css.replace(/\/\*[\s\S]*?\*\//g, "");
   assert.doesNotMatch(code, /\d(vh|svh|lvh)\b/);
   assert.match(code, /--vh1: calc\(var\(--vvh, 100dvh\) \/ 100\)/);
+});
+
+test("styles.css and the app agree on what the phone layout is", () => {
+  const queries = [...css.matchAll(/@media ([^{]*)\{/g)].map((m) => m[1].trim()).filter((q) => q.includes("720px"));
+  // Rules for every touch screen add a bare `(pointer: coarse)`; they cover
+  // the phone layout as well.
+  const phone = queries.filter((q) => !q.split(",").some((part) => part.trim() === "(pointer: coarse)"));
+  assert.ok(phone.length >= 4);
+  for (const q of phone) assert.equal(q, PHONE_QUERY);
 });

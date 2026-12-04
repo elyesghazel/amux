@@ -99,7 +99,11 @@ export function SearchView({
   const seq = useRef(0);
   const input = useRef<HTMLInputElement>(null);
 
-  useEffect(() => input.current?.focus(), []);
+  // On a touch screen the field waits for a tap: focus there means the
+  // keyboard (102).
+  useEffect(() => {
+    if (matchMedia("(pointer: fine)").matches) input.current?.focus();
+  }, []);
 
   async function run(cursor?: string) {
     const id = ++seq.current;
