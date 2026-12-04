@@ -240,6 +240,7 @@ fn handle(msg: &Value) -> Option<Value> {
 
 pub fn serve() -> Result<()> {
     let out = Arc::new(Mutex::new(std::io::stdout()));
+    let mut calls = Vec::new();
     for line in std::io::stdin().lock().lines() {
         let line = line?;
         if line.trim().is_empty() {
@@ -250,13 +251,18 @@ pub fn serve() -> Result<()> {
         };
         // Each request on its own thread: wait_for_agents blocks for minutes.
         let out = out.clone();
-        std::thread::spawn(move || {
+        calls.retain(|c: &std::thread::JoinHandle<()>| !c.is_finished());
+        calls.push(std::thread::spawn(move || {
             if let Some(reply) = handle(&msg) {
                 let mut o = out.lock().unwrap();
                 let _ = writeln!(o, "{reply}");
                 let _ = o.flush();
             }
-        });
+        }));
+    }
+    // Answer what was asked before stdin closed.
+    for call in calls {
+        let _ = call.join();
     }
     Ok(())
 }
