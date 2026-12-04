@@ -359,6 +359,7 @@ fn remote_and_view_clients_may_not_change_it_or_pair() {
     let change = Request::RemoteSet {
         enabled: false,
         method: None,
+        public_url: None,
     };
     let pair = Request::Pair {
         label: None,
@@ -677,4 +678,46 @@ fn turning_off_says_what_stays_reachable_and_drops_the_code() {
     // The code issued while on no longer pairs.
     let (status, reply) = redeem(&addr, &addr, &code);
     assert_ne!(status, 200, "{reply}");
+}
+
+#[test]
+fn a_domain_of_ones_own_is_allowed_and_removed_when_turned_off() {
+    let daemon = start(None);
+    let domain = |url: &str| {
+        daemon.legacy(
+            &json!({"op": "remote_set", "enabled": true, "method": "loopback", "public_url": url})
+                .to_string(),
+        )
+    };
+    for bad in [
+        "http://perch.example.com",
+        "https://perch.example.com/path",
+        "https://user@perch.example.com",
+        "https://perch.example.com:443",
+        "https://a.example,b.example",
+        "https://localhost",
+        "perch.example.com",
+    ] {
+        assert_eq!(domain(bad)["ok"], false, "{bad}");
+    }
+    let tailscale = daemon.legacy(
+        r#"{"op":"remote_set","enabled":true,"method":"tailscale","public_url":"https://a.example.com"}"#,
+    );
+    assert_eq!(tailscale["ok"], false, "{tailscale}");
+    let on = domain("https://Perch.Example.com/");
+    assert_eq!(on["ok"], true, "{on}");
+    assert_eq!(on["url"], "https://perch.example.com");
+    assert_eq!(
+        config(&daemon).server.public_url.as_deref(),
+        Some("https://perch.example.com")
+    );
+    // Switching to Tailscale drops the domain perch wrote.
+    let on = set(&daemon, true, Some("tailscale"));
+    assert_eq!(on["ok"], true, "{on}");
+    assert!(on["url"].as_str().unwrap().ends_with(".ts.net"), "{on}");
+    let on = domain("https://perch.example.com");
+    assert_eq!(on["url"], "https://perch.example.com", "{on}");
+    let off = set(&daemon, false, None);
+    assert_eq!(off["ok"], true, "{off}");
+    assert_eq!(config(&daemon).server.public_url, None);
 }

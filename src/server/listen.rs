@@ -1065,8 +1065,12 @@ fn remote_request(req: Request, shared: &Shared, caller: &Caller) -> Value {
     };
     match req {
         Request::RemoteStatus => access.status(caller),
-        Request::RemoteSet { enabled, method } => access
-            .set(caller, enabled, method)
+        Request::RemoteSet {
+            enabled,
+            method,
+            public_url,
+        } => access
+            .set(caller, enabled, method, public_url.as_deref())
             .unwrap_or_else(|error| json!({"ok": false, "error": format!("{error:#}")})),
         req => access.devices(caller, req),
     }

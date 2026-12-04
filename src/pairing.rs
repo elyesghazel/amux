@@ -114,11 +114,13 @@ pub fn remote(args: &[String]) -> Result<()> {
             ipc::request(&Request::RemoteSet {
                 enabled: true,
                 method,
+                public_url: None,
             })?
         }
         Some("off") => ipc::request(&Request::RemoteSet {
             enabled: false,
             method: None,
+            public_url: None,
         })?,
         Some(_) => bail!(USAGE),
     };

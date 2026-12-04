@@ -271,15 +271,23 @@ impl RemoteAccess {
         caller: &Caller,
         enabled: bool,
         method: Option<RemoteMethod>,
+        public_url: Option<&str>,
     ) -> Result<Value> {
         if let Err(reason) = caller.control {
             bail!(reason);
         }
+        let domain = match public_url {
+            Some(url) if enabled && method == Some(RemoteMethod::Loopback) => {
+                Some(remote::own_domain(url)?)
+            }
+            Some(_) => bail!("a domain of your own goes with turning on method \"loopback\""),
+            None => None,
+        };
         let mut inner = self.inner();
         let mut cfg = self.read_config(&inner)?;
         let result = if enabled {
             let method = method.or(inner.method).unwrap_or(RemoteMethod::Tailscale);
-            self.enable(&mut inner, &mut cfg, method)
+            self.enable(&mut inner, &mut cfg, method, domain)
         } else {
             self.disable(&mut inner, &mut cfg)
         };
@@ -297,6 +305,7 @@ impl RemoteAccess {
         inner: &mut Inner,
         cfg: &mut Config,
         method: RemoteMethod,
+        domain: Option<String>,
     ) -> Result<()> {
         if method == RemoteMethod::Loopback {
             self.serve_off(inner, cfg)?;
@@ -312,7 +321,19 @@ impl RemoteAccess {
             }
         };
         let mut public_url = cfg.server.public_url.clone();
+        // A URL perch wrote for the other method doesn't carry over; one set
+        // by hand stays.
+        let stale = public_url.is_some()
+            && public_url == inner.setup.public_url
+            && inner.method != Some(method);
+        if stale {
+            public_url = None;
+        }
         let mut wrote_url = None;
+        if let Some(domain) = domain {
+            public_url = Some(domain.clone());
+            wrote_url = Some(domain);
+        }
         if method == RemoteMethod::Tailscale {
             let tailscale = Tailscale::find(cfg.server.tailscale.as_deref())?;
             let (_, name) = tailscale.status()?;
@@ -378,7 +399,7 @@ impl RemoteAccess {
         if wrote_listen.is_some() {
             inner.setup.listen = wrote_listen;
         }
-        if wrote_url.is_some() {
+        if wrote_url.is_some() || stale {
             inner.setup.public_url = wrote_url;
         }
         cfg.server.public_url = public_url;

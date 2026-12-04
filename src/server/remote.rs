@@ -59,6 +59,29 @@ fn parse_url(url: &str) -> Result<(String, String)> {
     Ok((format!("{scheme}://{authority}"), authority.to_owned()))
 }
 
+/// A domain the user puts in front of the listener (#35), as `public_url`:
+/// https with a plain host and port, nothing that could smuggle a second host
+/// into the `Host` and `Origin` allowlists.
+pub(super) fn own_domain(url: &str) -> Result<String> {
+    let (origin, authority) = parse_url(url)?;
+    let origin = origin.to_ascii_lowercase();
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority.as_str(), None),
+    };
+    ensure!(
+        origin.starts_with("https://")
+            && host.len() <= 253
+            && host.contains('.')
+            && host.split('.').all(|label| {
+                !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            })
+            && port.is_none_or(|p| p.parse::<u16>().is_ok_and(|p| p != 0 && p != 443)),
+        "give your domain as https://perch.example.com (with a port only when it isn't 443)"
+    );
+    Ok(origin)
+}
+
 /// What the upgrade request proved about the client.
 #[derive(Debug)]
 pub enum Auth {

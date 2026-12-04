@@ -1004,6 +1004,10 @@ pub enum Request {
         enabled: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         method: Option<crate::config::RemoteMethod>,
+        /// The user's own https domain in front of the loopback listener
+        /// (#35); only with `method: loopback`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        public_url: Option<String>,
     },
     /// Delete the stored history of one agent pane, or of all agents (`all`).
     /// Refused from inside a pane.
