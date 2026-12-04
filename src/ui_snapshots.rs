@@ -86,6 +86,7 @@ fn state(app: &mut App, panes: Vec<PaneMeta>) {
         workspaces: vec![ws],
         panes,
         usage: Vec::new(),
+        clients: 0,
     });
 }
 

@@ -382,6 +382,10 @@ pub enum ServerMsg {
         /// Plan usage per provider (#65), as far as agents reported it.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         usage: Vec<ProviderUsage>,
+        /// Connections attached from outside the panes (#99), for the
+        /// clients' footers. 0 from older daemons.
+        #[serde(default)]
+        clients: u32,
     },
     #[serde(skip)]
     Output {

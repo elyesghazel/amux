@@ -1875,6 +1875,7 @@ mod tests {
             workspaces,
             panes,
             usage: Vec::new(),
+            clients: 0,
         });
     }
 
@@ -1895,6 +1896,7 @@ mod tests {
             workspaces: vec![workspace(1, 1, Node::Leaf(1))],
             panes: vec![app.views[&1].meta.clone(), archived],
             usage: Vec::new(),
+            clients: 0,
         });
         assert!(!app.views.contains_key(&2));
     }

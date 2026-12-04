@@ -909,6 +909,10 @@ impl Server {
         }
     }
 
+    fn attached_clients(&self) -> u32 {
+        self.clients.values().filter(|c| !c.in_pane()).count() as u32
+    }
+
     pub(super) fn state_message(&self) -> ServerMsg {
         ServerMsg::State {
             rev: self.rev,
@@ -925,6 +929,7 @@ impl Server {
                 .collect(),
             panes: self.panes.values().map(Session::meta).collect(),
             usage: self.usage_list(),
+            clients: self.attached_clients(),
         }
     }
 
@@ -1640,6 +1645,24 @@ mod tests {
             _events: rx,
             _clients: clients,
         }
+    }
+
+    #[test]
+    fn the_state_counts_clients_attached_from_outside_panes() {
+        let mut f = fixture();
+        let count = |server: &Server| match server.state_message() {
+            ServerMsg::State { clients, .. } => clients,
+            _ => unreachable!(),
+        };
+        assert_eq!(count(&f.server), 2);
+        let (socket, _peer) = UnixStream::pair().unwrap();
+        let (writer, _packets) = mpsc::sync_channel(1);
+        let inside =
+            Client::new(socket, writer, Arc::new(AtomicBool::new(true))).with_in_pane(true);
+        f.server.attach(99, inside);
+        assert_eq!(count(&f.server), 2, "a process in a pane is no client");
+        f.server.detach(B);
+        assert_eq!(count(&f.server), 1);
     }
 
     impl Fixture {
