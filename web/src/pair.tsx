@@ -1,5 +1,5 @@
 import { Logo } from "./icons";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, Fragment, type ReactNode, useEffect, useState } from "react";
 
 /** The one-time code from a `perch pair` QR link (`/#pair=CODE`). It is taken
  * out of the address bar at once, so it never stays in history. */
@@ -30,13 +30,80 @@ export function defaultLabel(): string {
   return `${device} ${browser}`.trim().slice(0, 64);
 }
 
-export function PairForm({ code, onPaired }: { code: string; onPaired(label: string): void }) {
+/** Pairing codes are eight characters of this alphabet (`src/auth`): no 0, O,
+ * 1 or I. Anything else typed or pasted is dropped; a pasted pairing link
+ * gives its code. */
+const CODE_LENGTH = 8;
+export function cleanCode(raw: string): string {
+  const linked = /#pair=([A-Za-z0-9-]+)/.exec(raw);
+  return (linked ? linked[1] : raw)
+    .toUpperCase()
+    .replace(/[^A-HJ-NP-Z2-9]/g, "")
+    .slice(0, CODE_LENGTH);
+}
+
+/** One real input under eight boxes, so paste and phone keyboards just work. */
+function CodeBoxes({ value, onChange }: { value: string; onChange(next: string): void }) {
+  const [focused, setFocused] = useState(false);
+  const cursor = Math.min(value.length, CODE_LENGTH - 1);
+  return (
+    <div className="code-boxes">
+      {Array.from({ length: CODE_LENGTH }, (_, i) => (
+        <Fragment key={i}>
+          {i === CODE_LENGTH / 2 && <i aria-hidden="true">-</i>}
+          <span aria-hidden="true" className={focused && i === cursor ? "cur" : undefined}>
+            {value[i]}
+          </span>
+        </Fragment>
+      ))}
+      <input
+        aria-label="Pairing code"
+        value={value}
+        autoFocus={!value}
+        autoComplete="off"
+        autoCapitalize="characters"
+        autoCorrect="off"
+        spellCheck={false}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        onChange={(event) => onChange(cleanCode(event.target.value))}
+        onPaste={(event) => {
+          event.preventDefault();
+          onChange(cleanCode(event.clipboardData.getData("text")));
+        }}
+      />
+    </div>
+  );
+}
+
+function Shell({ children }: { children: ReactNode }) {
+  return (
+    <main className="card">
+      <p className="card-brand">
+        <Logo />
+        <b>perch</b>
+        <span className="faint">{location.host}</span>
+      </p>
+      {children}
+    </main>
+  );
+}
+
+export function PairForm({ code: linked = "", onPaired }: { code?: string; onPaired(label: string): void }) {
+  const [code, setCode] = useState(() => cleanCode(linked));
   const [label, setLabel] = useState(defaultLabel);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const complete = code.length === CODE_LENGTH;
+
+  // Another link opened while this one is on screen.
+  useEffect(() => {
+    if (linked) setCode(cleanCode(linked));
+  }, [linked]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (!complete || busy || !label.trim()) return;
     setBusy(true);
     setError(null);
     try {
@@ -45,7 +112,7 @@ export function PairForm({ code, onPaired }: { code: string; onPaired(label: str
       const response = await fetch("/pair", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code, label: label.trim() || defaultLabel() }),
+        body: JSON.stringify({ code, label: label.trim() }),
         credentials: "same-origin",
         cache: "no-store",
       });
@@ -62,17 +129,21 @@ export function PairForm({ code, onPaired }: { code: string; onPaired(label: str
   }
 
   return (
-    <main className="card">
-      <h1>
-        <Logo />
-        Pair this device
-      </h1>
+    <Shell>
+      <h1>Pair this device</h1>
       <p className="muted">
-        This browser gets its own device token, kept in a cookie scripts cannot read. Revoke it
-        later with <code>perch devices revoke</code>.
+        On the server run <code>perch pair --label NAME</code> and type the code it shows, or scan
+        its QR code with the phone.
       </p>
       <form onSubmit={submit}>
-        <label htmlFor="label">Device name</label>
+        <CodeBoxes
+          value={code}
+          onChange={(next) => {
+            setCode(next);
+            setError(null);
+          }}
+        />
+        <label htmlFor="label">Name this device</label>
         <input
           id="label"
           value={label}
@@ -80,30 +151,36 @@ export function PairForm({ code, onPaired }: { code: string; onPaired(label: str
           autoComplete="off"
           onChange={(event) => setLabel(event.target.value)}
         />
-        <button type="submit" disabled={busy || !label.trim()}>
+        <button type="submit" disabled={busy || !complete || !label.trim()}>
           {busy ? "Pairing..." : "Pair"}
         </button>
       </form>
-      {error && <p className="error">{error}</p>}
-    </main>
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+      <p className="faint card-foot">
+        Codes last 5 minutes. Revoke devices later in Settings or with <code>perch devices revoke</code>.
+      </p>
+    </Shell>
   );
 }
 
-export function Unpaired({ reason, onRetry }: { reason: string; onRetry(): void }) {
+/** The daemon refused the connection for something pairing can't fix. */
+export function Refused({ reason, onRetry }: { reason: string; onRetry(): void }) {
   return (
-    <main className="card">
-      <h1>
-        <Logo />
-        perch
-      </h1>
+    <Shell>
+      <h1>Not connected</h1>
       <p>{reason}</p>
-      <p className="muted">
-        To pair this device, run <code>perch pair</code> on the server and scan the QR code, or
-        open the link it prints.
-      </p>
-      <button type="button" onClick={onRetry}>
-        Retry
-      </button>
-    </main>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          onRetry();
+        }}
+      >
+        <button type="submit">Retry</button>
+      </form>
+    </Shell>
   );
 }

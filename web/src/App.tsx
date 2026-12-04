@@ -11,7 +11,7 @@ import { type Dismissal, activity, activityLabel, buildTree, dismissal, inboxIte
 import { Overview } from "./overview";
 import { type ScheduleActions, Schedules } from "./schedules";
 import { Palette, type PaletteItem, PauseAll, RemoteSetupDialog, Settings } from "./palette";
-import { PairForm, Unpaired, defaultLabel, takePairCode } from "./pair";
+import { PairForm, Refused, defaultLabel, takePairCode } from "./pair";
 import { Layout, type PaneHost } from "./panes";
 import { type Key, Phone, type PhoneView, ctrlChar, keyBytes } from "./phone";
 import {
@@ -68,7 +68,17 @@ export function App() {
       />
     );
   }
-  return <Session key={session} name={name} onRetry={() => setSession((n) => n + 1)} />;
+  return (
+    <Session
+      key={session}
+      name={name}
+      onRetry={() => setSession((n) => n + 1)}
+      onPaired={(label) => {
+        setName(label);
+        setSession((n) => n + 1);
+      }}
+    />
+  );
 }
 
 const coarse = window.matchMedia("(pointer: coarse)").matches;
@@ -132,7 +142,13 @@ function useShortcuts(handlers: { palette(): void; zoom(steps: number): void; zo
   }, []);
 }
 
-function Session({ name, onRetry }: { name: string; onRetry(): void }) {
+interface SessionProps {
+  name: string;
+  onRetry(): void;
+  onPaired(label: string): void;
+}
+
+function Session({ name, onRetry, onPaired }: SessionProps) {
   const phone = usePhone();
   useVisualViewport();
   const prefs = usePrefs();
@@ -807,9 +823,8 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
     },
   });
 
-  if (status.kind === "unpaired" || status.kind === "failed") {
-    return <Unpaired reason={status.reason} onRetry={onRetry} />;
-  }
+  if (status.kind === "unpaired") return <PairForm onPaired={onPaired} />;
+  if (status.kind === "failed") return <Refused reason={status.reason} onRetry={onRetry} />;
 
   const current = focused !== null ? panes.get(focused) : undefined;
   const wsLabel = projects.flatMap((p) => p.workspaces).find((w) => w.ws.id === wsId)?.label;
@@ -975,7 +990,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       {dialog === "worktree" && current?.project && (
         <NewWorktree
           repo={current.project}
-          presets={(presets?.presets ?? []).map((p) => p.name)}
+          presets={presets?.presets ?? []}
           defaultPreset={defaultPreset}
           trusted={repoTrusted}
           onCreate={newWorktree}
