@@ -392,10 +392,16 @@ fn open(app: &AppHandle, content: Content) -> Result<()> {
         if old.is_maximized().unwrap_or(false) {
             let _ = window.maximize();
         } else {
-            if let Ok(size) = old.inner_size() {
+            // The page's size: GTK counts its own title bar and shadow in
+            // the window's inner size, which would grow with every switch.
+            if let Ok(size) = old.as_ref().size() {
                 let _ = window.set_size(size);
             }
-            if let Ok(position) = old.outer_position() {
+            // On Linux the window manager places it: GTK's own shadow is
+            // part of the position it reports, and the window would creep.
+            if !cfg!(target_os = "linux")
+                && let Ok(position) = old.outer_position()
+            {
                 let _ = window.set_position(position);
             }
         }
