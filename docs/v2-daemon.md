@@ -890,6 +890,28 @@ The client also caps previews at 1 MiB for HTML or SVG, 32 MiB for raster images
 - The engine is trusted like any program in `config.toml`; its stderr is discarded.
 - Audio is untrusted input to that engine's WAV reader; only the fixed header is accepted.
 
+### Optional agent memory (#33)
+
+Settings → Memory is Off by default. Ask offers to save a short preference, decision or fact
+after a successful turn. Automatic saves the same candidates and offers Undo on the latest save
+in each thread. Examples include `Remember: use metric units`, `I prefer short commit subjects`,
+and `We decided to use UTC`. Only a single standalone line sent by a full client outside a pane
+qualifies. Provider replies, pasted blocks, unattended agents and prompts sent from panes cannot
+save facts. No separate call to a provider is needed for suggestions.
+
+The mode and one private JSON file per fact live in the environment's `memory-<env>` directory
+under the perch state directory (0700 directory, 0600 files). Settings can search, edit and delete
+entries and open the source turn when its thread is still open or archived. Turning the mode off
+leaves entries available for review or deletion. Mode changes clear pending offers.
+An edit or deletion checks the revision shown in Settings before changing a file.
+
+An idle, non-elevated agent receives a bounded index of facts from its own canonical folder on
+a new user prompt. A replacement folder at the same path does not inherit entries when its
+filesystem identity differs. The index is provider context and may appear in provider history
+or replies. Turning memory off or deleting an entry stops future injection. Provider sessions
+that already received it retain their own history. Memory management requests require full scope
+outside panes, and the same-user filesystem limits in the threat model apply.
+
 ## 4. CLI, hooks, MCP
 
 - `cli.rs` and `mcp.rs` only call `ipc::request`, so they stay unchanged: `PERCH_SOCKET` now points at the daemon.
