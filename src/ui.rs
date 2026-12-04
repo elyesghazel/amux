@@ -892,7 +892,8 @@ fn draw_home(f: &mut Frame, app: &App, area: Rect) {
         .split('\n')
         .count()
         .clamp(3, if h.continue_from.is_some() { 12 } else { 6 }) as u16;
-    let total = lines_n + 9;
+    let sub_h: u16 = if h.was.is_some() { 4 } else { 2 };
+    let total = lines_n + 7 + sub_h;
     let r = Rect {
         x: area.x + (area.width.saturating_sub(w)) / 2,
         y: area.y + area.height.saturating_sub(total) / 3,
@@ -910,7 +911,16 @@ fn draw_home(f: &mut Frame, app: &App, area: Rect) {
                 app.views
                     .get(&from)
                     .map(|p| chat_clean(p.title()))
-                    .unwrap_or_default()
+                    .unwrap_or_default(),
+                match &h.was {
+                    Some(was) => format!(
+                        " It ran in {}: this one starts in {}. Pick {} again to use it.",
+                        chat::mode_label(&h.provider, was),
+                        chat::mode_label(&h.provider, &h.mode),
+                        chat::mode_label(&h.provider, was),
+                    ),
+                    None => String::new(),
+                }
             ),
         ),
         None => (
@@ -944,10 +954,10 @@ fn draw_home(f: &mut Frame, app: &App, area: Rect) {
     put(
         f,
         y,
-        2,
+        sub_h,
         Paragraph::new(Span::styled(sub, muted)).wrap(Wrap { trim: true }),
     );
-    y += 3;
+    y += sub_h + 1;
     let focus = |n: usize| if h.field == n { pal.accent } else { pal.border };
     let prompt: Vec<Line> = if h.prompt.is_empty() {
         vec![Line::from(Span::styled(

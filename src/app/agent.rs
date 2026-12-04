@@ -32,6 +32,19 @@ pub struct HomeDraft {
     pub model: Option<String>,
     /// Continue this pane's thread with its brief (#57).
     pub continue_from: Option<PaneId>,
+    /// The continued thread's mode when it was not taken over (Auto, Bypass).
+    pub was: Option<String>,
+}
+
+impl HomeDraft {
+    /// Bypass was confirmed for the folder it showed: another folder asks
+    /// again (web: a picked mode resets with the folder).
+    pub fn folder_changed(&mut self) {
+        if self.mode == BYPASS || self.bypass_confirmed {
+            self.mode = safe_default(&self.provider).into();
+            self.bypass_confirmed = false;
+        }
+    }
 }
 
 impl Default for HomeDraft {
@@ -46,6 +59,7 @@ impl Default for HomeDraft {
             bypass_confirmed: false,
             field: 0,
             model: None,
+            was: None,
             continue_from: None,
         }
     }
@@ -103,6 +117,28 @@ fn plain_char(k: &KeyEvent) -> Option<char> {
         }
         _ => None,
     }
+}
+
+/// Auto and Bypass run tools without asking: a continued thread starts in Ask.
+pub fn carried_mode(provider: &str, mode: &str) -> (String, Option<String>) {
+    let elevated = mode == BYPASS
+        || if provider == "codex" {
+            mode == "default"
+        } else {
+            mode == "auto"
+        };
+    if elevated {
+        (safe_default(provider).into(), Some(mode.into()))
+    } else {
+        (mode.into(), None)
+    }
+}
+
+/// A provider's Ask mode.
+pub fn safe_default(provider: &str) -> &'static str {
+    chat::safe_modes(provider)
+        .first()
+        .map_or("default", |m| m.0)
 }
 
 fn newline(k: &KeyEvent) -> bool {
@@ -563,12 +599,9 @@ impl App {
                     .and_then(|p| p.meta.cwd.clone())
                     .map(|c| c.display().to_string())
                     .unwrap_or_default();
-                // Bypass is never carried over: it needs its own confirm.
-                let mode = if meta.permission_mode == BYPASS {
-                    "default".into()
-                } else {
-                    meta.permission_mode.clone()
-                };
+                // Auto and Bypass are never carried over (web: carriedMode):
+                // the new thread starts in Ask and names the old mode.
+                let (mode, was) = carried_mode(&meta.provider, &meta.permission_mode);
                 self.home = HomeDraft {
                     prompt: b.text.clone().unwrap_or_default(),
                     folder,
@@ -578,6 +611,7 @@ impl App {
                     field: 0,
                     model: meta.model.clone(),
                     continue_from: Some(pane),
+                    was,
                 };
                 self.home_shown = true;
             }
@@ -601,5 +635,31 @@ impl App {
             }
         }
         t
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_continued_thread_never_takes_over_auto_or_bypass() {
+        assert_eq!(
+            carried_mode("claude", "auto"),
+            ("default".into(), Some("auto".into()))
+        );
+        assert_eq!(
+            carried_mode("claude", BYPASS),
+            ("default".into(), Some(BYPASS.into()))
+        );
+        assert_eq!(
+            carried_mode("codex", "default"),
+            ("untrusted".into(), Some("default".into()))
+        );
+        assert_eq!(carried_mode("claude", "plan"), ("plan".into(), None));
+        assert_eq!(
+            carried_mode("codex", "read-only"),
+            ("read-only".into(), None)
+        );
     }
 }
