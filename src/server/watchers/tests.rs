@@ -247,6 +247,78 @@ fn an_automatic_comment_is_posted_when_review_is_off() {
 }
 
 #[test]
+fn github_comments_and_failed_runs_wait_for_approval() {
+    let mut h = harness("watch-other-github", false);
+    let cases = [
+        (
+            WatcherSource::GithubReviewComments {
+                repo: "octo/demo".into(),
+            },
+            "repos/octo/demo/pulls/comments",
+            json!([]),
+            json!([{"id": 12, "pull_request_url": "https://api.github.com/repos/octo/demo/pulls/4",
+                "user": {"login": "alice"}, "path": "src/lib.rs", "body": "Please review."}]),
+            "Review comment on #4 in src/lib.rs",
+        ),
+        (
+            WatcherSource::GithubCi {
+                repo: "octo/demo".into(),
+            },
+            "repos/octo/demo/actions/runs",
+            json!({"workflow_runs": []}),
+            json!({"workflow_runs": [{"id": 7, "name": "tests", "run_attempt": 2,
+                "actor": {"login": "alice"}, "triggering_actor": {"login": "alice"}}]}),
+            "CI failed: tests",
+        ),
+    ];
+    for (source, path, empty, event, title) in cases {
+        answer(&h, path, empty);
+        let watcher = spec(&h.dir, source, "hello");
+        let id = save(&mut h, watcher);
+        poll(&mut h, id);
+        answer(&h, path, event);
+        poll(&mut h, id);
+        let item = items(&h).pop().unwrap();
+        assert_eq!(
+            (item.watcher, item.status, item.title.as_str()),
+            (id, ItemStatus::Pending, title)
+        );
+        decide(&mut h, item.id, ItemStatus::Pending, false);
+        h.server.watcher_enable(id, false, 1).unwrap();
+    }
+}
+
+#[test]
+fn new_mail_waits_for_approval_without_reading_it_out_of_maildir() {
+    let mut h = harness("watch-maildir", false);
+    let dir = h.dir.join("mail");
+    let new = dir.join("new");
+    let cur = dir.join("cur");
+    std::fs::create_dir_all(&new).unwrap();
+    std::fs::create_dir_all(&cur).unwrap();
+    let mut watcher = spec(&h.dir, WatcherSource::Mail { dir }, "hello");
+    watcher.filter.authors = vec!["alice@example.invalid".into()];
+    let id = save(&mut h, watcher);
+    poll(&mut h, id);
+    let path = new.join("fixture");
+    std::fs::write(
+        &path,
+        "From: Alice <alice@example.invalid>\nSubject: Status\n\nFixture",
+    )
+    .unwrap();
+    poll(&mut h, id);
+    let item = items(&h).pop().unwrap();
+    assert_eq!(
+        (item.status, item.title.as_str()),
+        (ItemStatus::Pending, "Status")
+    );
+    assert!(path.exists());
+    std::fs::rename(path, cur.join("fixture:2,S")).unwrap();
+    poll(&mut h, id);
+    assert_eq!(items(&h).len(), 1);
+}
+
+#[test]
 fn unsafe_watchers_are_not_saved() {
     let mut h = harness("watch-save", false);
     let refused = |h: &mut Harness, spec: WatcherSpec, why: &str| {
