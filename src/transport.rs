@@ -551,10 +551,19 @@ impl std::fmt::Display for Rejected {
 
 impl std::error::Error for Rejected {}
 
+#[cfg(test)]
 pub fn open_client(
     stream: impl Into<Stream>,
     endpoint: &Endpoint,
 ) -> Result<(WebSocket<Stream>, String)> {
+    open_welcomed(stream, endpoint).map(|(socket, instance, _)| (socket, instance))
+}
+
+/// `open_client`, keeping the daemon's welcome for the client that shows it.
+fn open_welcomed(
+    stream: impl Into<Stream>,
+    endpoint: &Endpoint,
+) -> Result<(WebSocket<Stream>, String, ServerMsg)> {
     let stream = stream.into();
     stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
@@ -577,25 +586,30 @@ pub fn open_client(
         token: None,
     })?)?;
     match decode_server(socket.read().context("waiting for daemon welcome")?)? {
-        ServerMsg::Welcome {
-            proto,
-            env: actual,
-            instance,
-            ..
-        } => {
+        welcome @ ServerMsg::Welcome { .. } => {
+            let ServerMsg::Welcome {
+                proto,
+                env: actual,
+                instance,
+                ..
+            } = &welcome
+            else {
+                unreachable!()
+            };
+            let (proto, instance) = (*proto, instance.clone());
             if proto != PROTOCOL_VERSION {
                 bail!(Rejected(format!(
                     "daemon protocol {proto}, client protocol {PROTOCOL_VERSION}"
                 )));
             }
             if let Endpoint::Local { env, .. } = endpoint
-                && *env != actual
+                && env != actual
             {
                 bail!(Rejected(format!(
                     "connected to environment '{actual}', expected '{env}'"
                 )));
             }
-            Ok((socket, instance))
+            Ok((socket, instance, welcome))
         }
         ServerMsg::Error { message } => bail!(Rejected(message)),
         _ => bail!("expected a welcome from the daemon"),
@@ -606,11 +620,12 @@ pub fn attach(
     stream: Stream,
     endpoint: Endpoint,
 ) -> Result<(impl Fn(ClientMsg) + use<>, Receiver<AppEvent>)> {
-    let (mut socket, mut instance) = open_client(stream, &endpoint)?;
+    let (mut socket, mut instance, welcome) = open_welcomed(stream, &endpoint)?;
     let (send, mut outgoing) = mpsc::channel();
     let active = Arc::new(Mutex::new(Some(send)));
     let client = Arc::downgrade(&active);
     let (incoming, messages) = mpsc::sync_channel(64);
+    incoming.send(AppEvent::Server(welcome))?;
     let idle = endpoint.remote().then_some(LINK_IDLE);
     std::thread::spawn(move || {
         loop {
@@ -639,9 +654,9 @@ pub fn attach(
                 let attempt = endpoint
                     .connect()
                     .map_err(anyhow::Error::from)
-                    .and_then(|stream| open_client(stream, &endpoint));
+                    .and_then(|stream| open_welcomed(stream, &endpoint));
                 match attempt {
-                    Ok((next, next_instance)) => {
+                    Ok((next, next_instance, welcome)) => {
                         let same_daemon = instance == next_instance;
                         instance = next_instance;
                         socket = next;
@@ -654,6 +669,7 @@ pub fn attach(
                         if incoming
                             .send(AppEvent::ServerReconnected { same_daemon })
                             .is_err()
+                            || incoming.send(AppEvent::Server(welcome)).is_err()
                         {
                             return;
                         }

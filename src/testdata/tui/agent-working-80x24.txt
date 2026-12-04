@@ -1,5 +1,5 @@
- ◯ perch   app / app   ⎇ fix-tests  /srv/app                         C-b ? keys
 ╭ ⠋ parser fix · Claude  Ask  ─────────╮╭ shell ────────── /srv/app  fix-tests ╮
+│                                      ││                                      │
 │The test fails on empty input:        ││                                      │
 │                                      ││                                      │
 │• read parse.rs                       ││                                      │

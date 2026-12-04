@@ -1,24 +1,24 @@
- ◯ perch   app / app   ⎇ fix-tests  /srv/app                         C-b ? keys
- + New agent  C-b o        │  ─────────╮╭ shell ────────── /srv/app  fix-tests ╮
-                           │ut:        ││                                      │
- ▾ app                     │           ││                                      │
-▌  ⠋ app ⎇ fix-tests       │           ││                                      │
-   ⠋ parser fix            │           ││                                      │
-   ⠋ shell                 │           ││                                      │
-                           │           ││                                      │
-                           │rn None; } ││                                      │
-                           │           ││                                      │
-                           │           ││                                      │
-                           │           ││                                      │
-                           │           ││                                      │
-                           │           ││                                      │
-                           │           ││                                      │
-                           │-1         ││                                      │
-                           │           ││                                      │
-                           │           ││                                      │
-                           │ test par… ││                                      │
-                           │───────────││                                      │
-                           │           ││                                      │
-                           │mode ↑ tool││                                      │
- C-b b hide · ? keys       │───────────╯╰──────────────────────────────────────╯
+ ◯ perch           ^K search │─────────╮╭ shell ────────── /srv/app  fix-tests ╮
+                             │         ││                                      │
+ + New task            C-b o │:        ││                                      │
+                             │         ││                                      │
+ Needs you                   │         ││                                      │
+   Nothing needs you         │         ││                                      │
+                             │         ││                                      │
+ Workspaces                  │         ││                                      │
+ ▾ app                       │ None; } ││                                      │
+▌  ⠋ app           fix-tests │         ││                                      │
+   ⠋ parser fix              │         ││                                      │
+   ⠋ shell                   │         ││                                      │
+                             │         ││                                      │
+ Rooms                       │         ││                                      │
+   @mention a profile        │         ││                                      │
+                             │         ││                                      │
+                             │         ││                                      │
+                             │         ││                                      │
+                             │est par… ││                                      │
+                             │─────────││                                      │
+ Watchers                    │         ││                                      │
+   None yet                  │de ↑ tool││                                      │
+ ● devbox          connected │─────────╯╰──────────────────────────────────────╯
  ● devbox                                         ⠋ 1  ● 0 need you  ✓ 0  12:00

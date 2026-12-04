@@ -1,4 +1,3 @@
- ◯ perch   devbox / New agent                                        C-b ? keys
 
 
 
@@ -14,6 +13,7 @@
    ⌂ /srv/app   Claude default model    Ask
 
   enter start  tab next field  shift+tab mode
+
 
 
 

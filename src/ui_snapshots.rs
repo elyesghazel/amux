@@ -36,7 +36,9 @@ fn app(depth: Depth) -> (App, Sent) {
         env: "devbox".into(),
         client_id: 1,
         instance: "i".into(),
-        features: vec!["agents".into()],
+        features: ["agents", "rooms", "watchers", "schedules", "composer"]
+            .map(String::from)
+            .to_vec(),
     });
     (app, sent)
 }
@@ -473,7 +475,7 @@ fn narrow_terminals_collapse_the_sidebar_without_overlap() {
             "{r:?}"
         );
     }
-    assert!(a.top_area.bottom() <= a.main_area.y && a.main_area.bottom() <= a.status_area.y);
+    assert!(a.main_area.bottom() <= a.status_area.y);
     // The toggle peeks at the sidebar over the panes.
     a.run(crate::app::Action::ToggleSidebar);
     let buf = render(&mut a, 80, 24);
@@ -591,4 +593,181 @@ fn a_bypass_confirm_is_for_one_folder() {
         commands(&sent).last(),
         Some(Command::NewAgent { permission_mode: Some(m), confirm_bypass: false, .. }) if m == "default"
     ));
+}
+
+fn watchers() -> Value {
+    json!([{
+        "id": 1, "name": "review comments", "source": {"type": "github_issues", "repo": "me/app"},
+        "action": {"preset": "claude-agent", "prompt": "fix {{title}}", "cwd": "/srv/app"},
+        "rev": 1, "last_poll": 990_000,
+        "items": [{"id": 4, "watcher": 1, "rev": 1, "status": "pending",
+            "title": "Crash on empty input\u{1b}[2J", "prompt": "fix", "created_ms": 900_000}]
+    }])
+}
+
+fn schedules() -> Value {
+    json!([{
+        "id": 2, "name": "morning digest", "cron": "0 12 * * *", "preset": "claude-agent",
+        "prompt": "Summarise the night", "cwd": "/srv/notes", "rev": 1, "next_run": 43_200_000u64,
+        "runs": []
+    }, {
+        "id": 3, "name": "nightly tests", "cron": "0 6 * * *", "preset": "claude-agent",
+        "prompt": "cargo test", "cwd": "/srv/app", "rev": 1,
+        "runs": [{"id": 9, "schedule": 3, "scheduled_ms": 21_600_000u64,
+            "started_ms": 21_600_000u64, "ended_ms": 21_600_500u64, "status": "done"}]
+    }])
+}
+
+fn watch(app: &mut App) {
+    app.handle_message(ServerMsg::Watchers {
+        watchers: serde_json::from_value(watchers()).unwrap(),
+    });
+    app.handle_message(ServerMsg::Schedules {
+        schedules: serde_json::from_value(schedules()).unwrap(),
+    });
+}
+
+/// A thread that asks, a second agent, a room and watchers: every section
+/// of the column.
+fn full(depth: Depth) -> (App, Sent) {
+    let (mut a, sent) = app(depth);
+    let (pending, event) = permission_event(1);
+    let mut main = pane(
+        1,
+        "parser fix",
+        Some(agent_meta(json!({"pending": [pending], "last_event": 10,
+            "model": "sonnet", "effort": "high"}))),
+    );
+    main.ring = Some(Ring {
+        kind: RingKind::Attention,
+        message: "Bash wants to run".into(),
+        at: std::time::SystemTime::UNIX_EPOCH,
+    });
+    main.state = crate::proto::AgentState::NeedsInput;
+    let mut member = pane(
+        2,
+        "Ada",
+        Some(agent_meta(
+            json!({"id": "ag-2", "profile": {"handle": "ada", "name": "Ada"}}),
+        )),
+    );
+    member.parent = Some(1);
+    state(&mut a, vec![main, member]);
+    let mut ev = recorded();
+    ev.push(
+        json!({"id":9,"ts":0,"kind":"tool_result","tool_use_id":"t3","is_error":false,"text":"ok"}),
+    );
+    ev.push(event);
+    events(&mut a, 1, ev);
+    watch(&mut a);
+    (a, sent)
+}
+
+#[test]
+fn the_column_at_every_size() {
+    for (w, h) in [(80, 24), (120, 40), (200, 50)] {
+        let (mut a, _) = full(Depth::True);
+        render(&mut a, w, h);
+        if w < 100 {
+            a.run(crate::app::Action::ToggleSidebar);
+        }
+        snapshot(&format!("sidebar-{w}x{h}"), &render(&mut a, w, h));
+        // Hidden with one key.
+        a.run(crate::app::Action::ToggleSidebar);
+        let buf = render(&mut a, w, h);
+        assert!(a.sidebar_area.is_none());
+        assert_eq!(a.main_area.width, w);
+        snapshot(&format!("sidebar-collapsed-{w}x{h}"), &buf);
+    }
+}
+
+#[test]
+fn watchers_sit_at_the_bottom_left_and_open_on_enter() {
+    let (mut a, sent) = full(Depth::True);
+    let t = text(&render(&mut a, 120, 40));
+    let lines: Vec<&str> = t.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.starts_with(" Watchers"))
+        .unwrap();
+    assert!(at > 30, "{t}");
+    assert!(lines[at + 1].contains("review comments") && lines[at + 1].contains("1 waits"));
+    assert!(lines[at + 2].contains("morning digest") && lines[at + 2].contains("next 12:00"));
+    assert!(lines[at + 3].contains("nightly") && lines[at + 3].contains("ran 06:00, ok"));
+    assert!(lines[39].contains("● devbox") && lines[39].contains("connected"));
+    // Walk the column to the last row and open it.
+    a.run(crate::app::Action::FocusSidebar);
+    key(&mut a, &sent, KeyCode::End, KeyModifiers::NONE);
+    key(&mut a, &sent, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(matches!(
+        a.overlay,
+        Overlay::Watch {
+            watch: crate::app::Watch::Schedule(3),
+            ..
+        }
+    ));
+    let t = text(&render(&mut a, 120, 40));
+    assert!(
+        t.contains("schedule · nightly tests") && t.contains("0 6 * * *"),
+        "{t}"
+    );
+    // Any other key closes it; a watcher's items show as text only.
+    key(&mut a, &sent, KeyCode::Esc, KeyModifiers::NONE);
+    a.overlay = Overlay::Watch {
+        watch: crate::app::Watch::Watcher(1),
+        sel: 0,
+    };
+    let buf = render(&mut a, 120, 40);
+    snapshot("watcher-detail-120x40", &buf);
+    assert!(text(&buf).contains("Crash on empty input<U+001B>[2J"));
+    // The keys typed while walking never reached the composer.
+    assert!(a.chats.get(&1).is_none_or(|c| c.draft.is_empty()));
+}
+
+#[test]
+fn the_column_follows_the_daemon() {
+    let (mut a, sent) = full(Depth::True);
+    assert!(
+        sent.borrow()
+            .iter()
+            .any(|m| matches!(m, ClientMsg::WatcherSubscribe))
+    );
+    assert!(
+        sent.borrow()
+            .iter()
+            .any(|m| matches!(m, ClientMsg::ScheduleSubscribe))
+    );
+    let t = text(&render(&mut a, 120, 40));
+    assert!(
+        t.contains("Needs you") && t.contains("Rooms") && t.contains("@ada"),
+        "{t}"
+    );
+    // The request is answered, the room and the watchers go away.
+    a.handle_message(ServerMsg::Watchers { watchers: vec![] });
+    a.handle_message(ServerMsg::Schedules { schedules: vec![] });
+    let mut p = pane(7, "notes", Some(agent_meta(json!({}))));
+    p.cwd = None;
+    let ws = WorkspaceMeta {
+        id: 2,
+        name: Some("fresh".into()),
+        root: Node::Leaf(7),
+        focus: 7,
+        worktree: None,
+    };
+    a.handle_message(ServerMsg::State {
+        rev: 3,
+        workspaces: vec![ws],
+        panes: vec![p],
+        usage: Vec::new(),
+    });
+    let t = text(&render(&mut a, 120, 40));
+    assert!(
+        t.contains("fresh") && t.contains("Nothing needs you"),
+        "{t}"
+    );
+    assert!(
+        t.contains("@mention a profile") && t.contains("None yet"),
+        "{t}"
+    );
+    assert!(!t.contains("@ada") && !t.contains("morning digest"), "{t}");
 }

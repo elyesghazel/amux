@@ -1,40 +1,40 @@
- ◯ perch   app / app   ⎇ fix-tests  /srv/app                                                                 C-b ? keys
- + New agent  C-b o        │╭ ⠋ parser fix · Claude  Ask  ───────────────╮╭ shell ──────────────── /srv/app  fix-tests ╮
-                           ││› Fix the failing parser test               ││                                            │
- ▾ app                     ││                                            ││                                            │
-▌  ⠋ app ⎇ fix-tests       ││Plan                                        ││                                            │
-   ⠋ parser fix            ││                                            ││                                            │
-   ⠋ shell                 ││The test fails on empty input:              ││                                            │
-                           ││                                            ││                                            │
-                           ││• read parse.rs                             ││                                            │
-                           ││• fix the guard                             ││                                            │
-                           ││                                            ││                                            │
-                           ││ rust                                       ││                                            │
-                           ││ if input.is_empty() { return None; }       ││                                            │
-                           ││                                            ││                                            │
-                           │││ file     │ change │                       ││                                            │
-                           ││├──────────┼────────┤                       ││                                            │
-                           │││ parse.rs │ guard  │                       ││                                            │
-                           ││                                            ││                                            │
-                           ││  ✓ Read src/parse.rs                       ││                                            │
-                           ││  ✓ Edited src/parse.rs +3 -1               ││                                            │
-                           ││  ⠋ Ran cargo test parser                   ││                                            │
-                           ││                                            ││                                            │
-                           ││⠋ Working · 12s · Ran cargo test parser     ││                                            │
-                           ││                                            ││                                            │
-                           ││                                            ││                                            │
-                           ││                                            ││                                            │
-                           ││                                            ││                                            │
-                           ││                                            ││                                            │
-                           ││                                            ││                                            │
-                           ││                                            ││                                            │
-                           ││                                            ││                                            │
-                           ││                                            ││                                            │
-                           ││                                            ││                                            │
-                           ││                                            ││                                            │
-                           ││                                            ││                                            │
-                           ││────────────────────────────────────────────││                                            │
-                           ││› Message claude                            ││                                            │
-                           ││ Ask  enter send shift+tab mode ↑ tools C-b ││                                            │
- C-b b hide · ? keys       │╰────────────────────────────────────────────╯╰────────────────────────────────────────────╯
- ● devbox                                                                                 ⠋ 1  ● 0 need you  ✓ 0  12:00
+ ◯ perch           ^K search │╭ ⠋ parser fix · Claude  Ask  ──────────────╮╭ shell ─────────────── /srv/app  fix-tests ╮
+                             ││› Fix the failing parser test              ││                                           │
+ + New task            C-b o ││                                           ││                                           │
+                             ││Plan                                       ││                                           │
+ Needs you                   ││                                           ││                                           │
+   Nothing needs you         ││The test fails on empty input:             ││                                           │
+                             ││                                           ││                                           │
+ Workspaces                  ││• read parse.rs                            ││                                           │
+ ▾ app                       ││• fix the guard                            ││                                           │
+▌  ⠋ app           fix-tests ││                                           ││                                           │
+   ⠋ parser fix              ││ rust                                      ││                                           │
+   ⠋ shell                   ││ if input.is_empty() { return None; }      ││                                           │
+                             ││                                           ││                                           │
+ Rooms                       │││ file     │ change │                      ││                                           │
+   @mention a profile        ││├──────────┼────────┤                      ││                                           │
+                             │││ parse.rs │ guard  │                      ││                                           │
+                             ││                                           ││                                           │
+                             ││  ✓ Read src/parse.rs                      ││                                           │
+                             ││  ✓ Edited src/parse.rs +3 -1              ││                                           │
+                             ││  ⠋ Ran cargo test parser                  ││                                           │
+                             ││                                           ││                                           │
+                             ││⠋ Working · 12s · Ran cargo test parser    ││                                           │
+                             ││                                           ││                                           │
+                             ││                                           ││                                           │
+                             ││                                           ││                                           │
+                             ││                                           ││                                           │
+                             ││                                           ││                                           │
+                             ││                                           ││                                           │
+                             ││                                           ││                                           │
+                             ││                                           ││                                           │
+                             ││                                           ││                                           │
+                             ││                                           ││                                           │
+                             ││                                           ││                                           │
+                             ││                                           ││                                           │
+                             ││                                           ││                                           │
+                             ││───────────────────────────────────────────││                                           │
+                             ││› Message claude                           ││                                           │
+ Watchers                    ││ Ask  enter send shift+tab mode ↑ tools C-b││                                           │
+   None yet                  │╰───────────────────────────────────────────╯╰───────────────────────────────────────────╯
+ ● devbox          connected │                                                            ⠋ 1  ● 0 need you  ✓ 0  12:00

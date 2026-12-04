@@ -7,7 +7,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 
-use crate::app::{App, Confirm, ModeTarget, Overlay, SideRow, WsState};
+use crate::app::{App, Confirm, ModeTarget, Overlay};
 use crate::chat::{self, BYPASS};
 use crate::config::shorten_path;
 use crate::keys::describe;
@@ -15,6 +15,9 @@ use crate::layout::inner;
 use crate::proto::RingKind;
 use crate::settings;
 use crate::view::PaneView;
+
+mod sidebar;
+use sidebar::draw_sidebar;
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -89,7 +92,6 @@ pub fn draw(f: &mut Frame, app: &App) {
         Block::default().style(Style::default().bg(pal.canvas).fg(pal.text)),
         area,
     );
-    draw_top(f, app, app.top_area);
     if let Some(sb) = app.sidebar_area
         && !app.narrow
     {
@@ -108,86 +110,15 @@ pub fn draw(f: &mut Frame, app: &App) {
             }
         }
     }
+    draw_status(f, app, app.status_area);
     // Narrow: the sidebar is a peek over the panes.
     if let Some(sb) = app.sidebar_area
         && app.narrow
     {
-        f.render_widget(Clear, sb);
         draw_sidebar(f, app, sb);
     }
-    draw_status(f, app, app.status_area);
     draw_overlay(f, app);
     draw_caption(f, app);
-}
-
-/// The top bar: the open-ring mark, where you are, the branch.
-fn draw_top(f: &mut Frame, app: &App, area: Rect) {
-    if area.height == 0 {
-        return;
-    }
-    let pal = &app.pal;
-    let bg = Style::default().bg(pal.sidebar_bg);
-    let mut left = vec![
-        Span::styled(
-            " ◯ ",
-            Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            "perch",
-            Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
-        ),
-        Span::raw("   "),
-    ];
-    let focus = app.focused().and_then(|id| app.views.get(&id));
-    let project = focus
-        .and_then(|p| p.meta.project.as_ref())
-        .and_then(|p| p.file_name())
-        .map(|n| chat_clean(&n.to_string_lossy()))
-        .unwrap_or_else(|| {
-            if app.env.is_empty() {
-                "perch".into()
-            } else {
-                chat_clean(&app.env)
-            }
-        });
-    if app.home_open() {
-        left.push(Span::styled(project, Style::default().fg(pal.muted)));
-        left.push(Span::styled(" / ", Style::default().fg(pal.border)));
-        left.push(Span::styled(
-            if app.home.continue_from.is_some() {
-                "Continue in a new thread"
-            } else {
-                "New agent"
-            },
-            Style::default().fg(pal.text),
-        ));
-    } else if app.ws().is_some() {
-        left.push(Span::styled(project, Style::default().fg(pal.muted)));
-        left.push(Span::styled(" / ", Style::default().fg(pal.border)));
-        left.push(Span::styled(
-            chat_clean(&app.ws_name(app.active)),
-            Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
-        ));
-        if let Some(b) = focus.and_then(|p| p.meta.branch.as_ref()) {
-            left.push(Span::styled(
-                format!("   ⎇ {}", chat_clean(b)),
-                Style::default().fg(pal.muted),
-            ));
-        }
-        if let Some(c) = focus.and_then(|p| p.meta.cwd.as_ref()) {
-            left.push(Span::styled(
-                format!("  {}", chat_clean(&shorten_path(c))),
-                Style::default().fg(pal.muted),
-            ));
-        }
-    }
-    let right = Line::from(Span::styled(
-        format!("{} ? keys ", describe(&app.cfg.prefix)),
-        Style::default().fg(pal.muted),
-    ))
-    .right_aligned();
-    f.render_widget(Paragraph::new(Line::from(left)).style(bg), area);
-    f.render_widget(Paragraph::new(right), area);
 }
 
 fn chat_clean(s: &str) -> String {
@@ -289,192 +220,6 @@ fn draw_caption(f: &mut Frame, app: &App) {
             }
         }
         x += iw;
-    }
-}
-
-fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
-    let pal = &app.pal;
-    let bg = Style::default().bg(pal.sidebar_bg);
-    f.render_widget(Block::default().style(bg), area);
-    let left = app.cfg.sidebar.position != "right";
-    let sep_x = if left {
-        area.x + area.width - 1
-    } else {
-        area.x
-    };
-    let buf = f.buffer_mut();
-    for y in area.y..area.y + area.height {
-        if let Some(c) = buf.cell_mut((sep_x, y)) {
-            c.set_symbol("│")
-                .set_style(Style::default().fg(pal.border).bg(pal.sidebar_bg));
-        }
-    }
-    let content = Rect {
-        x: if left { area.x } else { area.x + 1 },
-        width: area.width.saturating_sub(1),
-        ..area
-    };
-    let w = content.width as usize;
-    let muted = Style::default().fg(pal.muted);
-    let row = |f: &mut Frame, y: u16, line: Line| {
-        f.render_widget(
-            Paragraph::new(line).style(bg),
-            Rect {
-                y,
-                height: 1,
-                ..content
-            },
-        );
-    };
-    row(
-        f,
-        content.y,
-        Line::from(vec![
-            Span::styled(" + New agent", Style::default().fg(pal.text)),
-            Span::styled(format!("  {} o", describe(&app.cfg.prefix)), muted),
-        ]),
-    );
-    let bottom = content.y + content.height;
-    let mut y = content.y + 2;
-    for r in app.sidebar_rows() {
-        if y >= bottom.saturating_sub(1) {
-            break;
-        }
-        let line = match r {
-            SideRow::Group(label) => {
-                let st = if label == "Needs you" {
-                    Style::default()
-                        .fg(pal.attention)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    muted.add_modifier(Modifier::BOLD)
-                };
-                Line::from(Span::styled(format!(" {label}"), st))
-            }
-            SideRow::Project(label) => Line::from(vec![
-                Span::styled(" ▾ ", muted),
-                Span::styled(
-                    trunc(&label, w.saturating_sub(4)),
-                    Style::default().fg(pal.text2),
-                ),
-            ]),
-            SideRow::Gap => Line::default(),
-            SideRow::Message(i) => {
-                let (m, ring) = app.ws_message(i).unwrap_or(("", false));
-                let st = if ring {
-                    Style::default().fg(pal.attention)
-                } else {
-                    muted
-                };
-                Line::from(Span::styled(
-                    format!("     {}", trunc(&chat_clean(m), w.saturating_sub(6))),
-                    st.add_modifier(Modifier::ITALIC),
-                ))
-            }
-            SideRow::Ws(i) => {
-                let active = i == app.active;
-                let (dot, dot_style) = match app.ws_state(i) {
-                    WsState::Attention => ("●", Style::default().fg(ring_color(app))),
-                    WsState::Done => ("●", Style::default().fg(pal.done)),
-                    WsState::Working => (spinner(app), Style::default().fg(pal.working)),
-                    WsState::Error => ("✕", Style::default().fg(pal.error)),
-                    WsState::Idle => ("○", muted),
-                };
-                let bypass = app.ws_panes(i).iter().any(|id| {
-                    app.agent_meta(*id)
-                        .is_some_and(|a| a.permission_mode == BYPASS)
-                });
-                let branch = app
-                    .views
-                    .get(&app.workspaces[i].focus)
-                    .and_then(|p| p.meta.branch.clone())
-                    .filter(|_| app.cfg.sidebar.show_branch)
-                    .map(|b| format!(" ⎇ {}", chat_clean(&b)))
-                    .unwrap_or_default();
-                let name_w = w.saturating_sub(6 + if bypass { 2 } else { 0 });
-                let name = trunc(&chat_clean(&app.ws_name(i)), name_w);
-                let rest =
-                    name_w.saturating_sub(unicode_width::UnicodeWidthStr::width(name.as_str()));
-                let mut spans = vec![
-                    if active {
-                        Span::styled("▌", Style::default().fg(pal.accent))
-                    } else {
-                        Span::raw(" ")
-                    },
-                    Span::raw("  "),
-                    Span::styled(dot, dot_style),
-                    Span::raw(" "),
-                    Span::styled(
-                        name,
-                        if active {
-                            Style::default().fg(pal.text).add_modifier(Modifier::BOLD)
-                        } else {
-                            Style::default().fg(pal.text2)
-                        },
-                    ),
-                ];
-                if bypass {
-                    spans.push(Span::styled(
-                        " ⚠",
-                        Style::default().fg(pal.error).add_modifier(Modifier::BOLD),
-                    ));
-                }
-                spans.push(Span::styled(trunc(&branch, rest), muted));
-                Line::from(spans)
-            }
-            SideRow::Pane { ws, id, depth } => {
-                let Some(p) = app.views.get(&id) else {
-                    continue;
-                };
-                let (icon, ist) = agent_icon(app, p);
-                let focused =
-                    app.workspaces.get(ws).is_some_and(|w| w.focus == id) && ws == app.active;
-                let indent = "  ".repeat(depth.min(4));
-                let lead = if depth > 1 { "↳ " } else { "" };
-                let mut spans = vec![
-                    Span::raw(format!(" {indent}")),
-                    Span::styled(lead, muted),
-                    Span::styled(icon, ist),
-                    Span::raw(" "),
-                ];
-                let bypass = p
-                    .meta
-                    .agent
-                    .as_ref()
-                    .is_some_and(|a| a.permission_mode == BYPASS);
-                let tw = w.saturating_sub(indent.len() + 5 + if bypass { 2 } else { 0 });
-                spans.push(Span::styled(
-                    trunc(&chat_clean(p.title()), tw),
-                    if focused {
-                        Style::default().fg(pal.text).add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().fg(pal.text2)
-                    },
-                ));
-                if bypass {
-                    spans.push(Span::styled(
-                        " ⚠",
-                        Style::default().fg(pal.error).add_modifier(Modifier::BOLD),
-                    ));
-                }
-                Line::from(spans)
-            }
-        };
-        row(f, y, line);
-        y += 1;
-    }
-    if content.height > 6 {
-        row(
-            f,
-            bottom - 1,
-            Line::from(Span::styled(
-                trunc(
-                    &format!(" {} b hide · ? keys", describe(&app.cfg.prefix)),
-                    w,
-                ),
-                muted,
-            )),
-        );
     }
 }
 
@@ -1138,7 +883,10 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     } else {
         chat_clean(&app.env)
     };
-    if app.connected() {
+    if app.sidebar_area.is_some() && !app.narrow && app.connected() {
+        // The column's footer names the daemon already.
+        left.push(Span::raw(" "));
+    } else if app.connected() {
         left.push(Span::styled(" ● ", Style::default().fg(pal.done)));
         left.push(Span::styled(env, Style::default().fg(pal.text2)));
     } else {
@@ -1594,6 +1342,7 @@ fn draw_overlay(f: &mut Frame, app: &App) {
                 r,
             );
         }
+        Overlay::Watch { watch, sel } => sidebar::draw_watch(f, app, *watch, *sel),
         Overlay::Settings { sel, edit, dirty } => {
             let items = settings::flat();
             let r = popup(area, 78, 32);

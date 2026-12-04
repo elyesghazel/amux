@@ -1,5 +1,5 @@
- ◯ perch   app / app   ⎇ fix-tests  /srv/app                         C-b ? keys
 ┏ ● parser fix · Claude  Ask  ━━━━━━━━━━━━━━━━━━━━━━━ ctx 21% · $0.31 · 4m 12s ┓
+┃ rust                                                                         ┃
 ┃ if input.is_empty() { return None; }                                         ┃
 ┃                                                                              ┃
 ┃│ file     │ change │                                                         ┃

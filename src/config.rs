@@ -432,6 +432,7 @@ impl Default for Keys {
                 ("settings", &["s"]),
                 ("scroll_mode", &["["]),
                 ("toggle_sidebar", &["b"]),
+                ("focus_sidebar", &["tab", "w"]),
                 ("help", &["?"]),
                 ("mode_picker", &["m"]),
                 ("continue_thread", &["N"]),
@@ -454,6 +455,7 @@ impl Default for Keys {
                 ("focus_up", &["alt+up"]),
                 ("focus_down", &["alt+down"]),
                 ("next_attention", &["alt+u"]),
+                ("toggle_sidebar", &["f2"]),
                 ("workspace_1", &["alt+1"]),
                 ("workspace_2", &["alt+2"]),
                 ("workspace_3", &["alt+3"]),
@@ -544,7 +546,7 @@ impl Default for SidebarConfig {
     fn default() -> Self {
         SidebarConfig {
             visible: true,
-            width: 28,
+            width: 30,
             position: "left".into(),
             show_cwd: true,
             show_branch: true,

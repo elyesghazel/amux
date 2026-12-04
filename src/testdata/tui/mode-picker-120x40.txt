@@ -1,18 +1,18 @@
- ◯ perch   app / app   ⎇ fix-tests  /srv/app                                                                 C-b ? keys
- + New agent  C-b o        │╭ ⠋ parser fix · Claude  Ask  ───────────────╮╭ shell ──────────────── /srv/app  fix-tests ╮
-                           ││› Fix the failing parser test               ││                                            │
- ▾ app                     ││                                            ││                                            │
-▌  ⠋ app ⎇ fix-tests       ││Plan                                        ││                                            │
-   ⠋ parser fix            ││                                            ││                                            │
-   ⠋ shell                 ││The test fails on empty input:              ││                                            │
-                           ││                                            ││                                            │
-                           ││• read parse.rs                             ││                                            │
-                           ││• fix the guard                             ││                                            │
-                           ││                                            ││                                            │
-                           ││ rust                                       ││                                            │
-                           ││ if input.is_empty() { return None; }       ││                                            │
-                           ││                                            ││                                            │
-                    ╭ Permission mode ─────────────────────────────────────────────────────────────╮                   │
+ ◯ perch           ^K search │╭ ⠋ parser fix · Claude  Ask  ──────────────╮╭ shell ─────────────── /srv/app  fix-tests ╮
+                             ││› Fix the failing parser test              ││                                           │
+ + New task            C-b o ││                                           ││                                           │
+                             ││Plan                                       ││                                           │
+ Needs you                   ││                                           ││                                           │
+   Nothing needs you         ││The test fails on empty input:             ││                                           │
+                             ││                                           ││                                           │
+ Workspaces                  ││• read parse.rs                            ││                                           │
+ ▾ app                       ││• fix the guard                            ││                                           │
+▌  ⠋ app           fix-tests ││                                           ││                                           │
+   ⠋ parser fix              ││ rust                                      ││                                           │
+   ⠋ shell                   ││ if input.is_empty() { return None; }      ││                                           │
+                             ││                                           ││                                           │
+ Rooms                       │││ file     │ change │                      ││                                           │
+   @mention a profil╭ Permission mode ─────────────────────────────────────────────────────────────╮                   │
                     │ Ask           Ask before edits and commands ✓                                │                   │
                     │ Accept edits  Edits run, commands still ask                                  │                   │
                     │ Plan          Reads and plans, changes nothing                               │                   │
@@ -24,17 +24,17 @@
                     │                                                                              │                   │
                     │                                                                              │                   │
                     ╰──────────────────────────────────────────────────────────────────────────────╯                   │
-                           ││                                            ││                                            │
-                           ││                                            ││                                            │
-                           ││                                            ││                                            │
-                           ││                                            ││                                            │
-                           ││                                            ││                                            │
-                           ││                                            ││                                            │
-                           ││                                            ││                                            │
-                           ││                                            ││                                            │
-                           ││                                            ││                                            │
-                           ││────────────────────────────────────────────││                                            │
-                           ││› Message claude                            ││                                            │
-                           ││ Ask  enter send shift+tab mode ↑ tools C-b ││                                            │
- C-b b hide · ? keys       │╰────────────────────────────────────────────╯╰────────────────────────────────────────────╯
- ● devbox                                                                                 ⠋ 1  ● 0 need you  ✓ 0  12:00
+                             ││                                           ││                                           │
+                             ││                                           ││                                           │
+                             ││                                           ││                                           │
+                             ││                                           ││                                           │
+                             ││                                           ││                                           │
+                             ││                                           ││                                           │
+                             ││                                           ││                                           │
+                             ││                                           ││                                           │
+                             ││                                           ││                                           │
+                             ││───────────────────────────────────────────││                                           │
+                             ││› Message claude                           ││                                           │
+ Watchers                    ││ Ask  enter send shift+tab mode ↑ tools C-b││                                           │
+   None yet                  │╰───────────────────────────────────────────╯╰───────────────────────────────────────────╯
+ ● devbox          connected │                                                            ⠋ 1  ● 0 need you  ✓ 0  12:00

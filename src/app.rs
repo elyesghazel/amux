@@ -1,6 +1,7 @@
 //! TUI state, input handling, layout and terminal notifications.
 
 mod agent;
+mod sidebar;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -15,16 +16,14 @@ use crate::event::AppEvent;
 use crate::keys::{self, KeySpec};
 use crate::layout::{self, Dir, PaneId, Split, inner};
 use crate::proto::{
-    ClientMsg, Command, PaneMeta, PaneSize, ResizeReport, Resume, RingKind, ServerMsg,
-    Subscription, WorkspaceId, WorkspaceMeta,
+    ClientMsg, Command, PaneMeta, PaneSize, ResizeReport, Resume, RingKind, ScheduleMeta,
+    ServerMsg, Subscription, WatcherMeta, WorkspaceId, WorkspaceMeta,
 };
 use crate::settings;
 use crate::view::PaneView;
 
 pub use agent::{Activity, HomeDraft, ModeTarget, activity};
-
-/// Agent rows shown under one workspace in the sidebar.
-pub const MAX_AGENT_ROWS: usize = 8;
+pub use sidebar::{SideHit, SideRow, Watch, WatchState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -45,6 +44,7 @@ pub enum Action {
     Settings,
     ScrollMode,
     ToggleSidebar,
+    FocusSidebar,
     Help,
     ModePicker,
     ContinueThread,
@@ -79,6 +79,7 @@ impl Action {
             "settings" => Settings,
             "scroll_mode" => ScrollMode,
             "toggle_sidebar" => ToggleSidebar,
+            "focus_sidebar" => FocusSidebar,
             "help" => Help,
             "mode_picker" => ModePicker,
             "continue_thread" => ContinueThread,
@@ -115,6 +116,7 @@ impl Action {
             Settings => "settings".into(),
             ScrollMode => "scroll back".into(),
             ToggleSidebar => "toggle sidebar".into(),
+            FocusSidebar => "walk the sidebar".into(),
             Help => "help".into(),
             ModePicker => "permission mode".into(),
             ContinueThread => "continue in a new thread".into(),
@@ -140,7 +142,8 @@ impl Action {
             "rename_workspace" => "rename workspace",
             "settings" => "settings",
             "scroll_mode" => "scroll back",
-            "toggle_sidebar" => "toggle sidebar",
+            "toggle_sidebar" => "show / hide the sidebar",
+            "focus_sidebar" => "walk the sidebar with the keys",
             "help" => "this help",
             "mode_picker" => "permission mode of the agent",
             "continue_thread" => "continue the agent in a new thread",
@@ -193,24 +196,11 @@ pub enum Overlay {
     Bypass {
         target: ModeTarget,
     },
-}
-
-/// One sidebar row (see `App::sidebar_rows`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SideRow {
-    Group(String),
-    Project(String),
-    Ws(usize),
-    Message(usize),
-    Pane { ws: usize, id: PaneId, depth: usize },
-    Gap,
-}
-
-/// What a click on a sidebar row selects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SideHit {
-    Ws(usize),
-    Pane(PaneId),
+    /// A watcher's or schedule's detail (#98).
+    Watch {
+        watch: Watch,
+        sel: usize,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -274,7 +264,12 @@ pub struct App {
     /// Narrow terminal: the sidebar is hidden unless peeked at.
     pub narrow: bool,
     pub sidebar_peek: bool,
-    pub top_area: Rect,
+    /// The sidebar row the keys are on, while the sidebar has them.
+    pub side_sel: Option<(usize, SideHit)>,
+    /// What the daemon says it can do.
+    features: Vec<String>,
+    pub watchers: Vec<WatcherMeta>,
+    pub schedules: Vec<ScheduleMeta>,
     /// Fixed time and clock for snapshot tests.
     pub now_ms: Option<u64>,
     pub clock: Option<String>,
@@ -324,7 +319,10 @@ impl App {
             home_shown: false,
             narrow: false,
             sidebar_peek: false,
-            top_area: Rect::default(),
+            side_sel: None,
+            features: vec![],
+            watchers: vec![],
+            schedules: vec![],
             now_ms: None,
             clock: None,
         };
@@ -360,13 +358,23 @@ impl App {
         // Actions newer than a saved config get their default keys.
         let defaults = crate::config::Keys::default();
         for (name, specs) in &defaults.prefix {
-            if matches!(name.as_str(), "mode_picker" | "continue_thread" | "home") {
+            if matches!(
+                name.as_str(),
+                "mode_picker" | "continue_thread" | "home" | "focus_sidebar"
+            ) {
                 self.cfg
                     .keys
                     .prefix
                     .entry(name.clone())
                     .or_insert_with(|| specs.clone());
             }
+        }
+        if let Some(specs) = defaults.direct.get("toggle_sidebar") {
+            self.cfg
+                .keys
+                .direct
+                .entry("toggle_sidebar".into())
+                .or_insert_with(|| specs.clone());
         }
         let mut bad = vec![];
         self.prefix_binds = build(&self.cfg.keys.prefix, &mut bad);
@@ -382,6 +390,10 @@ impl App {
     /// False while the link to the daemon is down and being re-established.
     pub fn connected(&self) -> bool {
         self.connected
+    }
+
+    pub fn has_feature(&self, name: &str) -> bool {
+        self.features.iter().any(|f| f == name)
     }
 
     pub fn flash(&mut self, msg: impl Into<String>, error: bool) {
@@ -468,87 +480,6 @@ impl App {
             .into_iter()
             .map(|(_, _, ws, pane)| (ws, pane))
             .collect()
-    }
-
-    /// The sidebar, row by row: "Needs you", then project folders with their
-    /// workspaces and panes (helpers below their parent), then Settled.
-    pub fn sidebar_rows(&self) -> Vec<SideRow> {
-        let mut rows = vec![];
-        let live = |id: &PaneId| {
-            self.views
-                .get(id)
-                .is_some_and(|p| !p.meta.agent.as_ref().is_some_and(|a| a.settled))
-        };
-        let mut needs = vec![];
-        for i in 0..self.workspaces.len() {
-            for id in self.ws_panes(i) {
-                if live(&id)
-                    && self.views.get(&id).is_some_and(|p| {
-                        matches!(activity(&p.meta), Activity::Needs | Activity::Parked)
-                    })
-                {
-                    needs.push(SideRow::Pane {
-                        ws: i,
-                        id,
-                        depth: 0,
-                    });
-                }
-            }
-        }
-        if !needs.is_empty() {
-            rows.push(SideRow::Group("Needs you".into()));
-            rows.extend(needs);
-            rows.push(SideRow::Gap);
-        }
-        let mut projects: Vec<(String, Vec<usize>)> = vec![];
-        for i in 0..self.workspaces.len() {
-            let key = self
-                .views
-                .get(&self.workspaces[i].focus)
-                .and_then(|p| p.meta.project.as_ref())
-                .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            match projects.iter_mut().find(|(k, _)| *k == key) {
-                Some((_, list)) => list.push(i),
-                None => projects.push((key, vec![i])),
-            }
-        }
-        projects.sort_by_key(|(k, _)| k.is_empty());
-        for (key, list) in projects {
-            rows.push(SideRow::Project(if key.is_empty() {
-                "other".into()
-            } else {
-                crate::markdown::clean(&key)
-            }));
-            for i in list {
-                rows.push(SideRow::Ws(i));
-                if self.cfg.sidebar.show_message && self.ws_message(i).is_some() {
-                    rows.push(SideRow::Message(i));
-                }
-                let panes: Vec<PaneId> = self.ws_panes(i).into_iter().filter(live).collect();
-                if panes.len() > 1 {
-                    for (id, depth) in self.tree(&panes).into_iter().take(MAX_AGENT_ROWS) {
-                        rows.push(SideRow::Pane {
-                            ws: i,
-                            id,
-                            depth: depth + 1,
-                        });
-                    }
-                }
-            }
-        }
-        let settled: Vec<SideRow> = (0..self.workspaces.len())
-            .flat_map(|i| self.ws_panes(i).into_iter().map(move |id| (i, id)))
-            .filter(|(_, id)| !live(id))
-            .map(|(ws, id)| SideRow::Pane { ws, id, depth: 0 })
-            .collect();
-        if !settled.is_empty() {
-            rows.push(SideRow::Gap);
-            rows.push(SideRow::Group("Settled".into()));
-            rows.extend(settled);
-        }
-        rows
     }
 
     /// Panes in layout order, each helper right below its parent.
@@ -700,67 +631,57 @@ impl App {
     pub fn layout(&mut self, area: Rect) {
         self.area = area;
         let status_h = if area.height > 3 { 1 } else { 0 };
-        let top_h = if area.height > 8 { 1 } else { 0 };
-        self.status_area = Rect {
-            y: area.y + area.height - status_h,
-            height: status_h,
-            ..area
-        };
-        self.top_area = Rect {
-            height: top_h,
-            ..area
-        };
-        let body = Rect {
-            y: area.y + top_h,
-            height: area.height - status_h - top_h,
-            ..area
-        };
         // Below 100 columns the sidebar collapses; the toggle peeks at it
         // over the panes instead of squeezing them.
         self.narrow = area.width < 100;
-        let sw = self.cfg.sidebar.width.min(body.width.saturating_sub(10));
+        let sw = self.cfg.sidebar.width.min(area.width.saturating_sub(10));
         let show_sidebar = if self.narrow {
-            self.sidebar_peek && body.width >= 30
+            self.sidebar_peek && area.width >= 30
         } else {
             self.cfg.sidebar.visible
         };
         self.sidebar_hits.clear();
-        if show_sidebar {
-            let left = self.cfg.sidebar.position != "right";
-            let sb = Rect {
-                x: if left {
-                    body.x
-                } else {
-                    body.x + body.width - sw
-                },
-                width: sw,
-                ..body
-            };
-            self.main_area = if self.narrow {
-                body
+        let left = self.cfg.sidebar.position != "right";
+        // The column runs the whole height; the status line is under the
+        // panes only. As an overlay it leaves the status line alone.
+        let body = if show_sidebar && !self.narrow {
+            Rect {
+                x: if left { area.x + sw } else { area.x },
+                width: area.width - sw,
+                ..area
+            }
+        } else {
+            area
+        };
+        self.status_area = Rect {
+            y: body.y + body.height - status_h,
+            height: status_h,
+            ..body
+        };
+        self.main_area = Rect {
+            height: body.height - status_h,
+            ..body
+        };
+        self.sidebar_area = show_sidebar.then(|| Rect {
+            x: if left {
+                area.x
             } else {
-                Rect {
-                    x: if left { body.x + sw } else { body.x },
-                    width: body.width - sw,
-                    ..body
-                }
-            };
-            self.sidebar_area = Some(sb);
-            // Hit boxes for clicks (must match ui::draw_sidebar's rows).
-            let rows = self.sidebar_rows();
-            for (y, row) in (sb.y + 2..sb.y + sb.height.saturating_sub(1)).zip(rows) {
-                let hit = match row {
-                    SideRow::Ws(i) => Some(SideHit::Ws(i)),
-                    SideRow::Pane { id, .. } => Some(SideHit::Pane(id)),
-                    _ => None,
-                };
-                if let Some(hit) = hit {
+                area.x + area.width - sw
+            },
+            width: sw,
+            height: if self.narrow {
+                area.height - status_h
+            } else {
+                area.height
+            },
+            ..area
+        });
+        if let Some(sb) = self.sidebar_area {
+            for (y, row, _) in self.side_layout(sb).rows {
+                if let Some(hit) = row.hit() {
                     self.sidebar_hits.push((Rect { y, height: 1, ..sb }, hit));
                 }
             }
-        } else {
-            self.main_area = body;
-            self.sidebar_area = None;
         }
 
         // Size every workspace so background agents keep rendering at the
@@ -845,6 +766,9 @@ impl App {
                 } else {
                     self.views.clear();
                     self.workspaces.clear();
+                    self.watchers.clear();
+                    self.schedules.clear();
+                    self.side_sel = None;
                     self.zoom.clear();
                     self.flash("Reconnected to a restarted daemon", true);
                 }
@@ -923,7 +847,18 @@ impl App {
                     p.resize(epoch, rows, cols);
                 }
             }
-            ServerMsg::Welcome { env, .. } => self.env = env,
+            ServerMsg::Welcome { env, features, .. } => {
+                self.env = env;
+                self.features = features;
+                // Sent once per connection: follow the watchers and
+                // schedules on this one.
+                if self.has_feature("watchers") {
+                    (self.send)(ClientMsg::WatcherSubscribe);
+                }
+                if self.has_feature("schedules") {
+                    (self.send)(ClientMsg::ScheduleSubscribe);
+                }
+            }
             ServerMsg::AgentEvents {
                 pane,
                 agent,
@@ -937,7 +872,8 @@ impl App {
                 }
                 self.flash(message, true);
             }
-            ServerMsg::Schedules { .. } | ServerMsg::Watchers { .. } => {}
+            ServerMsg::Schedules { schedules } => self.schedules = schedules,
+            ServerMsg::Watchers { watchers } => self.watchers = watchers,
             ServerMsg::Error { message } => self.flash(message, true),
             ServerMsg::Ring {
                 pane,
@@ -1238,6 +1174,13 @@ impl App {
             }
             return;
         }
+        if self.side_sel.is_some() && !keys::matches(&self.prefix, &k) {
+            // A direct binding (another way out) still works.
+            if !self.direct_binds.iter().any(|(s, _)| keys::matches(s, &k)) {
+                self.sidebar_key(k);
+                return;
+            }
+        }
         if self.scroll_mode && self.scroll_key(&k) {
             return;
         }
@@ -1398,12 +1341,19 @@ impl App {
             Action::ScrollMode => self.scroll_mode = !self.scroll_mode,
             Action::ToggleSidebar if self.narrow => {
                 self.sidebar_peek = !self.sidebar_peek;
+                self.side_sel = None;
+                // A peek is for picking something: it takes the keys.
+                if self.sidebar_peek {
+                    self.focus_sidebar();
+                }
                 self.layout(self.area);
             }
             Action::ToggleSidebar => {
                 self.cfg.sidebar.visible = !self.cfg.sidebar.visible;
+                self.side_sel = None;
                 self.layout(self.area);
             }
+            Action::FocusSidebar => self.focus_sidebar(),
             Action::Help => self.overlay = Overlay::Help { scroll: 0 },
             Action::ModePicker => self.open_mode_picker(),
             Action::ContinueThread => self.continue_thread(),
@@ -1559,6 +1509,7 @@ impl App {
             Overlay::Settings { sel, edit, dirty } => self.settings_key(k, sel, edit, dirty),
             Overlay::Mode { target, sel } => self.mode_key(k, target, sel),
             Overlay::Bypass { target } => self.bypass_key(k, target),
+            Overlay::Watch { watch, sel } => self.watch_key(k, watch, sel),
         };
     }
 
@@ -1743,10 +1694,8 @@ impl App {
                 .find(|(r, _)| contains(r))
                 .map(|(_, h)| *h)
         {
-            match hit {
-                SideHit::Ws(i) => self.set_active(i),
-                SideHit::Pane(id) => self.focus_pane(id),
-            }
+            self.side_sel = None;
+            self.open_hit(hit);
             return;
         }
         if let Some(id) = self

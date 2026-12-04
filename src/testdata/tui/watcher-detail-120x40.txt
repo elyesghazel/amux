@@ -1,0 +1,40 @@
+ ◯ perch           ^K search │┏ ● parser fix · Claude  Ask  ━━━━━━━━━━━━━━┓╭ ○ Ada · Claude  Ask  ─────────────────────╮
+                             │┃› Fix the failing parser test              ┃│Message Claude to start.                   │
+ + New task            C-b o │┃                                           ┃│                                           │
+                             │┃Plan                                       ┃│                                           │
+ Needs you                   │┃                                           ┃│                                           │
+ ● parser fix                │┃The test fails on empty input:             ┃│                                           │
+ ● review comments   1 waits │┃                                           ┃│                                           │
+                             │┃• read parse.rs                            ┃│                                           │
+ Workspaces       ╭ watcher · review comments ───────────────────────────────────────────────────────╮                 │
+ ▾ app            │ ● 1 waits                                                                        │                 │
+▌  ● app          │ source   GitHub issues of me/app                                                 │                 │
+     Bash wants to│ agent    claude-agent                                                            │                 │
+   ● parser fix   │ folder   /srv/app                                                                │                 │
+     ↳ ○ Ada      │ checked  00:16                                                                   │                 │
+                  │                                                                                  │                 │
+ Rooms            │ Recent items                                                                     │                 │
+   ● parser fix   │ pending    Crash on empty input<U+001B>[2J                                       │                 │
+                  │                                                                                  │                 │
+                  │                                                                                  │                 │
+                  │                                                                                  │                 │
+                  │                                                                                  │                 │
+                  │                                                                                  │                 │
+                  │                                                                                  │                 │
+                  │                                                                                  │                 │
+                  │                                                                                  │                 │
+                  │                                                                                  │                 │
+                  │                                                                                  │                 │
+                  │                                                                                  │                 │
+                  │                                                                                  │                 │
+                  │                                                                                  │                 │
+                  │ ↑↓ choose  enter open its pane  esc close  approve and edit in the web client    │                 │
+                  ╰──────────────────────────────────────────────────────────────────────────────────╯                 │
+                             │┃                                           ┃│                                           │
+                             │┃                                           ┃│                                           │
+                             │┃                                           ┃│                                           │
+ Watchers                    │┃───────────────────────────────────────────┃│───────────────────────────────────────────│
+ ● review comments   1 waits │┃Answer the request above, or Tab to write t┃│› Message claude                           │
+ ○ morning digest next 12:00 │┃ Ask  y allow n deny v full input          ┃│ Ask  enter send shift+tab mode ↑ tools C-b│
+ ✓ nightly te… ran 06:00, ok │┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰───────────────────────────────────────────╯
+ ● devbox          connected │                                                ○ 0  ● 1 need you  ✓ 0  C-b u jump  12:00
