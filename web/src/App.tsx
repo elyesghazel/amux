@@ -832,7 +832,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
   const defaultPreset = presets?.default ?? "shell";
   const paletteItems: PaletteItem[] = [
     {
-      id: "new",
+      id: "new", icon: "plus" as const,
       group: "New",
       label: "New workspace",
       hint: defaultPreset,
@@ -840,7 +840,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
       run: () => void newWorkspace(defaultPreset),
     },
     {
-      id: "new-agent",
+      id: "new-agent", icon: "claude" as const,
       group: "New",
       label: "New Claude agent",
       hint: "chat with tool approvals",
@@ -848,7 +848,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
       run: () => void newAgent("claude"),
     },
     {
-      id: "new-codex-agent",
+      id: "new-codex-agent", icon: "codex" as const,
       group: "New",
       label: "New Codex agent",
       hint: "codex app-server, chat with approvals",
@@ -858,7 +858,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
     ...(features.includes("worktrees") && current?.project
       ? [
           {
-            id: "new-worktree",
+            id: "new-worktree", icon: "branch" as const,
             group: "New",
             label: "New worktree workspace",
             hint: `branch of ${current.project.split("/").pop()}`,
@@ -871,7 +871,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
       ? [
           current.agent.brief?.state === "ready"
             ? {
-                id: "continue",
+                id: "continue", icon: "arrowUp" as const,
                 group: "Agent",
                 label: "Continue in new thread",
                 hint: "open the handoff brief as a draft",
@@ -879,7 +879,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
                 run: () => continueIn(current.id),
               }
             : {
-                id: "continue",
+                id: "continue", icon: "arrowUp" as const,
                 group: "Agent",
                 label: "Continue in new thread",
                 hint: current.agent.brief ? "the handoff brief is on its way" : "asks the agent for a handoff brief first",
@@ -892,7 +892,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
     ...(workspace
       ? [
           {
-            id: "close-ws",
+            id: "close-ws", icon: "x" as const,
             group: "Workspace",
             label: workspace.worktree ? "Close workspace and worktree" : "Close workspace",
             hint: workspace.worktree ? `keep or remove ${workspace.worktree.branch}` : wsLabel,
@@ -907,7 +907,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
     ...(presets?.presets ?? [])
       .filter((p) => p.name !== defaultPreset)
       .map((p) => ({
-        id: `preset-${p.name}`,
+        id: `preset-${p.name}`, icon: "term" as const,
         group: "New",
         label: `New workspace with ${p.name}`,
         hint: p.command.join(" ") || "shell",
@@ -918,7 +918,8 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
       project.workspaces.flatMap((w) =>
         w.agents.map(({ pane }) => ({
           id: `pane-${pane.id}`,
-          group: "Go to",
+          group: "Agents",
+          pane,
           label: pane.title,
           hint: `${w.label} · ${activityLabel[activity(pane)]}`,
           opens: true,
@@ -926,9 +927,9 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
         })),
       ),
     ),
-    { id: "overview", group: "View", label: "Overview", hint: "all agents", run: () => show("overview") },
+    { id: "overview", icon: "grid" as const, group: "View", label: "Overview", hint: "all agents", run: () => show("overview") },
     {
-      id: "schedules",
+      id: "schedules", icon: "clock" as const,
       group: "View",
       label: "Schedules",
       hint: schedules ? `${schedules.length} scheduled` : "",
@@ -937,7 +938,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
     ...(schedules
       ? [
           {
-            id: "new-schedule",
+            id: "new-schedule", icon: "plus" as const,
             group: "Schedules",
             label: "New schedule",
             hint: "an agent on a cron schedule",
@@ -947,7 +948,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
             },
           },
           ...schedules.map((s) => ({
-            id: `run-schedule-${s.id}`,
+            id: `run-schedule-${s.id}`, icon: "bolt" as const,
             group: "Schedules",
             label: `Run ${s.name} now`,
             hint: s.cron,
@@ -955,18 +956,18 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
           })),
         ]
       : []),
-    { id: "inbox", group: "View", label: "Inbox", hint: `${items.length} waiting`, run: () => show("inbox") },
-    { id: "panes", group: "View", label: "Terminals", run: () => show("panes") },
+    { id: "inbox", icon: "inbox" as const, group: "View", label: "Inbox", hint: `${items.length} waiting`, run: () => show("inbox") },
+    { id: "panes", icon: "split" as const, group: "View", label: "Terminals", run: () => show("panes") },
     {
-      id: "search",
+      id: "search", icon: "search" as const,
       group: "View",
       label: "Search history",
       hint: "prompts, replies, tool calls",
       run: () => show("search"),
     },
-    { id: "settings", group: "Settings", label: "Settings", opens: true, run: () => setDialog("settings") },
+    { id: "settings", icon: "sliders" as const, group: "Settings", label: "Settings", opens: true, run: () => setDialog("settings") },
     {
-      id: "remote-setup",
+      id: "remote-setup", icon: "globe" as const,
       group: "Settings",
       label: "Set up remote access",
       hint: "pair a phone",
@@ -974,14 +975,14 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
       run: () => setDialog("remote-setup"),
     },
     {
-      id: "density",
+      id: "density", icon: "sliders" as const,
       group: "Settings",
       label: prefs.density === "compact" ? "Comfortable rows" : "Compact rows",
       run: () => prefs.setDensity(prefs.density === "compact" ? "comfortable" : "compact"),
     },
-    { id: "zoom-in", group: "Settings", label: "Zoom in", hint: "Ctrl+=", run: () => prefs.zoomBy(1) },
-    { id: "zoom-out", group: "Settings", label: "Zoom out", hint: "Ctrl+-", run: () => prefs.zoomBy(-1) },
-    { id: "zoom-reset", group: "Settings", label: "Reset zoom", hint: "Ctrl+0", run: prefs.zoomReset },
+    { id: "zoom-in", icon: "plus" as const, group: "Settings", label: "Zoom in", hint: "Ctrl+=", run: () => prefs.zoomBy(1) },
+    { id: "zoom-out", icon: "minus" as const, group: "Settings", label: "Zoom out", hint: "Ctrl+-", run: () => prefs.zoomBy(-1) },
+    { id: "zoom-reset", icon: "search" as const, group: "Settings", label: "Reset zoom", hint: "Ctrl+0", run: prefs.zoomReset },
   ];
 
   const dialogs = (

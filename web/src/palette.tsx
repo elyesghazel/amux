@@ -4,21 +4,35 @@
 import { DictationSettings } from "./dictate-settings";
 import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { agents } from "./usage";
-import { Icon } from "./icons";
+import { Icon, type IconName, ProviderMark } from "./icons";
 import { type PrefsApi, ZOOM_MAX, ZOOM_MIN } from "./prefs";
-import type { ReplyResult, Request } from "./protocol";
+import type { PaneMeta, ReplyResult, Request } from "./protocol";
 import { RemoteSettings, RemoteSetup } from "./remote";
 import { desktopTray } from "./tray";
 import { TraySection } from "./tray-settings";
+import { Avatar } from "./sidebar";
 
 export interface PaletteItem {
   id: string;
   group: string;
   label: string;
   hint?: string;
+  icon?: IconName | "claude" | "codex";
+  /** An entry that goes to this pane: shown with its avatar. */
+  pane?: PaneMeta;
   /** Moves focus somewhere new (opens a pane or a view). */
   opens?: boolean;
   run(): void;
+}
+
+/** `>` narrows the list to commands, `@` to agents and terminals. */
+function scoped(items: PaletteItem[], query: string): PaletteItem[] {
+  const prefix = query.trimStart()[0];
+  const wanted =
+    prefix === ">" ? items.filter((i) => !i.pane) : prefix === "@" ? items.filter((i) => i.pane) : items;
+  const rest = prefix === ">" || prefix === "@" ? query.trimStart().slice(1) : query;
+  const words = rest.toLowerCase().split(/\s+/).filter(Boolean);
+  return wanted.filter((item) => matches(item, words));
 }
 
 /** Every word of the query appears in the label or the hint. */
@@ -101,10 +115,7 @@ export function Palette({ items, onClose }: { items: PaletteItem[]; onClose(): v
   const list = useRef<HTMLUListElement>(null);
   const restore = useRef(true);
 
-  const shown = useMemo(() => {
-    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-    return items.filter((item) => matches(item, words));
-  }, [items, query]);
+  const shown = useMemo(() => scoped(items, query), [items, query]);
   const active = Math.min(index, Math.max(0, shown.length - 1));
 
   useEffect(() => input.current?.focus(), []);
@@ -180,6 +191,15 @@ export function Palette({ items, onClose }: { items: PaletteItem[]; onClose(): v
               onPointerMove={() => i !== active && setIndex(i)}
               onClick={() => run(item)}
             >
+              <span className="lead" aria-hidden="true">
+                {item.pane ? (
+                  <Avatar pane={item.pane} />
+                ) : item.icon === "claude" || item.icon === "codex" ? (
+                  <ProviderMark provider={item.icon} />
+                ) : (
+                  item.icon && <Icon name={item.icon} />
+                )}
+              </span>
               <span className="label">{item.label}</span>
               {item.hint && <span className="hint muted">{item.hint}</span>}
             </li>
@@ -192,7 +212,11 @@ export function Palette({ items, onClose }: { items: PaletteItem[]; onClose(): v
         <kbd>↓</kbd>
         <span>move</span>
         <kbd>Enter</kbd>
-        <span>open</span>
+        <span>run</span>
+        <kbd>&gt;</kbd>
+        <span>commands only</span>
+        <kbd>@</kbd>
+        <span>agents only</span>
       </div>
     </Dialog>
   );
