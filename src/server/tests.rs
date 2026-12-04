@@ -3004,6 +3004,10 @@ with open(sys.argv[2], "w") as out:
                 assert!(csp.contains(directive), "{directive} missing from {csp}");
             }
             assert!(!csp.contains("unsafe-eval"), "{csp}");
+            // `default-src 'none'` keeps every frame out. The desktop app's
+            // `tray_update` relies on that: frames must stay forbidden.
+            assert!(!csp.contains("frame-src"), "{csp}");
+            assert!(!csp.contains("child-src"), "{csp}");
             assert_eq!(header(&response, "x-content-type-options"), Some("nosniff"));
             assert_eq!(header(&response, "referrer-policy"), Some("no-referrer"));
             assert_eq!(header(&response, "x-frame-options"), Some("DENY"));

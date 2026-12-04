@@ -154,14 +154,16 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         continue_from: Option<PaneId>,
     },
-    /// Switch agent pane `pane` to another permission mode (#62). Full
-    /// scope, never from inside a pane; Bypass needs `confirm_bypass`.
-    /// Spend one of `provider`'s free limit resets (#65). `expect`: the
-    /// count the person saw when confirming. Full scope, outside panes.
+    /// Spend one free limit reset of `provider`'s `account` (#65), as named
+    /// in `ProviderUsage`. `expect`: the count the person saw when
+    /// confirming. Full scope, outside panes.
     UsageReset {
         provider: String,
+        account: String,
         expect: u32,
     },
+    /// Switch agent pane `pane` to another permission mode (#62). Full
+    /// scope, never from inside a pane; Bypass needs `confirm_bypass`.
     AgentSetMode {
         pane: PaneId,
         mode: String,
@@ -407,10 +409,17 @@ pub enum ServerMsg {
     },
 }
 
-/// Where a provider's plan stands, by its own report (#65).
+/// Where one account's plan stands, by its provider's own report (#65).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderUsage {
     pub provider: String,
+    /// Random id of the account: agents started with the same program and
+    /// environment share it. Valid for this daemon's lifetime.
+    pub account: String,
+    /// The preset of the agent that reported last, to tell accounts apart.
+    pub label: String,
+    /// The agent panes on this account.
+    pub agents: Vec<PaneId>,
     pub windows: Vec<UsageWindow>,
     /// Free limit resets that can be spent (`usage_reset`); absent when the
     /// provider doesn't report them to a client.

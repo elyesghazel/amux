@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { providerName } from "./agent";
 import { Icon, ProviderMark } from "./icons";
 import type { ReplyResult } from "./protocol";
-import { RINGS, type UsageRow, agents, confirmText, ringShare } from "./usage";
+import { RINGS, type UsageRow, agents, confirmText, providerShare, ringShare, rowName } from "./usage";
 
 /** "16:00" today, "Mon 18:00" on another day. */
 export function resetTime(seconds: number): string {
@@ -54,7 +54,7 @@ function Row({ row, onUse }: { row: UsageRow; onUse(): void }) {
       <div className="u-pt">
         <b>
           <ProviderMark provider={row.provider} />
-          {providerName(row.provider)}
+          {rowName(row, providerName(row.provider))}
         </b>
         {row.atLimit ? (
           <span className="u-amb">At the limit{row.resumesAt ? `, resumes ${resetTime(row.resumesAt)}` : ""}</span>
@@ -91,21 +91,24 @@ function Row({ row, onUse }: { row: UsageRow; onUse(): void }) {
 export interface UsageProps {
   rows: UsageRow[];
   live: boolean;
-  /** Closed, open, or open with the confirm for a provider. */
+  /** Closed, open, or open with the confirm for an account. */
   open: boolean | { confirm: string };
   onOpen(open: boolean | { confirm: string }): void;
-  onReset(provider: string, expect: number): Promise<ReplyResult>;
+  onReset(provider: string, account: string, expect: number): Promise<ReplyResult>;
 }
 
 export function Usage({ rows, live, open, onOpen, onReset }: UsageProps) {
   const box = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string | null>(null);
   const asked = typeof open === "object" ? open.confirm : null;
-  const confirm = rows.find((r) => r.provider === asked && r.resets > 0) ?? null;
-  // The count the confirm was read with: a change means reading it again.
+  const confirm = rows.find((r) => r.account !== null && r.account === asked && r.resets > 0) ?? null;
+  const confirmName = confirm ? rowName(confirm, providerName(confirm.provider)) : "";
+  const text = confirm ? confirmText(confirm, providerName(confirm.provider)) : null;
+  // The count the confirm was first shown with: a change means reading it
+  // again. Until it is captured nothing can be sent.
   const [seen, setSeen] = useState<number | null>(null);
-  useEffect(() => setSeen(confirm ? confirm.resets : null), [asked]);
-  const expect = seen ?? confirm?.resets ?? 0;
+  const shown = confirm !== null;
+  useEffect(() => setSeen(confirm ? confirm.resets : null), [asked, shown]);
 
   const isOpen = open !== false;
   useEffect(() => {
@@ -129,17 +132,17 @@ export function Usage({ rows, live, open, onOpen, onReset }: UsageProps) {
     };
   }, [isOpen, onOpen]);
 
-  const [outer, inner] = RINGS.map((p) => ringShare(rows.find((r) => r.provider === p)));
+  const [outer, inner] = RINGS.map((p) => providerShare(rows, p));
   const hot = rows.some((r) => r.atLimit);
   const summary = rows
-    .map((r) => `${providerName(r.provider)} ${ringShare(r) === null ? "no report" : `${ringShare(r)}%`}`)
+    .map((r) => `${rowName(r, providerName(r.provider))} ${ringShare(r) === null ? "no report" : `${ringShare(r)}%`}`)
     .join(", ");
 
   const use = async () => {
-    if (!confirm) return;
+    if (!confirm?.account || seen === null) return;
     setError(null);
     onOpen(true);
-    const result = await onReset(confirm.provider, expect);
+    const result = await onReset(confirm.provider, confirm.account, seen);
     if ("Err" in result) setError(result.Err);
   };
 
@@ -170,27 +173,39 @@ export function Usage({ rows, live, open, onOpen, onReset }: UsageProps) {
             <p className="u-pop-f">Nothing reported yet. It appears once a Claude or Codex agent runs.</p>
           )}
           {rows.map((row) => (
-            <Row key={row.provider} row={row} onUse={() => onOpen({ confirm: row.provider })} />
+            <Row
+              key={row.account ?? row.provider}
+              row={row}
+              onUse={() => row.account && onOpen({ confirm: row.account })}
+            />
           ))}
           {error && (
             <p className="u-pop-f u-err" role="alert">
               {error}
             </p>
           )}
-          {confirm && (
-            <div className="u-conf" role="alertdialog" aria-label={`Use a free ${providerName(confirm.provider)} reset?`}>
+          {confirm && text && (
+            <div className="u-conf" role="alertdialog" aria-label={`Use a free ${confirmName} reset?`}>
               <div className="u-conf-h">
                 <ProviderMark provider={confirm.provider} />
-                Use a free {providerName(confirm.provider)} reset?
+                Use a free {confirmName} reset?
               </div>
-              <p>{confirmText(confirm, providerName(confirm.provider)).what}</p>
-              <p className="faint">{confirmText(confirm, providerName(confirm.provider)).left}</p>
-              {confirm.resets !== expect && <p className="u-amb">The number of resets changed. Close this and look again.</p>}
+              <p>{text.what}</p>
+              <p className="faint">{text.account}</p>
+              <p className="faint">{text.left}</p>
+              {seen !== null && confirm.resets !== seen && (
+                <p className="u-amb">The number of resets changed. Close this and look again.</p>
+              )}
               <div className="u-conf-b">
                 <button type="button" className="button quiet" autoFocus onClick={() => onOpen(true)}>
                   Cancel
                 </button>
-                <button type="button" className="button primary" disabled={!live || confirm.resets !== expect} onClick={() => void use()}>
+                <button
+                  type="button"
+                  className="button primary"
+                  disabled={!live || confirm.resets !== seen}
+                  onClick={() => void use()}
+                >
                   <Icon name="refresh" />
                   Use reset
                 </button>

@@ -88,6 +88,10 @@ pub(super) struct Codex {
     /// This process reports compactions as `contextCompaction` items, so the
     /// deprecated `thread/compacted` would repeat them.
     compaction_items: bool,
+    /// The rate limits read that is out: its request id and when it went (ms).
+    limits: Option<(String, u64)>,
+    /// Another read was asked for meanwhile.
+    limits_again: bool,
 }
 
 /// Codex's preset command is only the program: perch adds `app-server` and
@@ -604,9 +608,12 @@ impl AgentPane {
             }
             // Only the compaction point is missing then.
             (Call::Config, Some(_)) => {}
-            (Call::Limits, None) => self.usage_report = usage::codex_report(result),
+            (Call::Limits, None) => {
+                self.usage_report = usage::codex_report(result);
+                self.codex_limits_answered();
+            }
             // A Codex without the request: no usage to show.
-            (Call::Limits, Some(_)) => {}
+            (Call::Limits, Some(_)) => self.codex_limits_answered(),
             (Call::ResetCredit, None) => {
                 let outcome = str_at(result, "outcome").unwrap_or("unknown");
                 self.reset_answer = Some(Ok(clip(outcome, 40)));
@@ -624,10 +631,38 @@ impl AgentPane {
     }
 
     /// Ask where the plan stands and how many reset credits there are (#65).
-    pub(super) fn codex_read_limits(&mut self) {
-        if self.codex().ready {
-            let params = json!({"excludeResetCreditDetails": true});
-            let _ = self.codex_call(Call::Limits, "account/rateLimits/read", params);
+    /// One read is out at a time: asking during it repeats it once answered,
+    /// and one never answered is forgotten after `ASK_EVERY_MS`.
+    pub(in crate::server) fn codex_read_limits(&mut self) {
+        if !self.codex().ready {
+            return;
+        }
+        let at = crate::server::agent_panes::now_ms();
+        let codex = self.codex();
+        if let Some((id, sent)) = codex.limits.take() {
+            if at < sent + usage::ASK_EVERY_MS {
+                codex.limits = Some((id, sent));
+                codex.limits_again = true;
+                return;
+            }
+            codex.calls.remove(&id);
+        }
+        codex.limits_again = false;
+        let params = json!({"excludeResetCreditDetails": true});
+        if self
+            .codex_call(Call::Limits, "account/rateLimits/read", params)
+            .is_ok()
+        {
+            let codex = self.codex();
+            codex.limits = Some((format!("perch-{}", codex.next_id), at));
+        }
+    }
+
+    fn codex_limits_answered(&mut self) {
+        let codex = self.codex();
+        codex.limits = None;
+        if std::mem::take(&mut codex.limits_again) {
+            self.codex_read_limits();
         }
     }
 

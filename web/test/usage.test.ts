@@ -1,14 +1,19 @@
 // node --test test/  (Node 22.6+ strips the types)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { confirmText, ringShare, usageRows } from "../src/usage.ts";
+import { confirmText, providerShare, ringShare, rowName, usageRows } from "../src/usage.ts";
 import { TRAY_DEFAULTS, loadTray, menuText, saveTray, trayAction, trayModel, type TrayInput } from "../src/tray.ts";
 import type { PaneMeta, ProviderUsage } from "../src/protocol.ts";
 
 const NOW = 1_000_000;
 
+const ACCOUNT: Record<string, string> = { claude: "00000000000000aa", codex: "00000000000000bb" };
+
 const usage = (provider: string, over: Partial<ProviderUsage> = {}): ProviderUsage => ({
   provider,
+  account: ACCOUNT[provider],
+  label: provider,
+  agents: provider === "codex" ? [1, 2] : [],
   windows: [
     { kind: "five_hour", used: 42, resets_at: NOW + 3600 },
     { kind: "weekly", used: 61, resets_at: NOW + 86_400 },
@@ -49,6 +54,16 @@ test("the confirm says what is left and that it is final", () => {
   assert.match(text.left, /1 of 2 free resets left.*can't be undone/);
 });
 
+test("two accounts of a provider keep their own resets and parked agents", () => {
+  const work = usage("codex", { account: "1111111111111111", label: "work", agents: [1], resets: 3 });
+  const own = usage("codex", { account: "2222222222222222", label: "own", agents: [2], resets: 1 });
+  const rows = usageRows([work, own], [parked(2, "codex")], NOW);
+  assert.deepEqual(rows.map((r) => [r.suffix, r.resets, r.paused.length]), [["work", 3, 0], ["own", 1, 1]]);
+  assert.equal(rowName(rows[1], "Codex"), "Codex (own)");
+  assert.equal(providerShare(rows, "codex"), 100);
+  assert.match(confirmText(rows[1], "Codex").account, /"own" preset, used by 1 agent\./);
+});
+
 const input = (over: Partial<TrayInput> = {}): TrayInput => ({
   env: "vps",
   needs: [{ pane: 3, name: "claude", what: "wants git push" }],
@@ -85,11 +100,11 @@ test("each setting adds its part to the menu", () => {
     "-",
     "New task",
     "Open inbox (1)",
-    "Pause all agents",
+    "Pause all agents…",
   ]);
   assert.equal(model.count, null, "the count is off");
   assert.equal(model.attention, true, "the dot stays");
-  assert.equal(model.items.find((i) => i.label?.startsWith("Use free"))?.id, "reset:codex");
+  assert.equal(model.items.find((i) => i.label?.startsWith("Use free"))?.id, "reset:00000000000000bb");
   assert.equal(trayModel(all, input({ working: 0 })).items.at(-1)?.id, undefined, "nothing to pause");
 });
 
@@ -100,9 +115,9 @@ test("menu text from agents can't hide or reorder anything", () => {
 
 test("only known tray ids become actions", () => {
   assert.deepEqual(trayAction("open:12"), { kind: "open", pane: 12 });
-  assert.deepEqual(trayAction("reset:codex"), { kind: "reset", provider: "codex" });
+  assert.deepEqual(trayAction("reset:00000000000000bb"), { kind: "reset", account: "00000000000000bb" });
   assert.deepEqual(trayAction("tray-settings"), { kind: "settings" });
-  for (const bad of ["open:x", "reset:", "reset:a b", "quit", "", 3, null]) assert.equal(trayAction(bad), null, String(bad));
+  for (const bad of ["open:x", "reset:", "reset:a b", "reset:codex", "quit", "", 3, null]) assert.equal(trayAction(bad), null, String(bad));
 });
 
 test("tray settings persist, and junk falls back to the defaults", () => {

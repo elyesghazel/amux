@@ -1,17 +1,18 @@
-//! The plan usage of every provider, and spending a free limit reset (#65).
+//! The plan usage of every account, and spending a free limit reset (#65).
 //!
-//! The numbers come from the agent processes (`agent/usage.rs`); the newest
-//! report of a provider wins. Spending a reset can't be undone and costs the
-//! account something, so only a full-scope client outside every pane may ask,
-//! naming the count it saw; there is no legacy, CLI or MCP path, and perch
-//! never spends one by itself. One attempt runs per provider at a time, and an
-//! attempt that got no definite answer is repeated with the same idempotency
-//! key, so a lost reply can't spend a second reset.
-
-use std::collections::BTreeMap;
+//! The numbers come from the agent processes (`agent/usage.rs`). Agents with
+//! the same provider, program and environment are one account (another
+//! `CODEX_HOME` is another one); the newest report of an account wins.
+//! Spending a reset can't be undone and costs the account something, so only a
+//! full-scope client outside every pane may ask, naming the account and the
+//! count it saw; there is no legacy, CLI or MCP path, and perch never spends
+//! one by itself. One attempt runs per account at a time, and an attempt that
+//! got no definite answer is repeated with the same idempotency key to that
+//! account only, so a lost reply can't spend a second reset.
 
 use serde_json::json;
 
+use super::agent::AgentSpec;
 use super::agent::usage::UsageReport;
 use super::handoff::provider_name;
 use super::state::Server;
@@ -31,8 +32,30 @@ struct Source {
     generation: u64,
 }
 
-#[derive(Default)]
+/// What makes two agents the same account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Account {
+    provider: String,
+    program: Vec<String>,
+    env: Vec<(String, String)>,
+}
+
+impl Account {
+    fn of(spec: &AgentSpec) -> Self {
+        Self {
+            provider: spec.provider.clone(),
+            program: spec.program.clone(),
+            env: spec.env.clone(),
+        }
+    }
+
+    fn is(&self, spec: &AgentSpec) -> bool {
+        self.provider == spec.provider && self.program == spec.program && self.env == spec.env
+    }
+}
+
 struct Entry {
+    account: Account,
     usage: ProviderUsage,
     source: Option<Source>,
     /// The attempt sent and not definitely answered: who it went to and when
@@ -42,15 +65,11 @@ struct Entry {
     key: Option<String>,
 }
 
+/// One entry per account that reported, in the order they first did. Accounts
+/// come from presets, so there are only a few.
 #[derive(Default)]
 pub(super) struct UsageBook {
-    providers: BTreeMap<String, Entry>,
-}
-
-impl UsageBook {
-    pub(super) fn list(&self) -> Vec<ProviderUsage> {
-        self.providers.values().map(|e| e.usage.clone()).collect()
-    }
+    accounts: Vec<Entry>,
 }
 
 impl Entry {
@@ -60,6 +79,12 @@ impl Entry {
             message: message.into(),
         });
     }
+}
+
+fn new_id() -> Result<String, String> {
+    let mut bytes = [0u8; 8];
+    getrandom::fill(&mut bytes).map_err(|e| format!("no random bytes: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn new_key() -> Result<String, String> {
@@ -80,35 +105,95 @@ fn new_key() -> Result<String, String> {
 }
 
 impl Server {
-    /// Take what the agent in `pane` last reported about its plan.
+    /// The accounts and their agents, for the state message.
+    pub(super) fn usage_list(&self) -> Vec<ProviderUsage> {
+        self.usage
+            .accounts
+            .iter()
+            .map(|entry| {
+                let mut agents: Vec<PaneId> = self
+                    .panes
+                    .iter()
+                    .filter(|(_, p)| {
+                        p.agent
+                            .as_deref()
+                            .is_some_and(|a| entry.account.is(&a.spec))
+                    })
+                    .map(|(&id, _)| id)
+                    .collect();
+                agents.sort_unstable();
+                ProviderUsage {
+                    agents,
+                    ..entry.usage.clone()
+                }
+            })
+            .collect()
+    }
+
+    /// Take what the agent in `pane` last reported about its plan. New numbers
+    /// go out with the next refresh, so a flood of usage lines costs no state
+    /// broadcast per line; only the answer to a reset is published at once.
     pub(super) fn usage_take(&mut self, pane: PaneId) {
         let Ok(agent) = self.agent_mut(pane) else {
             return;
         };
         let report = agent.usage_report.take();
         let answer = agent.reset_answer.take();
-        let provider = agent.spec.provider.clone();
+        if report.is_none() && answer.is_none() {
+            return;
+        }
+        let account = Account::of(&agent.spec);
+        let label = agent.preset.clone();
         let source = Source {
             pane,
             generation: agent.generation,
         };
-        let mut changed = false;
-        if let Some(answer) = answer {
-            changed |= self.reset_answered(&provider, source, answer);
-        }
+        let answered = answer.is_some_and(|answer| self.reset_answered(source, answer));
         if let Some(report) = report {
-            changed |= self.usage_report(provider, source, report);
+            self.usage_report(account, label, source, report);
         }
-        if changed {
+        if answered {
             self.publish_state();
         }
     }
 
-    fn usage_report(&mut self, provider: String, source: Source, report: UsageReport) -> bool {
+    fn usage_report(
+        &mut self,
+        account: Account,
+        label: String,
+        source: Source,
+        report: UsageReport,
+    ) {
         let now = self.wall_ms() / 1000;
-        let entry = self.usage.providers.entry(provider.clone()).or_default();
+        let at = match self
+            .usage
+            .accounts
+            .iter()
+            .position(|e| e.account == account)
+        {
+            Some(at) => at,
+            None => {
+                // Without random bytes there is no id to name it by.
+                let Ok(id) = new_id() else {
+                    return;
+                };
+                self.usage.accounts.push(Entry {
+                    usage: ProviderUsage {
+                        provider: account.provider.clone(),
+                        account: id,
+                        ..ProviderUsage::default()
+                    },
+                    account,
+                    source: None,
+                    attempt: None,
+                    key: None,
+                });
+                self.usage.accounts.len() - 1
+            }
+        };
+        let entry = &mut self.usage.accounts[at];
         let before = entry.usage.clone();
-        entry.usage.provider = provider;
+        entry.usage.label = label;
         if report.whole {
             entry.usage.windows = report.windows;
             entry.usage.resets = report.resets;
@@ -121,27 +206,32 @@ impl Server {
                 }
             }
         }
-        if entry.usage.windows == before.windows && entry.usage.resets == before.resets {
-            return false;
+        if entry.usage.windows != before.windows || entry.usage.resets != before.resets {
+            entry.usage.updated_at = now;
         }
-        entry.usage.updated_at = now;
-        true
     }
 
-    /// Spend one free limit reset of `provider`. `expect` is the count the
-    /// person saw when confirming. The caller made sure the client is full
-    /// scope and outside every pane.
-    pub fn usage_reset(&mut self, provider: &str, expect: u32) -> Result<(), String> {
+    /// Spend one free limit reset of `provider`'s `account`. `expect` is the
+    /// count the person saw when confirming. The caller made sure the client
+    /// is full scope and outside every pane.
+    pub fn usage_reset(
+        &mut self,
+        provider: &str,
+        account: &str,
+        expect: u32,
+    ) -> Result<(), String> {
         let name = provider_name(provider);
         if provider != RESETS {
             return Err(format!("{name} doesn't let perch spend limit resets"));
         }
         let now = self.wall_ms();
-        let entry = self
+        let at = self
             .usage
-            .providers
-            .get(provider)
-            .ok_or_else(|| format!("{name} has reported no free reset"))?;
+            .accounts
+            .iter()
+            .position(|e| e.account.provider == provider && e.usage.account == account)
+            .ok_or_else(|| format!("that {name} account is no longer known: look again"))?;
+        let entry = &self.usage.accounts[at];
         if matches!(entry.attempt, Some((_, Some(_)))) {
             return Err("a reset is already being used".into());
         }
@@ -160,7 +250,7 @@ impl Server {
                 self.panes
                     .get(&s.pane)
                     .and_then(|p| p.agent.as_deref())
-                    .is_some_and(|a| a.generation == s.generation && a.spec.provider == provider)
+                    .is_some_and(|a| a.generation == s.generation && entry.account.is(&a.spec))
             })
             .ok_or_else(|| {
                 format!("the {name} agent that reported the resets is gone: prompt one first")
@@ -170,7 +260,7 @@ impl Server {
             None => new_key()?,
         };
         self.agent_mut(source.pane)?.codex_reset_limits(&key)?;
-        let entry = self.usage.providers.get_mut(provider).unwrap();
+        let entry = &mut self.usage.accounts[at];
         entry.key = Some(key);
         entry.attempt = Some((source, Some(now + ANSWER_MS)));
         entry.finish(ResetState::Pending, "Using a free reset…");
@@ -183,18 +273,16 @@ impl Server {
         Ok(())
     }
 
-    fn reset_answered(
-        &mut self,
-        provider: &str,
-        source: Source,
-        answer: Result<String, String>,
-    ) -> bool {
-        let Some(entry) = self.usage.providers.get_mut(provider) else {
+    fn reset_answered(&mut self, source: Source, answer: Result<String, String>) -> bool {
+        let Some(entry) = self
+            .usage
+            .accounts
+            .iter_mut()
+            .find(|e| e.attempt.is_some_and(|(to, _)| to == source))
+        else {
             return false;
         };
-        if entry.attempt.is_none_or(|(to, _)| to != source) {
-            return false;
-        }
+        let account = entry.account.clone();
         entry.attempt = None;
         let (state, message, resume) = match answer.as_deref() {
             Ok("reset" | "alreadyRedeemed") => {
@@ -239,32 +327,23 @@ impl Server {
             vec![json!({"kind": "notice", "level": level, "text": message})],
         );
         if resume {
-            self.resume_after_reset(provider, source.pane);
+            self.resume_after_reset(&account);
         }
         true
     }
 
-    /// Resume the agents parked on the account whose limit was just reset:
-    /// those of `provider` with the environment of `source` (another
-    /// `CODEX_HOME` is another account). Codex has no mode perch refuses to
-    /// resume.
-    fn resume_after_reset(&mut self, provider: &str, source: PaneId) {
-        let Some(env) = self
-            .panes
-            .get(&source)
-            .and_then(|p| p.agent.as_deref())
-            .map(|a| a.spec.env.clone())
-        else {
-            return;
-        };
+    /// Resume the agents parked on the account whose limit was just reset.
+    /// Codex has no mode perch refuses to resume.
+    fn resume_after_reset(&mut self, account: &Account) {
         let parked: Vec<PaneId> = self
             .panes
             .iter()
             .filter(|(_, p)| {
                 p.agent.as_deref().is_some_and(|a| {
-                    a.spec.provider == provider
-                        && a.spec.env == env
-                        && a.limit.as_ref().is_some_and(|l| l.provider == provider)
+                    account.is(&a.spec)
+                        && a.limit
+                            .as_ref()
+                            .is_some_and(|l| l.provider == account.provider)
                 })
             })
             .map(|(&id, _)| id)
@@ -285,7 +364,7 @@ impl Server {
     pub(super) fn usage_due(&mut self) {
         let now = self.wall_ms();
         let mut changed = false;
-        for entry in self.usage.providers.values_mut() {
+        for entry in &mut self.usage.accounts {
             let alive = |s: Source| {
                 self.panes
                     .get(&s.pane)
@@ -317,9 +396,10 @@ impl Server {
 mod tests {
     use serde_json::Value;
 
+    use super::super::agent::Line;
     use super::super::agent_panes::tests::Harness;
     use super::*;
-    use crate::proto::{Command, ServerMsg, UsageWindow};
+    use crate::proto::{Area, Command, ServerMsg, UsageWindow};
 
     /// Reset time the fake Codex reports (Unix seconds).
     const RESETS: u64 = 1_767_225_600;
@@ -345,6 +425,12 @@ mod tests {
             unreachable!()
         };
         usage.into_iter().find(|u| u.provider == provider)
+    }
+
+    /// Spend a reset of the provider's first account.
+    fn reset(server: &mut Server, provider: &str, expect: u32) -> Result<(), String> {
+        let account = usage(server, provider).map_or_else(String::new, |u| u.account);
+        server.usage_reset(provider, &account, expect)
     }
 
     fn log(h: &Harness, key: &str) -> Vec<Value> {
@@ -401,7 +487,7 @@ mod tests {
         assert_eq!(u.resets, None);
         let asked = &log(&h, "usage_request")[0];
         assert_eq!(asked["skip_behaviors"], true);
-        let refused = h.server.usage_reset("claude", 1).unwrap_err();
+        let refused = reset(&mut h.server, "claude", 1).unwrap_err();
         assert!(refused.contains("doesn't let perch"), "{refused}");
     }
 
@@ -411,11 +497,11 @@ mod tests {
         let pane = parked(&mut h, 2);
         let u = usage(&h.server, "codex").unwrap();
         assert_eq!((u.windows[0].used, u.windows[1].used), (100, 78));
-        assert!(h.server.usage_reset("codex", 1).is_err(), "a stale count");
+        assert!(reset(&mut h.server, "codex", 1).is_err(), "a stale count");
         assert!(keys(&h).is_empty());
-        h.server.usage_reset("codex", 2).unwrap();
+        reset(&mut h.server, "codex", 2).unwrap();
         assert_eq!(state(&h.server), Some(ResetState::Pending));
-        let busy = h.server.usage_reset("codex", 2).unwrap_err();
+        let busy = reset(&mut h.server, "codex", 2).unwrap_err();
         assert!(busy.contains("already being used"), "{busy}");
         h.pump("the reset and the resumed turn", |s| {
             state(s) == Some(ResetState::Done)
@@ -442,7 +528,7 @@ mod tests {
         for outcome in ["silent", "error"] {
             let mut h = harness(&format!("usage-{outcome}"), "1", outcome);
             parked(&mut h, 1);
-            h.server.usage_reset("codex", 1).unwrap();
+            reset(&mut h.server, "codex", 1).unwrap();
             if outcome == "silent" {
                 h.pump("the request", |_| true);
                 h.server.clock = Some((RESETS - 3600) * 1000 + ANSWER_MS);
@@ -451,7 +537,7 @@ mod tests {
                 h.pump("the error", |s| state(s) == Some(ResetState::Failed));
             }
             assert_eq!(state(&h.server), Some(ResetState::Failed));
-            h.server.usage_reset("codex", 1).unwrap();
+            reset(&mut h.server, "codex", 1).unwrap();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             while keys(&h).len() < 2 {
                 assert!(std::time::Instant::now() < deadline);
@@ -466,7 +552,7 @@ mod tests {
         let mut h = harness("usage-nothing", "1", "nothingToReset");
         let pane = parked(&mut h, 1);
         for _ in 0..2 {
-            h.server.usage_reset("codex", 1).unwrap();
+            reset(&mut h.server, "codex", 1).unwrap();
             h.pump("the refusal", |s| state(s) == Some(ResetState::Failed));
         }
         assert_ne!(keys(&h)[0], keys(&h)[1], "each attempt is its own");
@@ -481,11 +567,118 @@ mod tests {
     }
 
     #[test]
+    fn another_environment_is_another_account_with_its_own_reset() {
+        let mut h = harness("usage-accounts", "2", "silent");
+        let first = parked(&mut h, 2);
+        let mut other = h
+            .server
+            .cfg
+            .presets
+            .iter()
+            .find(|p| p.name == "fake-codex")
+            .unwrap()
+            .clone();
+        other.name = "fake-codex-other".into();
+        other.env.insert("FAKE_RESETS".into(), "1".into());
+        h.server.cfg.presets.push(other);
+        let cwd = h.dir.clone();
+        h.server
+            .command(
+                0,
+                Command::NewAgent {
+                    provider: Some("codex".into()),
+                    preset: Some("fake-codex-other".into()),
+                    cwd: Some(cwd),
+                    cwd_from: None,
+                    model: None,
+                    prompt: Some("limit".into()),
+                    area: Area {
+                        width: 80,
+                        height: 24,
+                    },
+                    permission_mode: None,
+                    confirm_bypass: false,
+                    continue_from: None,
+                },
+            )
+            .unwrap();
+        let accounts = |s: &Server| {
+            let ServerMsg::State { usage, .. } = s.state_message() else {
+                unreachable!()
+            };
+            usage
+        };
+        h.pump("two accounts", |s| {
+            accounts(s).iter().filter(|u| u.resets.is_some()).count() == 2
+        });
+        let both = accounts(&h.server);
+        assert_ne!(both[0].account, both[1].account);
+        assert_eq!(both[0].agents, [first]);
+        assert_eq!((both[0].resets, both[1].resets), (Some(2), Some(1)));
+        assert_eq!(both[1].label, "fake-codex-other");
+        let unknown = h.server.usage_reset("codex", "nope", 2).unwrap_err();
+        assert!(unknown.contains("no longer known"), "{unknown}");
+        // The count of one account doesn't confirm a reset on the other.
+        assert!(h.server.usage_reset("codex", &both[1].account, 2).is_err());
+        h.server.usage_reset("codex", &both[1].account, 1).unwrap();
+        let after = accounts(&h.server);
+        assert!(after[0].reset.is_none());
+        assert_eq!(
+            after[1].reset.as_ref().map(|r| r.state),
+            Some(ResetState::Pending)
+        );
+    }
+
+    #[test]
+    fn only_one_read_of_the_limits_is_out_at_a_time() {
+        fn settle(h: &mut Harness) {
+            let start = std::time::Instant::now();
+            h.pump("quiet", |_| start.elapsed().as_millis() > 700);
+        }
+        let mut h = harness("usage-reads", "1", "reset");
+        let pane = parked(&mut h, 1);
+        let reads = |h: &Harness| {
+            log(h, "request")
+                .iter()
+                .filter(|m| *m == "account/rateLimits/read")
+                .count()
+        };
+        // Let the reads of the parked turn finish first.
+        settle(&mut h);
+        let before = reads(&h);
+        let agent = h.server.agent_mut(pane).unwrap();
+        for _ in 0..50 {
+            agent.codex_read_limits();
+        }
+        settle(&mut h);
+        // The one that went out and the one repeat it owes.
+        assert_eq!(reads(&h), before + 2);
+    }
+
+    #[test]
+    fn new_usage_numbers_wait_for_the_refresh() {
+        let mut h = harness("usage-flood", "1", "reset");
+        let pane = parked(&mut h, 1);
+        let start = std::time::Instant::now();
+        h.pump("quiet", |_| start.elapsed().as_millis() > 700);
+        let generation = h.server.panes[&pane].agent.as_deref().unwrap().generation;
+        let rev = h.server.rev;
+        for used in [11, 12, 13] {
+            let line = serde_json::json!({"method": "account/rateLimits/updated", "params": {
+                "rateLimits": {"limitId": "codex", "primary":
+                    {"usedPercent": used, "windowDurationMins": 300, "resetsAt": RESETS}}}});
+            h.server.agent_line(pane, generation, Line::Json(line));
+        }
+        assert_eq!(usage(&h.server, "codex").unwrap().windows[0].used, 13);
+        assert_eq!(h.server.rev, rev, "no state broadcast per usage line");
+    }
+
+    #[test]
     fn resets_go_with_the_agent_that_reported_them() {
         let mut h = harness("usage-gone", "1", "reset");
         let pane = parked(&mut h, 1);
         h.server.close_pane(pane);
-        let gone = h.server.usage_reset("codex", 1).unwrap_err();
+        let gone = reset(&mut h.server, "codex", 1).unwrap_err();
         assert!(gone.contains("is gone"), "{gone}");
         h.server.usage_due();
         assert_eq!(usage(&h.server, "codex").unwrap().resets, None);
@@ -499,6 +692,7 @@ mod tests {
         h.attach_as(7, true);
         let command = Command::UsageReset {
             provider: "codex".into(),
+            account: usage(&h.server, "codex").unwrap().account,
             expect: 1,
         };
         let refused = h.server.command(7, command).unwrap_err();

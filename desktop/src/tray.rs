@@ -241,10 +241,8 @@ fn clicked(app: &AppHandle, id: &str) {
     let Some(id) = id.strip_prefix(PAGE) else {
         return;
     };
-    // Pausing needs no window; everything else is something to look at.
-    if id != "pause-all" {
-        show_window(app);
-    }
+    // Every page entry is something to look at or to confirm.
+    show_window(app);
     if let (Some(script), Some(window)) = (click_script(id), app.get_webview_window("main"))
         && let Err(e) = window.eval(&script)
     {
@@ -401,8 +399,8 @@ mod tests {
     #[test]
     fn a_click_reaches_the_page_as_an_event() {
         assert_eq!(
-            click_script("reset:codex").unwrap(),
-            "window.dispatchEvent(new CustomEvent('perch-tray', { detail: 'reset:codex' }));"
+            click_script("reset:0123456789abcdef").unwrap(),
+            "window.dispatchEvent(new CustomEvent('perch-tray', { detail: 'reset:0123456789abcdef' }));"
         );
         assert_eq!(menu_text("R&D"), "R&&D");
     }

@@ -17,7 +17,7 @@ use crate::proto::UsageWindow;
 pub(super) const USAGE_REQUEST: &str = "perch-usage-";
 /// The shortest time between two reads of one agent process, unless a limit
 /// was hit.
-const ASK_EVERY_MS: u64 = 120_000;
+pub(super) const ASK_EVERY_MS: u64 = 120_000;
 /// Times past this are not times.
 const MAX_TIME: u64 = 1 << 40;
 

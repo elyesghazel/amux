@@ -201,9 +201,15 @@ export type ServerMsg =
   | { t: "agent_refused"; panes: PaneId[]; message: string }
   | { t: "schedules"; schedules: ScheduleMeta[] };
 
-/** `proto::ProviderUsage`: where a provider's plan stands, by its own report (#65). */
+/** `proto::ProviderUsage`: where one account's plan stands, by its provider's own report (#65). */
 export interface ProviderUsage {
   provider: string;
+  /** The daemon's id of the account, valid while it runs. */
+  account: string;
+  /** The preset of the agent that reported last. */
+  label: string;
+  /** The agent panes on this account. */
+  agents: PaneId[];
   windows: UsageWindow[];
   /** Free limit resets that can be spent; absent when not reported. */
   resets?: number;
@@ -257,7 +263,7 @@ export type Command =
   | { op: "agent_handoff"; pane: PaneId; provider: string }
   | { op: "agent_resume"; pane: PaneId }
   /** Spend a free limit reset (#65); `expect` is the count the person saw. */
-  | { op: "usage_reset"; provider: string; expect: number }
+  | { op: "usage_reset"; provider: string; account: string; expect: number }
   | {
       op: "agent_answer";
       pane: PaneId;

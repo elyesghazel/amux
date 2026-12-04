@@ -359,9 +359,12 @@ only that agent.
     run time stays, and so does `cost`, labelled with the provider that reported it until the new one
     reports its own.
   - Only agent panes have meters. Terminal panes running an agent report none.
-- Plan usage (#65): `state.usage?:[{provider, windows:[{kind:"five_hour"|"weekly"|"other", used (percent),
-  resets_at?}], resets?, reset?:{state:"pending"|"done"|"failed", message}, updated_at}]`, one entry per
-  provider, the newest report wins (two accounts of one provider share it). `welcome.features` has `usage`.
+- Plan usage (#65): `state.usage?:[{provider, account, label, agents:[pane],
+  windows:[{kind:"five_hour"|"weekly"|"other", used (percent), resets_at?}], resets?,
+  reset?:{state:"pending"|"done"|"failed", message}, updated_at}]`, one entry per account: agents with the
+  same provider, program and environment (another `CODEX_HOME` is another account), the newest report
+  wins. `account` is a random id for this daemon's lifetime, `label` the preset of the last reporter. New
+  numbers go out with the once-a-second refresh. `welcome.features` has `usage`.
   - Claude: the `get_usage` control request (`skip_behaviors`, no model call), after `initialize` and after a
     turn, at most every 2 minutes unless a limit was hit. It is marked experimental by Claude Code; errors
     are ignored. **Claude's free limit resets are not exposed:** Claude Code offers them only through
@@ -946,10 +949,10 @@ The daemon is a remote shell. One auth or Origin bug means remote code execution
   token, this is a guardrail against an agent driving perch, not a sandbox.
 - **Limit resets (#65):** spending one costs the account something and can't be undone, so `usage_reset`
   is a full-scope command, refused from inside a pane (and from what detached from one), with no legacy,
-  CLI or MCP path, and perch never sends it by itself. It names the count the person confirmed and is
-  refused when that changed. Only the agent process that reported the resets is asked to spend one. One
-  attempt runs per provider; without a definite answer (60 s, an error, an unknown outcome) the next
-  attempt repeats the same idempotency key, so a lost reply can't spend a second reset. The key is kept in
+  CLI or MCP path, and perch never sends it by itself. It names the account and the count the person
+  confirmed and is refused when either no longer holds. Only the agent process that reported the resets
+  is asked to spend one. One attempt runs per account; without a definite answer (60 s, an error, an
+  unknown outcome) the next attempt repeats the same idempotency key to that account only, so a lost reply can't spend a second reset. The key is kept in
   memory: after a daemon restart a repeat is a new attempt, which the person confirms again.
 - **Never the default:** binding 0.0.0.0, skipping auth for "trusted networks", tokens in query strings, `view` clients sending input, or the auto-started local daemon opening TCP.
 
@@ -980,7 +983,7 @@ The TUI keeps working after each step.
    (without `libayatana-appindicator` on Linux the app runs without one). The model is a bounded list of
    plain-text entries (48 entries, 96 characters, control and direction characters removed, ids
    `[a-z0-9:-]{1,32}`). A click dispatches the entry's id back to the page as a `perch-tray` event; the page
-   does the action with its own login, and a reset still needs the confirm in the window. The shell itself
+   does the action with its own login, and a reset and "Pause all agents" need a confirm in the window. The shell itself
    only shows the window and quits. A hostile page on the daemon's origin could at worst draw a misleading
    tray menu.
    Check: the Windows laptop pairs and attaches to the VPS.

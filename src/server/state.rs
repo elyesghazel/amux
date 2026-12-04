@@ -592,7 +592,11 @@ impl Server {
             }
             Command::AgentResume { pane } => self.agent_resume(pane, false)?,
             Command::AgentBrief { pane } => self.agent_brief(pane)?,
-            Command::UsageReset { provider, expect } => self.usage_reset(&provider, expect)?,
+            Command::UsageReset {
+                provider,
+                account,
+                expect,
+            } => self.usage_reset(&provider, &account, expect)?,
             Command::AgentAnswer {
                 pane,
                 request_id,
@@ -791,7 +795,7 @@ impl Server {
                 })
                 .collect(),
             panes: self.panes.values().map(Session::meta).collect(),
-            usage: self.usage.list(),
+            usage: self.usage_list(),
         }
     }
 

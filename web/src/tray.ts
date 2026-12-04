@@ -129,8 +129,8 @@ export function trayModel(settings: TraySettings, input: TrayInput): TrayModel {
     for (const row of input.rows) {
       list.push({ label: menuText(usageLine(row, input.time)), ring: row.atLimit ? 100 : (row.fiveHour?.used ?? 0) });
       // Only where it helps: at the limit. The popover offers it always.
-      if (row.atLimit && row.resets > 0 && row.attempt?.state !== "pending") {
-        list.push({ id: `reset:${row.provider}`, label: `Use free reset (1 of ${row.resets})…` });
+      if (row.atLimit && row.account && row.resets > 0 && row.attempt?.state !== "pending") {
+        list.push({ id: `reset:${row.account}`, label: `Use free reset (1 of ${row.resets})…` });
       }
     }
     sections.push(list);
@@ -139,7 +139,7 @@ export function trayModel(settings: TraySettings, input: TrayInput): TrayModel {
     sections.push([
       { id: "new-task", label: "New task" },
       { id: "inbox", label: waiting ? `Open inbox (${waiting})` : "Open inbox" },
-      { id: input.working ? "pause-all" : undefined, label: "Pause all agents" },
+      { id: input.working ? "pause-all" : undefined, label: "Pause all agents…" },
     ]);
   }
   const items = sections.flatMap((s, i) => (i ? [{ separator: true }, ...s] : s));
@@ -153,7 +153,7 @@ export function trayModel(settings: TraySettings, input: TrayInput): TrayModel {
 
 export type TrayAction =
   | { kind: "open"; pane: number }
-  | { kind: "reset"; provider: string }
+  | { kind: "reset"; account: string }
   | { kind: "inbox" | "new-task" | "pause-all" | "settings" };
 
 export function trayAction(id: unknown): TrayAction | null {
@@ -162,8 +162,8 @@ export function trayAction(id: unknown): TrayAction | null {
   if (id === "tray-settings") return { kind: "settings" };
   const open = /^open:(\d{1,9})$/.exec(id);
   if (open) return { kind: "open", pane: Number(open[1]) };
-  const reset = /^reset:([a-z]{1,20})$/.exec(id);
-  return reset ? { kind: "reset", provider: reset[1] } : null;
+  const reset = /^reset:([0-9a-f]{16})$/.exec(id);
+  return reset ? { kind: "reset", account: reset[1] } : null;
 }
 
 interface Shell {

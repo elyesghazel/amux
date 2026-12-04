@@ -7,7 +7,7 @@ import type { InboxItem } from "./model";
 import { activity, activityLabel } from "./model";
 import type { PaneId, PaneMeta, ReplyResult, Request, ScheduleMeta } from "./protocol";
 import { type TrayAction, type TraySettings, desktopTray, loadTray, trayAction, trayModel } from "./tray";
-import type { UsageRow } from "./usage";
+import { type UsageRow, rowName } from "./usage";
 
 export const TRAY_CHANGED = "perch-tray-settings";
 const LATENCY_EVERY_MS = 30_000;
@@ -85,7 +85,7 @@ export function useTray(state: TrayState) {
         .filter((i) => activity(i.pane) === "needs" || !i.pane.agent?.limit?.resume_at)
         .map((i) => ({ pane: i.pane.id, name: i.pane.title, what: waitingFor(i.pane) })),
       working: [...state.panes.values()].filter((p) => activity(p) === "working").length,
-      rows: state.rows.map((r) => ({ ...r, name: providerName(r.provider) })),
+      rows: state.rows.map((r) => ({ ...r, name: rowName(r, providerName(r.provider)) })),
       latency,
       nextRun: next ? { name: next.name, at: state.time(next.next_run! / 1000) } : null,
       time: state.time,

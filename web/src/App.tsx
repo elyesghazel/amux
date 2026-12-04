@@ -10,7 +10,7 @@ import { useTray } from "./use-tray";
 import { type Dismissal, activity, activityLabel, buildTree, dismissal, inboxItems, workspaceOf } from "./model";
 import { Overview } from "./overview";
 import { type ScheduleActions, Schedules } from "./schedules";
-import { Palette, type PaletteItem, RemoteSetupDialog, Settings } from "./palette";
+import { Palette, type PaletteItem, PauseAll, RemoteSetupDialog, Settings } from "./palette";
 import { PairForm, Unpaired, defaultLabel, takePairCode } from "./pair";
 import { Layout, type PaneHost } from "./panes";
 import { type Key, Phone, type PhoneView, ctrlChar, keyBytes } from "./phone";
@@ -141,7 +141,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
   const [schedules, setSchedules] = useState<ScheduleMeta[] | null>(null);
   const [newSchedule, setNewSchedule] = useState(0);
   const [dialog, setDialog] = useState<
-    "palette" | "settings" | "remote-setup" | "worktree" | "close-ws" | null
+    "palette" | "settings" | "remote-setup" | "worktree" | "close-ws" | "pause-all" | null
   >(null);
   // The workspace the close dialog is for, fixed when it opens.
   const [closingWs, setClosingWs] = useState<number | null>(null);
@@ -550,7 +550,7 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
       live={live}
       open={usageOpen}
       onOpen={setUsageOpen}
-      onReset={(provider, expect) => command({ op: "usage_reset", provider, expect })}
+      onReset={(provider, account, expect) => command({ op: "usage_reset", provider, account, expect })}
     />
   ) : null;
 
@@ -792,13 +792,12 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
           show("home");
           break;
         case "pause-all":
-          for (const p of panes.values()) {
-            if (p.agent?.busy) void command({ op: "agent_interrupt", pane: p.id });
-          }
+          // A misclick in a menu must not cost every running turn.
+          setDialog("pause-all");
           break;
         case "reset":
           // The confirm in the window: the tray never spends one itself.
-          setUsageOpen({ confirm: action.provider });
+          setUsageOpen({ confirm: action.account });
           break;
         case "settings":
           setSettingsAt("tray");
@@ -997,6 +996,16 @@ function Session({ name, onRetry }: { name: string; onRetry(): void }) {
           />
         );
       })()}
+      {dialog === "pause-all" && (
+        <PauseAll
+          busy={[...panes.values()].filter((p) => p.agent?.busy).map((p) => p.id)}
+          live={live}
+          onPause={(ids) => {
+            for (const pane of ids) void command({ op: "agent_interrupt", pane });
+          }}
+          onClose={() => setDialog(null)}
+        />
+      )}
       {dialog === "remote-setup" && (
         <RemoteSetupDialog request={request} live={live} env={env} onClose={() => setDialog(null)} />
       )}

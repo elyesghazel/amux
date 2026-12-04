@@ -3,6 +3,7 @@
 
 import { DictationSettings } from "./dictate-settings";
 import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { agents } from "./usage";
 import { Icon } from "./icons";
 import { type PrefsApi, ZOOM_MAX, ZOOM_MIN } from "./prefs";
 import type { ReplyResult, Request } from "./protocol";
@@ -53,6 +54,43 @@ export function Dialog({ label, onClose, children, className, restore }: {
         {children}
       </div>
     </div>
+  );
+}
+
+/** Asks before interrupting every running turn (the tray's "Pause all"). */
+export function PauseAll({ busy, live, onPause, onClose }: {
+  busy: number[];
+  live: boolean;
+  onPause(panes: number[]): void;
+  onClose(): void;
+}) {
+  return (
+    <Dialog label="Pause all agents" onClose={onClose} className="settings wt-dialog">
+      <div onKeyDown={(e) => e.key === "Escape" && onClose()}>
+        <h2>Pause all agents?</h2>
+        <p className="muted small">
+          {busy.length === 0
+            ? "No agent is working right now."
+            : `Interrupts the running turn of ${agents(busy.length)}. Work in progress stops where it is.`}
+        </p>
+        <div className="dialog-actions">
+          <button type="button" className="button quiet" autoFocus onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="button primary"
+            disabled={!live || busy.length === 0}
+            onClick={() => {
+              onPause(busy);
+              onClose();
+            }}
+          >
+            Pause all
+          </button>
+        </div>
+      </div>
+    </Dialog>
   );
 }
 
