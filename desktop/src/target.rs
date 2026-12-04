@@ -28,13 +28,25 @@ struct Environments {
     envs: BTreeMap<String, Environment>,
 }
 
-/// The daemon a window shows.
+/// A daemon the window can show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     /// Environment name, or the host for `--url`.
     pub name: String,
-    /// Where the window starts (may carry a `#pair=CODE` fragment).
-    pub url: Url,
+    /// Where a window starts (may carry a `#pair=CODE` fragment), or why this
+    /// environment can't be opened.
+    pub url: Result<Url, String>,
+    /// The `default` of environments.toml.
+    pub default: bool,
+}
+
+/// Every daemon the app knows, and the one it opens with.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Catalog {
+    pub targets: Vec<Target>,
+    /// An index into `targets`, or why nothing is opened until one is chosen.
+    /// The app never picks another environment by itself.
+    pub start: Result<usize, String>,
 }
 
 pub const USAGE: &str = "usage: perch-desktop [ENV | --url URL]
@@ -43,16 +55,63 @@ pub const USAGE: &str = "usage: perch-desktop [ENV | --url URL]
   --url URL  a daemon URL: https://HOST, or http://127.0.0.1:PORT for a local one;
              a pairing link https://HOST/#pair=CODE pairs this app";
 
+const LOCAL_HELP: &str = "`local` is the daemon's Unix socket, which a window can't open; run \
+     `perch serve` with `[server] listen = \"127.0.0.1:PORT\"` and add it as its own environment";
+
 /// Parse the command line (without the program name).
-pub fn from_args(args: &[String], config_dir: &Path) -> Result<Target> {
+pub fn from_args(args: &[String], config_dir: &Path) -> Result<Catalog> {
     match args {
-        [] => from_environments(None, config_dir),
+        [] => {
+            let (targets, default) = environments(config_dir)?;
+            let start = default_start(&targets, default.as_deref(), config_dir);
+            Ok(Catalog { targets, start })
+        }
         [flag, url] if flag == "--url" => {
             let url = parse_url(url)?;
-            let name = url.host_str().unwrap_or("perch").to_string();
-            Ok(Target { name, url })
+            let host = url.host_str().unwrap_or("perch").to_string();
+            // A broken environments file must not stop an explicit URL.
+            let mut targets = environments(config_dir).map(|e| e.0).unwrap_or_else(|e| {
+                eprintln!("perch-desktop: {e:#}");
+                Vec::new()
+            });
+            let mut name = host.clone();
+            let mut n = 1;
+            while targets.iter().any(|t| t.name == name) {
+                n += 1;
+                name = format!("{host} ({n})");
+            }
+            targets.insert(
+                0,
+                Target {
+                    name,
+                    url: Ok(url),
+                    default: false,
+                },
+            );
+            Ok(Catalog {
+                targets,
+                start: Ok(0),
+            })
         }
-        [name] if !name.starts_with('-') => from_environments(Some(name), config_dir),
+        [name] if !name.starts_with('-') => {
+            let (targets, _) = environments(config_dir)?;
+            if name == "local" {
+                bail!("{LOCAL_HELP}");
+            }
+            let Some(at) = targets.iter().position(|t| &t.name == name) else {
+                bail!(
+                    "unknown environment `{name}` in {}",
+                    file(config_dir).display()
+                );
+            };
+            if let Err(e) = &targets[at].url {
+                bail!("environment `{name}`: {e}");
+            }
+            Ok(Catalog {
+                targets,
+                start: Ok(at),
+            })
+        }
         _ => bail!("{USAGE}"),
     }
 }
@@ -67,8 +126,22 @@ pub fn config_dir() -> PathBuf {
         .join("perch")
 }
 
-fn from_environments(name: Option<&str>, config_dir: &Path) -> Result<Target> {
-    let path = config_dir.join("environments.toml");
+fn file(config_dir: &Path) -> PathBuf {
+    config_dir.join("environments.toml")
+}
+
+/// A name as the CLI accepts it; the app also puts it in links and menu ids.
+pub fn is_env_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+}
+
+/// The environments in the file, by name, and its `default`.
+fn environments(config_dir: &Path) -> Result<(Vec<Target>, Option<String>)> {
+    let path = file(config_dir);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -76,25 +149,46 @@ fn from_environments(name: Option<&str>, config_dir: &Path) -> Result<Target> {
     };
     let envs: Environments =
         toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
-    let Some(name) = name.map(str::to_string).or(envs.default.clone()) else {
-        bail!(
-            "no environment given and no `default` in {}\n\n{USAGE}",
+    let mut targets = Vec::new();
+    for (name, env) in envs.envs {
+        ensure!(
+            name != "local" && is_env_name(&name),
+            "invalid environment name `{}` in {}",
+            name.escape_default(),
             path.display()
         );
-    };
-    if name == "local" {
-        bail!(
-            "`local` is the daemon's Unix socket, which a window can't open; run `perch serve` \
-             with `[server] listen = \"127.0.0.1:PORT\"` and use --url http://127.0.0.1:PORT"
-        );
+        targets.push(Target {
+            default: envs.default.as_deref() == Some(name.as_str()),
+            url: parse_url(&env.url).map_err(|e| format!("{e:#}")),
+            name,
+        });
     }
-    let Some(env) = envs.envs.get(&name) else {
-        bail!("unknown environment `{name}` in {}", path.display());
-    };
-    Ok(Target {
-        url: parse_url(&env.url).with_context(|| format!("environment `{name}`"))?,
-        name,
-    })
+    Ok((targets, envs.default))
+}
+
+/// What the app opens without an argument: the file's `default` and nothing
+/// else.
+fn default_start(
+    targets: &[Target],
+    default: Option<&str>,
+    config_dir: &Path,
+) -> Result<usize, String> {
+    let path = file(config_dir);
+    let path = path.display();
+    match default {
+        None if targets.is_empty() => Err(format!(
+            "There are no environments yet. Add one to {path}, or run \
+             perch-desktop --url https://HOST."
+        )),
+        None => Err(format!("There is no `default` in {path}.")),
+        Some("local") => Err(format!("The default is `local`: {LOCAL_HELP}.")),
+        Some(name) => targets.iter().position(|t| t.name == name).ok_or_else(|| {
+            format!(
+                "The default `{}` is not an environment in {path}.",
+                name.escape_default()
+            )
+        }),
+    }
 }
 
 /// A daemon URL as the window loads it: `ws`/`wss` become `http`/`https`,
@@ -129,7 +223,7 @@ pub fn parse_url(raw: &str) -> Result<Url> {
     Ok(url)
 }
 
-fn is_loopback(url: &Url) -> bool {
+pub fn is_loopback(url: &Url) -> bool {
     matches!(
         url.host_str(),
         Some("127.0.0.1" | "[::1]" | "::1" | "localhost")
@@ -274,24 +368,86 @@ mod tests {
         assert!(limit.opens(&daemon, &link, at(2000)));
     }
 
+    fn names(catalog: &Catalog) -> Vec<&str> {
+        catalog.targets.iter().map(|t| t.name.as_str()).collect()
+    }
+
+    fn write(dir: &Path, text: &str) {
+        std::fs::write(dir.join("environments.toml"), text).unwrap();
+    }
+
     #[test]
     fn environments_resolve_like_the_cli() {
         let dir = tempfile::tempdir().unwrap();
-        let none = from_args(&[], dir.path()).unwrap_err();
-        assert!(none.to_string().contains("no environment"), "{none}");
-        std::fs::write(
-            dir.path().join("environments.toml"),
+        let empty = from_args(&[], dir.path()).unwrap();
+        assert!(empty.targets.is_empty());
+        assert!(empty.start.unwrap_err().contains("no environments"));
+        write(
+            dir.path(),
             "default = \"vps\"\n[vps]\nurl = \"wss://vps.example.ts.net\"\n[lan]\nurl = \"http://10.0.0.2:7878\"\n",
-        )
-        .unwrap();
-        let t = from_args(&[], dir.path()).unwrap();
-        assert_eq!(t.name, "vps");
-        assert_eq!(t.url.as_str(), "https://vps.example.ts.net/");
+        );
+        let c = from_args(&[], dir.path()).unwrap();
+        assert_eq!(names(&c), ["lan", "vps"]);
+        assert_eq!(c.start, Ok(1));
+        assert!(c.targets[1].default && !c.targets[0].default);
+        assert_eq!(
+            c.targets[1].url.as_ref().unwrap().as_str(),
+            "https://vps.example.ts.net/"
+        );
+        // A bad entry is listed with its reason and can't be started with.
+        assert!(
+            c.targets[0]
+                .url
+                .as_ref()
+                .unwrap_err()
+                .contains("plain http")
+        );
         assert!(from_args(&["lan".into()], dir.path()).is_err());
         assert!(from_args(&["nope".into()], dir.path()).is_err());
         assert!(from_args(&["local".into()], dir.path()).is_err());
-        let t = from_args(&["--url".into(), "http://127.0.0.1:9/".into()], dir.path()).unwrap();
-        assert_eq!(t.name, "127.0.0.1");
         assert!(from_args(&["--bogus".into()], dir.path()).is_err());
+    }
+
+    #[test]
+    fn without_a_usable_default_nothing_is_picked() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = "[box]\nurl = \"http://127.0.0.1:7878\"\n";
+        for (default, why) in [
+            ("", "no `default`"),
+            ("default = \"gone\"\n", "not an environment"),
+            ("default = \"local\"\n", "Unix socket"),
+        ] {
+            write(dir.path(), &format!("{default}{local}"));
+            let c = from_args(&[], dir.path()).unwrap();
+            assert_eq!(names(&c), ["box"]);
+            let e = c.start.unwrap_err();
+            assert!(e.contains(why), "{e}");
+        }
+    }
+
+    #[test]
+    fn an_explicit_url_joins_the_list_under_its_own_name() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "default = \"localhost\"\n[localhost]\nurl = \"http://localhost:1\"\n",
+        );
+        let args = ["--url".into(), "http://localhost:9/#pair=X".into()];
+        let c = from_args(&args, dir.path()).unwrap();
+        assert_eq!(names(&c), ["localhost (2)", "localhost"]);
+        assert_eq!(c.start, Ok(0));
+        write(dir.path(), "not toml [");
+        let c = from_args(&args, dir.path()).unwrap();
+        assert_eq!(names(&c), ["localhost"]);
+        assert!(from_args(&[], dir.path()).is_err());
+    }
+
+    #[test]
+    fn names_follow_the_cli() {
+        let dir = tempfile::tempdir().unwrap();
+        for bad in ["\"a b\"", "\"<x>\"", "\"a/b\"", "local"] {
+            write(dir.path(), &format!("[{bad}]\nurl = \"https://h\"\n"));
+            assert!(from_args(&[], dir.path()).is_err(), "{bad}");
+        }
     }
 }

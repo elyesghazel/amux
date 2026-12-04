@@ -1,10 +1,12 @@
 //! The tray (screens 42 and 48): an open ring, an amber dot and a count when
 //! an agent needs you, and a menu the page describes from its settings.
 //!
-//! One of the two things the page may ask of the shell (the other is
-//! `notify`), both granted to the daemon's origin in the main window and
-//! nothing else. The model is plain text, bounded and cleaned here. A click sends the entry's id back to
-//! the page as an event; the shell itself acts only on "Show" and "Quit".
+//! The page describes it with `tray_update`, one of the things it may ask of
+//! the shell (see `notify` and `shell`), granted to the daemons' origins and
+//! heard only from the window on screen. The model is plain text, bounded and
+//! cleaned here. A click sends the entry's id back to the page as an event;
+//! the shell itself acts only on its own entries: the environments, "Show" and
+//! "Quit".
 
 use std::f64::consts::PI;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -13,9 +15,11 @@ use anyhow::{Result, anyhow, ensure};
 use serde::Deserialize;
 use tauri::image::Image;
 use tauri::ipc::CapabilityBuilder;
-use tauri::menu::{IconMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, IconMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, Url, Wry};
+
+use crate::shell::{self, Shell};
 
 const TRAY: &str = "perch";
 const MAX_ITEMS: usize = 48;
@@ -26,18 +30,11 @@ const MAX_ID: usize = 32;
 const PAGE: &str = "page:";
 const SHOW: &str = "shell:show";
 const QUIT: &str = "shell:quit";
+const ENV: &str = "shell:env:";
 
 const RING: [u8; 3] = [0xb3, 0xa7, 0x96];
 const AMBER: [u8; 3] = [0xe0, 0xb0, 0x56];
 const ICON: u32 = 32;
-
-/// Put on `window` before the page's own scripts: what this shell can do.
-pub fn marker(tray: bool) -> String {
-    format!(
-        "Object.defineProperty(window, '__PERCH_DESKTOP__', {{ value: Object.freeze({{ tray: {tray}, notify: {} }}) }});",
-        crate::notify::SUPPORTED
-    )
-}
 
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default)]
@@ -268,6 +265,26 @@ fn menu(app: &AppHandle, model: &Model) -> tauri::Result<Menu<Wry>> {
     if !model.items.is_empty() {
         menu.append(&PredefinedMenuItem::separator(app)?)?;
     }
+    // The shell's own, so an environment whose page is old or gone can still
+    // be left.
+    let environments = app
+        .try_state::<Shell>()
+        .map(|s| s.menu_entries())
+        .unwrap_or_default();
+    if environments.len() > 1 {
+        for (name, current) in environments {
+            let text = menu_text(&line(&name));
+            menu.append(&CheckMenuItem::with_id(
+                app,
+                format!("{ENV}{name}"),
+                text,
+                true,
+                current,
+                None::<&str>,
+            )?)?;
+        }
+        menu.append(&PredefinedMenuItem::separator(app)?)?;
+    }
     let own = [
         (SHOW, "Show perch"),
         ("page:tray-settings", "Tray settings…"),
@@ -280,7 +297,7 @@ fn menu(app: &AppHandle, model: &Model) -> tauri::Result<Menu<Wry>> {
 }
 
 pub fn show_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = shell::window(app) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -296,12 +313,21 @@ fn clicked(app: &AppHandle, id: &str) {
         show_window(app);
         return;
     }
+    if let Some(name) = id.strip_prefix(ENV) {
+        show_window(app);
+        if let Err(e) = shell::switch(app, name) {
+            eprintln!("perch-desktop: {e:#}");
+        }
+        // The click ticked the entry; the tick follows what is shown.
+        reset(app);
+        return;
+    }
     let Some(id) = id.strip_prefix(PAGE) else {
         return;
     };
     // Every page entry is something to look at or to confirm.
     show_window(app);
-    if let (Some(script), Some(window)) = (click_script(id), app.get_webview_window("main"))
+    if let (Some(script), Some(window)) = (click_script(id), shell::window(app))
         && let Err(e) = window.eval(&script)
     {
         eprintln!("perch-desktop: can't pass a tray click to the page: {e}");
@@ -338,36 +364,62 @@ pub fn origin_pattern(daemon: &Url) -> Option<String> {
     Some(format!("{}://{host}{port}", daemon.scheme()))
 }
 
-/// Let the daemon's page in the main window notify, and draw the tray when
+/// Let the daemons' pages in the app's windows notify, and draw the tray when
 /// there is one.
-pub fn grant(app: &AppHandle, daemon: &Url, tray: bool) -> Result<()> {
-    let pattern = origin_pattern(daemon).ok_or_else(|| anyhow!("the daemon URL has no host"))?;
+pub fn grant(app: &AppHandle, daemons: &[Url], tray: bool) -> Result<()> {
     let mut capability = CapabilityBuilder::new("page")
         .local(false)
-        .remote(pattern)
-        .window("main")
+        .window("env-*")
         .permission("allow-desktop-notify");
     if tray {
         capability = capability.permission("allow-tray-update");
     }
-    app.add_capability(capability)?;
+    let mut any = false;
+    for pattern in daemons.iter().filter_map(origin_pattern) {
+        capability = capability.remote(pattern);
+        any = true;
+    }
+    if any {
+        app.add_capability(capability)?;
+    }
     Ok(())
 }
 
-#[tauri::command]
-pub fn tray_update(app: AppHandle, model: Model) -> Result<(), String> {
-    let model = checked(model).map_err(|e| e.to_string())?;
+/// Draw `model`.
+fn show(app: &AppHandle, model: &Model) -> Result<(), String> {
     let Some(tray) = app.tray_by_id(TRAY) else {
         return Err("there is no tray".to_string());
     };
     (|| -> tauri::Result<()> {
-        tray.set_menu(Some(menu(&app, &model)?))?;
+        tray.set_menu(Some(menu(app, model)?))?;
         // The count is part of the picture: many trays show no text beside it.
         tray.set_icon(Some(image(logo(model.attention, model.count))))?;
-        tray.set_tooltip(Some(&model.tooltip))?;
+        let tooltip = if model.tooltip.is_empty() {
+            "perch"
+        } else {
+            &model.tooltip
+        };
+        tray.set_tooltip(Some(tooltip))?;
         Ok(())
     })()
     .map_err(|e| e.to_string())
+}
+
+/// Back to the shell's own entries: no page has described anything.
+pub fn reset(app: &AppHandle) {
+    if app.tray_by_id(TRAY).is_some()
+        && let Err(e) = show(app, &Model::default())
+    {
+        eprintln!("perch-desktop: can't draw the tray: {e}");
+    }
+}
+
+#[tauri::command]
+pub fn tray_update(app: AppHandle, window: tauri::Window, model: Model) -> Result<(), String> {
+    if !shell::is_daemon_window(&app, window.label()) {
+        return Err("not the window on screen".to_string());
+    }
+    show(&app, &checked(model).map_err(|e| e.to_string())?)
 }
 
 #[cfg(test)]

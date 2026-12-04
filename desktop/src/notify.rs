@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use tauri::{AppHandle, State, Url, WebviewWindow};
 
+use crate::shell;
 use crate::tray::{clean, show_window};
 
 /// Whether this build can notify; the page is told, and asks only then.
@@ -96,12 +97,19 @@ fn origin(url: &Url) -> String {
     url.origin().ascii_serialization()
 }
 
-/// Where a click on a notification leads: the window it came from, and the
-/// origin that window was on, since another daemon's pane 3 is another pane.
+/// The title with the environment it comes from, which the page can't leave out.
+fn named(env: Option<&str>, title: &str) -> String {
+    match env {
+        Some(env) => clean(&format!("{env}: {title}"), MAX_TITLE),
+        None => title.to_string(),
+    }
+}
+
+/// Where a click on a notification leads: the daemon it came from, since
+/// another daemon's pane 3 is another pane.
 #[derive(Clone)]
 struct Back {
     app: AppHandle,
-    window: WebviewWindow,
     from: String,
 }
 
@@ -111,11 +119,7 @@ impl Back {
         let back = self.clone();
         let run = move || {
             show_window(&back.app);
-            if back.window.url().is_ok_and(|url| origin(&url) == back.from)
-                && let Err(e) = back.window.eval(click_script(pane))
-            {
-                eprintln!("perch-desktop: can't pass a notification click to the page: {e}");
-            }
+            shell::notice_clicked(&back.app, &back.from, &click_script(pane));
         };
         if let Err(e) = self.app.run_on_main_thread(run) {
             eprintln!("perch-desktop: can't act on a notification click: {e}");
@@ -388,6 +392,9 @@ pub fn desktop_notify(
     if !SUPPORTED {
         return Err("there are no notifications on this system".to_string());
     }
+    if !shell::is_daemon_window(&app, window.label()) {
+        return Err("not the window on screen".to_string());
+    }
     let from = origin(&window.url().map_err(|e| e.to_string())?);
     let allowed = notifier
         .bucket
@@ -396,10 +403,10 @@ pub fn desktop_notify(
     if !allowed {
         return Err("too many notifications".to_string());
     }
-    let notice = checked(notice);
+    let mut notice = checked(notice);
+    notice.title = named(shell::name_among_several(&app).as_deref(), &notice.title);
     let back = Back {
         app: app.clone(),
-        window,
         from,
     };
     app.run_on_main_thread(move || system::send(notice, back))
@@ -420,6 +427,16 @@ mod tests {
         assert_eq!(notice.title, "a b c  d");
         assert_eq!(notice.body.len(), MAX_BODY);
         assert_eq!(checked(Notice::default()).title, "perch");
+    }
+
+    #[test]
+    fn the_title_names_the_environment() {
+        assert_eq!(named(Some("pc"), "vps: done"), "pc: vps: done");
+        assert_eq!(named(None, "done"), "done");
+        assert_eq!(
+            named(Some("pc"), &"x".repeat(200)).chars().count(),
+            MAX_TITLE
+        );
     }
 
     #[test]
