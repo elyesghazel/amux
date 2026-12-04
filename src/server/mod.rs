@@ -9,8 +9,8 @@ mod cron;
 mod files;
 mod handoff;
 mod listen;
-mod reaper;
 mod peer;
+mod reaper;
 mod remote;
 mod remote_access;
 mod resume;
@@ -102,7 +102,14 @@ pub fn serve(env: String, local: bool) -> Result<()> {
             None
         }
     };
-    serve_at(cfg, env, socket, devices, store, crate::config::config_path())
+    serve_at(
+        cfg,
+        env,
+        socket,
+        devices,
+        store,
+        crate::config::config_path(),
+    )
 }
 
 /// With `devices`, open `[server] listen` (if set) and keep paired devices
@@ -130,9 +137,7 @@ fn serve_at(
         );
     }
     let tcp = match tcp {
-        Some(addr) => {
-            Some(TcpListener::bind(addr).with_context(|| format!("binding {addr}"))?)
-        }
+        Some(addr) => Some(TcpListener::bind(addr).with_context(|| format!("binding {addr}"))?),
         None => None,
     };
     let remote = match &devices {

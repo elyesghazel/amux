@@ -90,7 +90,10 @@ impl Tailscale {
             Err(_) => {
                 // The waiting thread still owns the child and reaps it.
                 unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
-                bail!("tailscale {} did not answer within {TIMEOUT:?}", args.join(" "));
+                bail!(
+                    "tailscale {} did not answer within {TIMEOUT:?}",
+                    args.join(" ")
+                );
             }
         };
         let status = status?;
@@ -163,13 +166,11 @@ impl Tailscale {
 fn port_use(config: &Value, port: u16) -> Port {
     let suffix = format!(":{port}");
     let key = port.to_string();
-    let funnel = config["AllowFunnel"]
-        .as_object()
-        .is_some_and(|funnel| {
-            funnel
-                .iter()
-                .any(|(host, on)| host.ends_with(&suffix) && on.as_bool() == Some(true))
-        });
+    let funnel = config["AllowFunnel"].as_object().is_some_and(|funnel| {
+        funnel
+            .iter()
+            .any(|(host, on)| host.ends_with(&suffix) && on.as_bool() == Some(true))
+    });
     let tcp = &config["TCP"][&key];
     let web: Vec<&Value> = config["Web"]
         .as_object()

@@ -942,6 +942,7 @@ mod tcp {
     const KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
 
     mod files;
+    mod remote;
 
     /// Issue a code over the local socket. Returns (code, host:port).
     fn issue(daemon: &TestDaemon, label: &str, scope: &str) -> (String, String) {
@@ -1490,7 +1491,7 @@ with open(sys.argv[2], "w") as out:
         // The same request from outside any pane still pairs.
         let (token, authority) = pair(&daemon, "outside", "full");
         let mut socket = attach(&authority, &token);
-        assert_eq!(request(&mut socket, 1, Request::Devices)["ok"], false);
+        assert_eq!(request(&mut socket, 1, Request::Devices)["ok"], true);
     }
 
     #[test]
@@ -2073,8 +2074,10 @@ with open(sys.argv[2], "w") as out:
         let deadline = Instant::now() + TIMEOUT;
         loop {
             assert!(Instant::now() < deadline, "no matching message");
+            // A full device straight on the loopback listener is a client on
+            // this machine: it may pair, like Settings does (#64).
             if let ServerMsg::Reply { id: 1, result } = receive(&mut socket) {
-                assert_eq!(result.unwrap()["ok"], false);
+                assert_eq!(result.unwrap()["ok"], true);
                 break;
             }
         }
@@ -2531,8 +2534,8 @@ with open(sys.argv[2], "w") as out:
         let start = Instant::now();
         let mut fresh = attach(&authority, &token);
         assert!(start.elapsed() < Duration::from_secs(1));
-        assert_eq!(request(&mut fresh, 1, Request::Devices)["ok"], false);
-        assert_eq!(request(&mut live, 1, Request::Devices)["ok"], false);
+        assert_eq!(request(&mut fresh, 1, Request::Devices)["ok"], true);
+        assert_eq!(request(&mut live, 1, Request::Devices)["ok"], true);
 
         // The oldest unauthenticated connections were closed to stay in budget.
         let open = slow.iter().filter(|stream| !peer_closed(stream)).count();
@@ -2616,7 +2619,7 @@ with open(sys.argv[2], "w") as out:
             let (status, reply) = redeem(&authority, &authority, &code);
             assert_eq!(status, 200, "pairing during the flood: {reply}");
             let mut socket = attach(&authority, &token);
-            assert_eq!(request(&mut socket, 1, Request::Devices)["ok"], false);
+            assert_eq!(request(&mut socket, 1, Request::Devices)["ok"], true);
             let mut socket = browser(&authority);
             socket
                 .send(
@@ -2675,7 +2678,7 @@ with open(sys.argv[2], "w") as out:
             ServerMsg::Error { message } if message == "503: too many sessions for this device"
         ));
         let mut other = attach(&authority, &laptop);
-        assert_eq!(request(&mut other, 1, Request::Devices)["ok"], false);
+        assert_eq!(request(&mut other, 1, Request::Devices)["ok"], true);
 
         // Closing sessions frees the device's budget again.
         drop(held);

@@ -25,7 +25,12 @@ use super::remote::{self, Remote};
 use super::tailscale::{Port, Tailscale};
 
 /// Where `[server] listen` goes when remote access is turned on without one.
-const DEFAULT_LISTEN: &str = "127.0.0.1:7878";
+/// Tests take a free port instead.
+const DEFAULT_LISTEN: &str = if cfg!(test) {
+    "127.0.0.1:0"
+} else {
+    "127.0.0.1:7878"
+};
 
 pub const IN_PANE: &str = "refused inside a perch pane: an agent must not turn on remote access, \
                            pair or revoke devices. Do it from Settings in the app or a shell \
@@ -195,9 +200,7 @@ impl RemoteAccess {
         let mut inner = self.inner();
         let mut cfg = self.read_config(&inner)?;
         let result = if enabled {
-            let method = method
-                .or(inner.method)
-                .unwrap_or(RemoteMethod::Tailscale);
+            let method = method.or(inner.method).unwrap_or(RemoteMethod::Tailscale);
             self.enable(&mut inner, &mut cfg, method)
         } else {
             self.disable(&mut inner, &mut cfg)
@@ -270,7 +273,8 @@ impl RemoteAccess {
                 return Err(error);
             }
         } else {
-            self.remote.set_listener(Some((addr, public_url.as_deref())))?;
+            self.remote
+                .set_listener(Some((addr, public_url.as_deref())))?;
         }
         cfg.server.public_url = public_url;
         cfg.server.remote = Some(method);
@@ -359,13 +363,15 @@ impl RemoteAccess {
             }
             Request::Pair { label, scope } => self.remote.issue(scope, label),
             Request::Devices => Ok(self.remote.list()),
-            Request::Revoke { device } => self.remote.revoke(&device).map(|revoked| match revoked {
-                Some(id) => {
-                    let _ = self.events.send(ServerEvent::Revoked(id.clone()));
-                    json!({"ok": true, "device": id})
-                }
-                None => json!({"ok": false, "error": format!("no device '{device}'")}),
-            }),
+            Request::Revoke { device } => {
+                self.remote.revoke(&device).map(|revoked| match revoked {
+                    Some(id) => {
+                        let _ = self.events.send(ServerEvent::Revoked(id.clone()));
+                        json!({"ok": true, "device": id})
+                    }
+                    None => json!({"ok": false, "error": format!("no device '{device}'")}),
+                })
+            }
             _ => Err(anyhow::anyhow!("not a device request")),
         };
         result.unwrap_or_else(|error| json!({"ok": false, "error": format!("{error:#}")}))
