@@ -243,12 +243,12 @@ interface SettingsProps {
 const sections = [
   { id: "appearance", name: "Appearance", icon: "sliders" },
   { id: "dictation", name: "Dictation", icon: "mic" },
-  { id: "memory", name: "Memory", icon: "search" },
+  { id: "memory", name: "Memory", icon: "book" },
   { id: "remote", name: "Remote access", icon: "globe" },
   { id: "devices", name: "Devices", icon: "phone" },
   { id: "notifications", name: "Notifications", icon: "inbox" },
   { id: "tray", name: "Tray", icon: "monitor" },
-  { id: "shortcuts", name: "Shortcuts", icon: "search" },
+  { id: "shortcuts", name: "Shortcuts", icon: "keyboard" },
 ] as const;
 
 export function Settings({ prefs, request, live, env, notifications, onNotifications, section, openMemorySource, memorySourceTitle, onSetup, onClose }: SettingsProps) {

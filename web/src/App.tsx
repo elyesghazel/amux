@@ -1141,7 +1141,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
       run: () => show("search"),
     },
     { id: "settings", icon: "sliders" as const, group: "Settings", label: "Settings", opens: true, run: () => setDialog("settings") },
-    { id: "memory", icon: "search" as const, group: "Settings", label: "Memory", opens: true, run: () => {
+    { id: "memory", icon: "book" as const, group: "Settings", label: "Memory", opens: true, run: () => {
       setSettingsAt("memory");
       setDialog("settings");
     } },
@@ -1175,7 +1175,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
     },
     { id: "zoom-in", icon: "plus" as const, group: "Settings", label: "Zoom in", hint: "Ctrl+=", run: () => prefs.zoomBy(1) },
     { id: "zoom-out", icon: "minus" as const, group: "Settings", label: "Zoom out", hint: "Ctrl+-", run: () => prefs.zoomBy(-1) },
-    { id: "zoom-reset", icon: "search" as const, group: "Settings", label: "Reset zoom", hint: "Ctrl+0", run: prefs.zoomReset },
+    { id: "zoom-reset", icon: "frame" as const, group: "Settings", label: "Reset zoom", hint: "Ctrl+0", run: prefs.zoomReset },
   ];
 
   const dialogs = (
