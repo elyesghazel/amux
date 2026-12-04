@@ -1233,6 +1233,41 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pane: Option<PaneId>,
     },
+    /// Branch, remote, staged files and commit/PR drafts of a git
+    /// workspace (#83). Refused from inside a pane.
+    WorkspaceGit {
+        ws: WorkspaceId,
+    },
+    /// Commit the staged changes (every change with `all`), running the
+    /// repository's hooks. Trusted folders only.
+    WorkspaceCommit {
+        ws: WorkspaceId,
+        message: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all: bool,
+    },
+    /// Push the workspace's branch. Never forced: `lease` (the full hash
+    /// the remote branch had) replaces it only while it still has that.
+    WorkspacePush {
+        ws: WorkspaceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lease: Option<String>,
+    },
+    /// The branch's pull request and its checks, through `gh`.
+    WorkspacePr {
+        ws: WorkspaceId,
+    },
+    /// Open a pull request for the pushed branch through `gh`.
+    WorkspacePrCreate {
+        ws: WorkspaceId,
+        title: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        body: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        draft: bool,
+    },
     /// The repository of `pane` and whether it is trusted in perch.
     WorktreeInfo {
         pane: PaneId,
@@ -1389,6 +1424,11 @@ impl Request {
                 | Request::WorkspaceDiff { .. }
                 | Request::DiffHunk { .. }
                 | Request::DiffComment { .. }
+                | Request::WorkspaceGit { .. }
+                | Request::WorkspaceCommit { .. }
+                | Request::WorkspacePush { .. }
+                | Request::WorkspacePr { .. }
+                | Request::WorkspacePrCreate { .. }
                 | Request::CloseWorkspace {
                     remove_worktree: true,
                     ..

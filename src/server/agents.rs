@@ -50,6 +50,11 @@ impl Server {
             | Request::WorkspaceDiff { .. }
             | Request::DiffHunk { .. }
             | Request::DiffComment { .. }
+            | Request::WorkspaceGit { .. }
+            | Request::WorkspaceCommit { .. }
+            | Request::WorkspacePush { .. }
+            | Request::WorkspacePr { .. }
+            | Request::WorkspacePrCreate { .. }
             | Request::WorktreeInfo { .. }
             | Request::CloseWorkspace { .. }
             | Request::Search(_)
@@ -141,7 +146,14 @@ impl Server {
             | Request::CloseWorkspace { .. }
             | Request::WorktreeConflicts
             | Request::WorkspaceDiff { .. }
-            | Request::DiffHunk { .. } => err("worktree requests go through Server::answer"),
+            | Request::DiffHunk { .. }
+            | Request::WorkspaceGit { .. }
+            | Request::WorkspaceCommit { .. }
+            | Request::WorkspacePush { .. }
+            | Request::WorkspacePr { .. }
+            | Request::WorkspacePrCreate { .. } => {
+                err("worktree requests go through Server::answer")
+            }
             Request::DiffComment {
                 ws,
                 path,

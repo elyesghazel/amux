@@ -762,6 +762,11 @@ pub(super) fn is_async(req: &Request) -> bool {
             | Request::WorktreeConflicts
             | Request::WorkspaceDiff { .. }
             | Request::DiffHunk { .. }
+            | Request::WorkspaceGit { .. }
+            | Request::WorkspaceCommit { .. }
+            | Request::WorkspacePush { .. }
+            | Request::WorkspacePr { .. }
+            | Request::WorkspacePrCreate { .. }
     )
 }
 
@@ -771,6 +776,13 @@ pub(super) fn in_pane_error(req: &Request) -> &'static str {
         Request::WorktreeConflicts => "run perch worktree conflicts from outside perch panes",
         Request::WorkspaceDiff { .. } | Request::DiffHunk { .. } | Request::DiffComment { .. } => {
             "the diff panel is for clients outside perch's panes"
+        }
+        Request::WorkspaceGit { .. }
+        | Request::WorkspaceCommit { .. }
+        | Request::WorkspacePush { .. }
+        | Request::WorkspacePr { .. }
+        | Request::WorkspacePrCreate { .. } => {
+            "commit, push and PR are for clients outside perch's panes"
         }
         _ if is_async(req) => IN_PANE_WORKTREE,
         _ => IN_PANE,
@@ -919,6 +931,19 @@ impl Server {
                 action,
                 hunk,
             } => self.start_diff_hunk(ws, path, action, hunk, reply),
+            Request::WorkspaceGit { ws } => self.start_workspace_git(ws, reply),
+            Request::WorkspaceCommit { ws, message, all } => {
+                self.start_workspace_commit(ws, message, all, reply)
+            }
+            Request::WorkspacePush { ws, lease } => self.start_workspace_push(ws, lease, reply),
+            Request::WorkspacePr { ws } => self.start_workspace_pr(ws, reply),
+            Request::WorkspacePrCreate {
+                ws,
+                title,
+                body,
+                base,
+                draft,
+            } => self.start_workspace_pr_create(ws, title, body, base, draft, reply),
             req => {
                 let v = self.request(req);
                 self.deliver(reply, Ok(v));

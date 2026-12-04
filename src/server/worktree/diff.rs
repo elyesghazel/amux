@@ -65,8 +65,10 @@ impl Drop for Slot {
 }
 
 impl Target {
+    #[allow(clippy::too_many_arguments)]
     fn git(
         &self,
+        net: bool,
         admin: Option<&Path>,
         excludes: Option<&str>,
         args: &[&[u8]],
@@ -98,25 +100,29 @@ impl Target {
             }
         }
         // No transport at all: a repository's own `protocol.*.allow` or a
-        // promisor remote must not make git fetch (or run `ext::`).
+        // promisor remote must not make git fetch (or run `ext::`). A push
+        // (#83, trusted folders only) keeps the user's transports but never
+        // `ext::`.
         cmd.env("GIT_NO_LAZY_FETCH", "1")
-            .env("GIT_ALLOW_PROTOCOL", "none")
-            .args([
+            .args(["-c", "protocol.ext.allow=never"]);
+        if !net {
+            cmd.env("GIT_ALLOW_PROTOCOL", "none").args([
                 "-c",
                 "protocol.allow=never",
                 "-c",
-                "protocol.ext.allow=never",
-                "-c",
                 "protocol.file.allow=never",
-                "-c",
-                "core.quotePath=false",
-                "-c",
-                "diff.noprefix=false",
-                "-c",
-                "diff.mnemonicPrefix=false",
-                "--literal-pathspecs",
-                "--no-pager",
             ]);
+        }
+        cmd.args([
+            "-c",
+            "core.quotePath=false",
+            "-c",
+            "diff.noprefix=false",
+            "-c",
+            "diff.mnemonicPrefix=false",
+            "--literal-pathspecs",
+            "--no-pager",
+        ]);
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err("the diff took too long".into());
@@ -132,6 +138,8 @@ impl Target {
 /// A git session in one workspace: pinned, checked, with a time limit.
 struct Repo {
     target: Target,
+    /// Transports allowed (a push).
+    net: bool,
     admin: Option<PathBuf>,
     excludes: Option<String>,
     deadline: Instant,
@@ -159,6 +167,7 @@ impl Repo {
         let excludes = (!target.trusted).then(global_excludes).flatten();
         let repo = Self {
             target,
+            net: false,
             admin,
             excludes,
             deadline,
@@ -194,6 +203,7 @@ impl Repo {
 
     fn raw(&self, args: &[&[u8]], input: Option<Vec<u8>>) -> Result<super::GitOut, String> {
         self.target.git(
+            self.net,
             self.admin.as_deref(),
             self.excludes.as_deref(),
             args,
@@ -580,6 +590,8 @@ impl Server {
         Ok(json!({ "ok": true, "pane": target }))
     }
 }
+
+mod ship;
 
 #[cfg(test)]
 mod tests;
