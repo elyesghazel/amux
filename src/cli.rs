@@ -199,9 +199,57 @@ pub fn new_workspace(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `perch worktree ls` and `perch worktree close WS [--remove] [--force]`.
+/// The flagged workspaces, then those that could not be compared. An
+/// unchecked worktree never reads as "no overlap".
+fn conflict_report(v: &Value) -> String {
+    let all: Vec<&Value> = v["workspaces"].as_array().into_iter().flatten().collect();
+    let flagged: Vec<_> = all
+        .iter()
+        .filter(|w| w["shared_paths"].as_u64() > Some(0))
+        .collect();
+    let unchecked: Vec<_> = all.iter().filter(|w| w["error"].is_string()).collect();
+    let mut out = String::new();
+    if flagged.is_empty() {
+        let checked = all.len() - unchecked.len();
+        out += &format!("no shared changed paths in {checked} checked worktree(s)\n");
+    } else {
+        out += "potential conflicts: these worktrees changed the same paths\n";
+        out += &format!("{:<4} {:<24} {:<6} PATHS\n", "WS", "BRANCH", "SHARED");
+    }
+    for w in flagged {
+        let examples: Vec<&str> = w["examples"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let total = w["shared_paths"].as_u64().unwrap_or(0);
+        let more = total.saturating_sub(examples.len() as u64);
+        out += &format!(
+            "{:<4} {:<24} {total:<6} {}",
+            w["workspace"].as_u64().unwrap_or(0),
+            w["branch"].as_str().unwrap_or("-"),
+            examples.join(", ")
+        );
+        if more > 0 {
+            out += &format!(" (+{more} more)");
+        }
+        out += "\n";
+    }
+    for w in unchecked {
+        out += &format!(
+            "not checked: workspace {} ({}): {}\n",
+            w["workspace"].as_u64().unwrap_or(0),
+            w["branch"].as_str().unwrap_or("-"),
+            w["error"].as_str().unwrap_or("-")
+        );
+    }
+    out
+}
+
+/// `perch worktree ls|conflicts` and `perch worktree close WS [--remove] [--force]`.
 pub fn worktree(args: &[String]) -> Result<()> {
-    const USAGE: &str = "usage: perch worktree ls | perch worktree close WS [--remove [--force]]";
+    const USAGE: &str = "usage: perch worktree ls | conflicts | close WS [--remove [--force]]";
     match args.first().map(String::as_str) {
         Some("ls") | Some("list") | None => {
             let v = ipc::request(&Request::Worktrees)?;
@@ -217,6 +265,13 @@ pub fn worktree(args: &[String]) -> Result<()> {
                     wt["path"].as_str().unwrap_or("-")
                 );
             }
+        }
+        Some("conflicts") if args.len() == 1 => {
+            let v = ipc::reply(&Request::WorktreeConflicts)?;
+            if v["ok"] != true {
+                bail!("{}", v["error"].as_str().unwrap_or("request failed"));
+            }
+            print!("{}", conflict_report(&v));
         }
         Some("close") => {
             let ws = args
@@ -759,6 +814,22 @@ pub fn schedule(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_conflict_report_never_reads_an_unchecked_worktree_as_clean() {
+        let v = json!({"workspaces": [
+            {"workspace": 1, "branch": "a", "shared_paths": 7, "examples": ["x", "y"]},
+            {"workspace": 2, "branch": "b", "shared_paths": 0, "examples": []},
+            {"workspace": 3, "branch": "c", "shared_paths": 0, "examples": [], "error": "gone"},
+        ]});
+        let out = conflict_report(&v);
+        assert!(out.contains("potential conflicts"), "{out}");
+        assert!(out.contains("x, y (+5 more)"), "{out}");
+        assert!(out.contains("not checked: workspace 3 (c): gone"), "{out}");
+        let none = conflict_report(&json!({"workspaces": [v["workspaces"][2]]}));
+        assert!(none.contains("in 0 checked worktree(s)"), "{none}");
+        assert!(none.contains("not checked"), "{none}");
+    }
 
     #[test]
     fn search_snippets_print_marks_and_no_control_characters() {

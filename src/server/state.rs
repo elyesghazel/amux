@@ -106,6 +106,7 @@ pub(super) struct Server {
     /// The search thread, started by the first search (#29).
     pub(super) searcher: Option<super::search::Searcher>,
     pub(super) memory: super::memory::Memory,
+    pub(super) worktree_conflicts_running: bool,
     pub(super) worktree_envs: super::worktree_env::WorktreeEnvironments,
     pub(super) profile_dir: PathBuf,
 }
@@ -153,6 +154,7 @@ impl Server {
             zone: super::cron::local,
             searcher: None,
             memory: Default::default(),
+            worktree_conflicts_running: false,
             worktree_envs: Default::default(),
             profile_dir: crate::config::config_dir().join("profiles"),
         }

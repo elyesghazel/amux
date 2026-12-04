@@ -15,6 +15,8 @@
 //! files, or commits on a detached HEAD that no branch or remote has, unless
 //! forced; its branch is never deleted.
 
+mod conflicts;
+
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::process::CommandExt;
@@ -47,7 +49,7 @@ const RUNS_CODE: &str = r"^(filter|include|includeif)\.";
 
 struct GitOut {
     code: Option<i32>,
-    stdout: String,
+    stdout: Vec<u8>,
     stderr: String,
 }
 
@@ -61,16 +63,7 @@ fn last_line(text: &str) -> String {
         .collect()
 }
 
-/// Run git in `dir` in its own process group; kill the group after `timeout`.
-fn run_git<I, S>(dir: &Path, trusted: bool, args: I, timeout: Duration) -> Result<GitOut, String>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    let args: Vec<OsString> = args.into_iter().map(|a| a.as_ref().to_owned()).collect();
-    let what = args
-        .first()
-        .map_or_else(String::new, |a| a.to_string_lossy().into_owned());
+fn git_command(dir: &Path, trusted: bool) -> Command {
     let mut cmd = Command::new("git");
     // Variables that would point git at another repository or index.
     for (key, _) in std::env::vars_os() {
@@ -86,6 +79,19 @@ where
     if !trusted {
         cmd.args(["-c", "core.hooksPath=/dev/null"]);
     }
+    cmd
+}
+
+/// Run git in its own process group; kill the group after `timeout`.
+fn run_git<I, S>(mut cmd: Command, args: I, timeout: Duration) -> Result<GitOut, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let args: Vec<OsString> = args.into_iter().map(|a| a.as_ref().to_owned()).collect();
+    let what = args
+        .first()
+        .map_or_else(String::new, |a| a.to_string_lossy().into_owned());
     let mut child = cmd
         .args(&args)
         .stdin(Stdio::null())
@@ -109,7 +115,7 @@ where
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             if let Some(mut stream) = stream {
-                let _ = (&mut stream).take(MAX_OUTPUT).read_to_end(&mut buf);
+                let _ = (&mut stream).take(MAX_OUTPUT + 1).read_to_end(&mut buf);
                 let _ = std::io::copy(&mut stream, &mut std::io::sink());
             }
             let _ = tx.send((i, buf));
@@ -153,7 +159,7 @@ where
     let [stdout, stderr] = out;
     Ok(GitOut {
         code: status.code(),
-        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stdout,
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
     })
 }
@@ -172,9 +178,9 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let out = run_git(dir, trusted, args, timeout)?;
+    let out = run_git(git_command(dir, trusted), args, timeout)?;
     if out.code == Some(0) {
-        return Ok(out.stdout.trim_end().to_string());
+        return Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string());
     }
     Err(match last_line(&out.stderr) {
         line if !line.is_empty() => line,
@@ -188,13 +194,16 @@ fn config_refusal(dir: &Path) -> Result<Option<String>, String> {
     let mut found = vec![];
     for scope in ["--local", "--worktree"] {
         let out = run_git(
-            dir,
-            false,
+            git_command(dir, false),
             ["config", scope, "--name-only", "--get-regexp", RUNS_CODE],
             GIT_TIMEOUT,
         )?;
         match out.code {
-            Some(0) => found.extend(out.stdout.lines().map(str::to_string)),
+            Some(0) => found.extend(
+                String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(str::to_string),
+            ),
             // Nothing matched.
             Some(1) => {}
             // Several worktrees without `extensions.worktreeConfig`: there is
@@ -708,6 +717,7 @@ enum Step {
         was_trusted: bool,
         result: Result<Option<String>, Refused>,
     },
+    Conflicts(Vec<conflicts::WorkspaceReport>),
     RolledBack {
         error: String,
     },
@@ -717,15 +727,16 @@ enum Step {
 pub(super) fn is_async(req: &Request) -> bool {
     matches!(
         req,
-        Request::NewWorktree { .. } | Request::CloseWorkspace { .. }
+        Request::NewWorktree { .. } | Request::CloseWorkspace { .. } | Request::WorktreeConflicts
     )
 }
 
 /// The refusal for a request from inside a pane.
 pub(super) fn in_pane_error(req: &Request) -> &'static str {
-    match is_async(req) {
-        true => IN_PANE_WORKTREE,
-        false => IN_PANE,
+    match req {
+        Request::WorktreeConflicts => "run perch worktree conflicts from outside perch panes",
+        _ if is_async(req) => IN_PANE_WORKTREE,
+        _ => IN_PANE,
     }
 }
 
@@ -863,6 +874,7 @@ impl Server {
                 remove_worktree,
                 force,
             } => self.start_close_workspace(ws, remove_worktree, force, reply),
+            Request::WorktreeConflicts => self.start_worktree_conflicts(reply),
             req => {
                 let v = self.request(req);
                 self.deliver(reply, Ok(v));
@@ -1029,6 +1041,10 @@ impl Server {
                     self.deliver(reply, Err(Refused { error, ..r }));
                 }
             },
+            Step::Conflicts(workspaces) => {
+                self.worktree_conflicts_running = false;
+                self.deliver(reply, Ok(json!({ "ok": true, "workspaces": workspaces })));
+            }
             Step::RolledBack { error } => self.deliver(reply, Err(Refused::other(error))),
         }
     }
@@ -1856,6 +1872,9 @@ pub(super) mod tests {
             };
             assert!(!keep.refused_in_pane());
             assert!(!Request::Worktrees.refused_in_pane());
+            let scan = Request::WorktreeConflicts;
+            assert!(scan.refused_in_pane() && is_async(&scan));
+            assert!(in_pane_error(&scan).contains("worktree conflicts"));
             assert_eq!(
                 in_pane_error(&Request::AgentsPurge {
                     pane: None,
@@ -1920,6 +1939,10 @@ pub(super) mod tests {
             assert_eq!(v["worktree"]["branch"], "cli");
             let listed = h.server.request(Request::Worktrees);
             assert_eq!(listed["worktrees"].as_array().unwrap().len(), 2, "{listed}");
+            // The scan runs on a worker, one at a time.
+            let v = request(&mut h, Request::WorktreeConflicts);
+            assert_eq!(v["workspaces"].as_array().unwrap().len(), 2, "{v}");
+            assert!(!h.server.worktree_conflicts_running);
             let _ = std::fs::remove_dir_all(dir);
         }
     }

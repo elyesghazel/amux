@@ -106,6 +106,7 @@ usage:
                              repository at --cwd (default: here), next to it
                              in <repo>.worktrees/ unless [worktrees] dir is set
   perch worktree ls           workspaces with a worktree
+  perch worktree conflicts    flag worktrees that changed the same paths
   perch worktree close WS [--remove [--force]]
                              close a workspace; --remove also removes its
                              worktree (refused with uncommitted or unpushed

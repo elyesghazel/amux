@@ -37,6 +37,7 @@ impl Server {
             | Request::ScheduleEnable { .. }
             | Request::NewWorktree { .. }
             | Request::Worktrees
+            | Request::WorktreeConflicts
             | Request::WorktreeInfo { .. }
             | Request::CloseWorkspace { .. }
             | Request::Search(_)
@@ -102,9 +103,9 @@ impl Server {
                 _ => err("name one agent pane or all"),
             },
             // Answered by a worker thread (`Server::answer`).
-            Request::NewWorktree { .. } | Request::CloseWorkspace { .. } => {
-                err("worktree requests go through Server::answer")
-            }
+            Request::NewWorktree { .. }
+            | Request::CloseWorkspace { .. }
+            | Request::WorktreeConflicts => err("worktree requests go through Server::answer"),
             Request::Worktrees => self.worktrees_json(),
             Request::WorktreeInfo { pane } => self.worktree_info(pane),
             Request::List => {

@@ -1034,6 +1034,9 @@ pub enum Request {
     },
     /// The workspaces with a worktree perch created.
     Worktrees,
+    /// A fresh comparison of file paths in the daemon's linked worktrees (#43).
+    /// Refused from inside a pane: it names files of sibling worktrees.
+    WorktreeConflicts,
     /// The repository of `pane` and whether it is trusted in perch.
     WorktreeInfo {
         pane: PaneId,
@@ -1062,8 +1065,8 @@ pub enum Request {
 
 impl Request {
     /// Requests a process inside a pane may not make: they start agents
-    /// somewhere new, change what is on disk, or delete or read every
-    /// agent's stored history (#29).
+    /// somewhere new, change what is on disk, delete or read every agent's
+    /// stored history (#29), or read other worktrees' file names (#43).
     pub fn refused_in_pane(&self) -> bool {
         matches!(
             self,
@@ -1075,6 +1078,7 @@ impl Request {
                 | Request::ScheduleRun { .. }
                 | Request::ScheduleEnable { .. }
                 | Request::NewWorktree { .. }
+                | Request::WorktreeConflicts
                 | Request::CloseWorkspace {
                     remove_worktree: true,
                     ..
