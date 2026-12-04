@@ -1409,7 +1409,12 @@ fn draw_overlay(f: &mut Frame, app: &App) {
                     continue;
                 };
                 let Some(ring) = &p.meta.ring else { continue };
-                let ago = ring.at.elapsed().unwrap_or_default().as_secs();
+                let at = ring
+                    .at
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or_default();
+                let ago = app.now_ms.unwrap_or_else(now_ms).saturating_sub(at) / 1000;
                 let ago = if ago < 60 {
                     format!("{ago}s")
                 } else {

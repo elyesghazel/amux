@@ -16,7 +16,7 @@
                            │┃├──────────┼────────┤                                                                     ┃
                            │┃│ parse.rs │ guard  │                                                                     ┃
                          ╭ inbox ─────────────────────────────────────────────────────────────╮                        ┃
-                         │● app            Bash wants to run                        29939143m │                        ┃
+                         │● app            Bash wants to run                         16m      │                        ┃
                          │                                                                    │                        ┃
                          │enter jump  x dismiss  c clear all                                  │                        ┃
                          │                                                                    │                        ┃
