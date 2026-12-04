@@ -4243,3 +4243,10 @@ button.mode-chip[aria-expanded="true"] {
 .ag.is-settled .ag-msg {
   color: var(--text-3);
 }
+.brief-label {
+  flex: none;
+}
+.home-cmp .cmp-b {
+  flex-wrap: wrap;
+  row-gap: 0.375rem;
+}

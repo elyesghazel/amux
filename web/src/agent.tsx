@@ -693,7 +693,9 @@ export function ChatView({
         {agent.busy && since !== null && agent.pending.length === 0 && (
           <div className="working-row" role="status" aria-live="polite">
             <span className="spin-ring" aria-hidden="true" />
-            <span className="strong">{runningTool ? visible(runningTool.name) : "Working"}</span>
+            <span className="strong">
+              {runningTool ? visible(runningTool.name) : briefing ? "Writing handoff brief" : "Working"}
+            </span>
             {runningTool && <span className="mono faint working-what">{inputSummary(runningTool.input, runningTool.name)}</span>}
             <span className="faint working-time">{elapsed(since)}</span>
             <span className="spacer" />
@@ -796,7 +798,9 @@ function ThreadLink({ item, host }: { item: Extract<Item, { type: "link" }>; hos
   const e = item.event;
   const to = e.kind === "continued_to";
   const other = host.paneOf(str(e.agent));
-  const name = `${visible(str(e.title))}, ${providerName(str(e.provider))}`;
+  const title = visible(str(e.title));
+  const provider = providerName(str(e.provider));
+  const name = title.toLowerCase().includes(provider.toLowerCase()) ? title : `${title}, ${provider}`;
   const at = typeof e.ts === "number" ? new Date(e.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
   const link =
     other !== null ? (
@@ -1025,7 +1029,7 @@ function ChatItem({
           <details className="brief-card" data-event={item.id}>
             <summary>
               <Icon name="file" />
-              Handoff brief
+              <span className="brief-label">Handoff brief</span>
               <span className="faint">
                 {e.truncated === true ? "cut to its first 16 KB, " : ""}written by the agent, opens as the new thread's draft
               </span>
