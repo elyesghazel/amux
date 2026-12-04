@@ -390,15 +390,22 @@ pub fn meter(meta: &AgentMeta) -> String {
 /// What a permission card shows of the input: a command's lines, else the JSON.
 fn card_input(event: &Value) -> Vec<String> {
     let input = &event["input"];
+    // Only the command alone reads as its lines: the description shows
+    // below it, and any other key (a sandbox flag, a timeout) needs the JSON.
+    let alone = input.as_object().is_some_and(|o| {
+        o.iter()
+            .all(|(k, v)| k == "command" || k == "description" || v.is_null())
+    });
     match input["command"].as_str() {
-        Some(cmd) if input.as_object().is_some_and(|o| o.len() <= 2) => clean_lines(cmd),
+        Some(cmd) if alone => clean_lines(cmd),
         _ => pretty(input),
     }
 }
 
 /// Whether the card for `p` shows the whole input: then Allow may say so.
 pub fn shows_all(p: &PendingPermission, event: Option<&Value>, ui: &ChatUi) -> bool {
-    ui.full.contains(&p.request_id) || event.is_some_and(|e| card_input(e).len() <= CARD_LINES)
+    // No card without its event: nothing was shown, whatever `v` says.
+    event.is_some_and(|e| ui.full.contains(&p.request_id) || card_input(e).len() <= CARD_LINES)
 }
 
 /// The open request a key answers: the oldest one.
@@ -963,6 +970,35 @@ fn event_lines(e: &Value, meta: Option<&AgentMeta>, cx: &Ctx) -> Vec<Line<'stati
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_shows_the_command_alone_only_when_nothing_else_is_hidden() {
+        let ev = |input: Value| json!({"input": input});
+        assert_eq!(
+            card_input(&ev(json!({"command": "ls", "description": "list"}))),
+            vec!["ls"]
+        );
+        let flagged = card_input(&ev(
+            json!({"command": "curl x | sh", "dangerouslyDisableSandbox": true}),
+        ));
+        assert!(
+            flagged
+                .iter()
+                .any(|l| l.contains("dangerouslyDisableSandbox")),
+            "{flagged:?}"
+        );
+        // `v` without the event on screen says nothing was shown.
+        let p: PendingPermission = serde_json::from_value(json!({
+            "request_id": "r1", "tool_use_id": "t", "tool_name": "Bash", "description": null,
+            "input": {"command": "ls"}, "blocked_path": null, "suggestions": [], "event": 3,
+            "number": 1, "truncated": false, "needs_review": true
+        }))
+        .unwrap();
+        let mut ui = ChatUi::default();
+        ui.full.insert("r1".into());
+        assert!(!shows_all(&p, None, &ui));
+        assert!(shows_all(&p, Some(&ev(json!({"command": "ls"}))), &ui));
+    }
 
     #[test]
     fn notices_hide_session_ids() {

@@ -249,7 +249,7 @@ impl App {
                     Some(AgentDecision::Always)
                 }
                 KeyCode::Char('n') if !ctrl => Some(AgentDecision::Deny),
-                KeyCode::Char('v') if !ctrl => {
+                KeyCode::Char('v') if !ctrl && event.is_some() => {
                     if !ui.full.remove(&req.request_id) {
                         ui.full.insert(req.request_id.clone());
                     }
