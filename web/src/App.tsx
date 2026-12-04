@@ -786,7 +786,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
 
   function show(next: DeskView) {
     setDeskView(next);
-    if (phone) setPhoneView(next === "panes" || next === "home" ? "term" : next);
+    if (phone) setPhoneView(next === "panes" ? "term" : next);
   }
 
   function askToCloseWorkspace() {
@@ -804,7 +804,7 @@ function Session({ name, onRetry, onPaired }: SessionProps) {
       if (event.repeat || dialog || usageOpen || !live) return true;
       if (key === "t") show("home");
       else if (key === "w") {
-        if (deskView === "panes" && (!phone || phoneView === "term")) askToCloseWorkspace();
+        if (phone ? phoneView === "term" : deskView === "panes") askToCloseWorkspace();
       } else if (workspaces.length) {
         const direction = event.shiftKey ? -1 : 1;
         const index = workspaces.findIndex((ws) => ws.id === wsId);
