@@ -977,16 +977,17 @@ The TUI keeps working after each step.
 8. **Web frontend embedded** (`rust-embed`).
    Check: the iPhone attaches over `tailscale serve`, types into Claude and sees a ring.
 9. **Tauri around the same bundle**, with native notifications on `ring`.
-   The window navigates to the daemon URL (environment or `--url`), so the page runs on the daemon's own origin: cookie pairing, CSP and the Origin/Host allowlists apply unchanged and no Tauri origin is allowed by default (`[server] allowed_origins` stays the explicit opt-in). The page is remote content with two Tauri commands (below) and no other capability, no downloads and no webview permission but the microphone (dictation, #63), navigation stays on the daemon origin, only new-window http(s) links go to the system browser (at most one per second).
-   Tray (#65): the app's command `tray_update(model)` is granted at run time to the daemon's exact
-   origin in the main window only (`CapabilityBuilder::remote`), and only when a tray could be created
+   The window navigates to the daemon URL (environment or `--url`), so the page runs on the daemon's own origin: cookie pairing, CSP and the Origin/Host allowlists apply unchanged and no Tauri origin is allowed by default (`[server] allowed_origins` stays the explicit opt-in). The page is remote content with four Tauri commands (below) and no other capability, no downloads and no webview permission but the microphone (dictation, #63), navigation stays on the daemon origin, only new-window http(s) links go to the system browser (at most one per second).
+   Tray (#65): the tray's command is `tray_update(model)`, granted at run time to the daemons' exact
+   origins in the app's `env-*` windows only (`CapabilityBuilder::remote`), and only when a tray could be created
    (without `libayatana-appindicator` on Linux the app runs without one). The model is a bounded list of
    plain-text entries (48 entries, 96 characters, control and direction characters removed, ids
    `[a-z0-9:-]{1,32}`). A click dispatches the entry's id back to the page as a `perch-tray` event; the page
    does the action with its own login, and a reset and "Pause all agents" need a confirm in the window. The shell itself
    only shows the window and quits. A hostile page on the daemon's origin could at worst draw a misleading
    tray menu. The needs-you count is drawn into the icon (`9+` above nine), since many trays show no text.
-   Notifications (#24): the second command, `desktop_notify({pane, title, body})`, same grant. The page
+   Notifications (#24): `desktop_notify({pane, title, body})`, same grant, heard only from the window on screen. With several
+   environments the shell puts the environment's name in front of the title. The page
    calls it where a browser tab would use the Notification API (on `ring`, unless that pane is being
    looked at). The text may be an agent's: one line each, control, direction and invisible characters
    removed, 96 and 240 characters, no links, icons or actions of the page's making (a service may still
@@ -995,9 +996,22 @@ The TUI keeps working after each step.
    the body for a service that reads markup, takes signals only from the owner of that name, replaces a
    pane's last notification and remembers at most 128. On Windows it raises a toast; a click is reported
    by callback while the app runs (not verified on Windows). A click shows the window and dispatches
-   `perch-open` with the pane number, only while the window is still on the origin that sent it. macOS has
+   `perch-open` with the pane number while the window shows the daemon that sent it; after a switch it
+   opens that environment instead (without jumping to the pane). macOS has
    no notifications yet. Approving from the notification is not built.
    A hostile page on the daemon's origin could at worst show misleading notifications at that rate.
+   Environments (#23): the targets are the environments with a `url` (plus `--url`). The app starts on the
+   explicit one, else on `default`, else on a page that asks; it never picks another. A window belongs to one
+   daemon origin for its whole life: switching probes the target (`GET /` without credentials, no redirects,
+   5 s; 5xx counts as down; no proxy for loopback), opens a new window and destroys the old one. A target that
+   doesn't answer gets the app's own page (`perch-shell:` protocol, no script, `default-src 'none'`, served
+   only to the window showing it) with the reason and links the window's navigation handler turns into a
+   switch. Daemon pages get `environments` (names, state, round trip, offline since; no URLs) and
+   `switch_environment(name)` (a configured name, once per 2 s), refused unless the caller is the window on
+   screen showing a daemon. The title "perch - <name>" and the tray's environment entries belong to the shell,
+   so a page can't rename or remove them. Cookies aren't separated by port, so plain-http origins and origins
+   sharing a host name each get their own webview data directory. The configured daemons are trusted to the
+   extent that any of them can move the window to another one.
    Check: the Windows laptop pairs and attaches to the VPS.
 
 ## 7. Risks

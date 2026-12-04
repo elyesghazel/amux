@@ -296,24 +296,40 @@ A `#pair=CODE` on the command line shows up in `ps` and the shell history, so
 pair right after launching: the code works only once and expires after 5
 minutes.
 
-Without arguments it opens the `default` environment. URLs follow the CLI's
+Without arguments it opens the `default` environment, and asks which one when
+none is set. URLs follow the CLI's
 rules: `https://` (or `wss://`) to any host, plain `http://` only to loopback.
 `http://[::1]:PORT` works only with `[server] listen = "[::1]:PORT"`: the
 daemon's `Host` allowlist holds its listen address and `localhost:PORT`.
 Installers (`.deb`, AppImage, MSI) come from `cargo install tauri-cli` and
 `cargo tauri build` in `desktop/`.
 
+**Several environments.** Every environment with a `url` in
+`environments.toml` sits at the top of the sidebar with its round trip, and in
+a menu at the left of the status bar; click one, press `Ctrl+Alt+1` to `9`, or
+pick it in the tray. Switching opens that daemon in a fresh window. If it
+doesn't answer, the app says so, with the reason, on a page of its own where
+you can retry or pick another: it never opens a different environment (or a
+local daemon) by itself. Each daemon is paired separately; a `#pair=CODE` in
+its `url` is used the first time the app opens it. Daemons on plain-http
+loopback addresses, or sharing a host name, get their own cookie store, so
+their logins don't overwrite each other (after an update such a daemon may ask
+to pair once more). New environments are added in the file; restart the app to
+pick them up.
+
 The window runs the page on the daemon's own origin, so pairing works as in a
 browser tab (the device token goes into the daemon's HttpOnly cookie) and the
 daemon's CSP and Origin/Host checks stay exactly as they are; no extra origin
-has to be allowed. The page is treated as remote content: of Tauri it gets two
-commands, drawing the tray and showing a notification (no shell or file
-plugins), its downloads and permission requests (camera, screen capture,
-location, web notifications) are
+has to be allowed. The page is treated as remote content: of Tauri it gets
+four commands (draw the tray, show a notification, list the environments'
+names and reachability without their URLs, switch to one of those names; no
+shell or file plugins), its downloads and
+permission requests (camera, screen capture, location, web notifications) are
 refused except for the microphone, which dictation needs and which the
 daemon's page gets without a further prompt from the app (the system's own
 microphone setting still applies), and it can't navigate away from the daemon's
-origin. A web link that asks for a
+origin. Every daemon you list can ask to switch to another (at most once every
+two seconds), so list only daemons you trust. A web link that asks for a
 new window opens in the system browser, at most one per second; any other
 attempt to leave is dropped. The daemon's cookie lasts 30 days, so the app
 stays paired across restarts and has to pair again after that, or once its
