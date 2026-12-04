@@ -114,3 +114,5 @@ Step log for [v2-plan.md](v2-plan.md) / [v2-daemon.md](v2-daemon.md). Newest sta
 | Security review of #92 | done | no findings at `2a6d04f`; the label is display text and the pairing code still determines scope | - |
 | Security review of #94 | done | `dfe971c`: no findings. Reviewed Settings controls and confirmed existing daemon authorization for remote access, pairing and revocation. | |
 | Settings dialog layout (#94) | done | `dfe971c`: up to 960 px wide, scrollable content, one X and Escape. Isolated Chromium at 1920, 1280 and 390 px. | Native desktop webviews and physical devices |
+| Home composer folder selection (#93) | done | `43a7d88`; Send opens the folder picker and keeps the draft. Folder errors explain how to retry. Web tests and isolated Chromium at 1280 and 390 px with fake Claude. | Native devices and real providers |
+| Security review of #93 | done | No High or Low. M1 (`5c987cb`): select a folder explicitly or inherit it from a continuation, and bind Bypass to the confirmed provider and path. Unit test and live recent-folder update. | |
