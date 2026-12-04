@@ -2,7 +2,7 @@
 // what needs you, the project > workspace > agent tree with one state ring per
 // agent, rooms, and the watchers at the bottom above the footer.
 
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { visible } from "./agent";
 import { Icon, ProviderMark } from "./icons";
 import {
@@ -149,7 +149,7 @@ export function Sidebar(props: SidebarProps) {
             title={visible(pane.ring?.message || pane.last_message || pane.title)}
           >
             <Avatar pane={pane} state="needs" />
-            <span className="ag-name">{pane.title}</span>
+            <span className="ag-name">{visible(pane.title)}</span>
             <BypassBadge mode={pane.agent?.permission_mode} />
             <span className="ag-msg">{visible(pane.ring?.message || pane.last_message || "needs you")}</span>
           </button>
@@ -276,8 +276,23 @@ function WatchList({ watch, open }: { watch: WatchSection; open: boolean }) {
 function SideFoot({ onSettings, archived, onRestore, clients, footer }: SidebarProps) {
   const [open, setOpen] = useState(false);
   const shown = open && archived.length > 0;
+  const foot = useRef<HTMLElement>(null);
+  // The list floats over the sidebar: Esc or a press elsewhere closes it.
+  useEffect(() => {
+    if (!shown) return;
+    const away = (event: Event) => {
+      if (event instanceof KeyboardEvent ? event.key === "Escape" : !foot.current?.contains(event.target as Node))
+        setOpen(false);
+    };
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("keydown", away);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      document.removeEventListener("keydown", away);
+    };
+  }, [shown]);
   return (
-    <footer className="side-foot">
+    <footer className="side-foot" ref={foot}>
       {shown && <Archived threads={archived} onRestore={onRestore} />}
       <button type="button" className="icon-btn" aria-label="Settings" title="Settings" onClick={onSettings}>
         <Icon name="sliders" />
@@ -436,10 +451,10 @@ export function AgentTree({ projects, selectedWs, focused, onWorkspace, onPane, 
                               className={`ag ${state}${current ? " selected" : ""}${depth > 0 ? " sub" : ""}`}
                               style={depth > 1 ? { paddingLeft: `${2.125 + depth * 1.125}rem` } : undefined}
                               onClick={() => onPane(w.ws.id, pane.id)}
-                              title={note || pane.title}
+                              title={note || visible(pane.title)}
                             >
                               <Avatar pane={pane} state={state} />
-                              <span className="ag-name">{pane.title}</span>
+                              <span className="ag-name">{visible(pane.title)}</span>
                               <BypassBadge mode={pane.agent?.permission_mode} />
                               <span className="ag-msg">{note || activityLabel[state]}</span>
                               {note && <span className="sr">{activityLabel[state]}</span>}
@@ -481,7 +496,7 @@ export function AgentTree({ projects, selectedWs, focused, onWorkspace, onPane, 
                         type="button"
                         className={`ag sub is-settled${ws === selectedWs && pane.id === focused ? " selected" : ""}`}
                         onClick={() => onPane(ws, pane.id)}
-                        title={pane.agent?.continued_to ? `Continued in ${visible(pane.agent.continued_to.title)}` : pane.title}
+                        title={pane.agent?.continued_to ? `Continued in ${visible(pane.agent.continued_to.title)}` : visible(pane.title)}
                       >
                         <Avatar pane={pane} />
                         <span className="ag-name">{visible(pane.title)}</span>

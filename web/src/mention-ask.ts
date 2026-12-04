@@ -3,21 +3,25 @@
 
 import type { PaneId } from "./protocol";
 
-let pending: PaneId | null = null;
+/** An ask nothing took within this long is dropped, so no `@` turns up later. */
+const EXPIRES = 5000;
+
+let pending: { pane: PaneId; at: number } | null = null;
 let asked = 0;
 const listeners = new Set<() => void>();
 
-export function askMention(pane: PaneId) {
-  pending = pane;
+export function askMention(pane: PaneId, now = Date.now()) {
+  pending = { pane, at: now };
   asked++;
   listeners.forEach((l) => l());
 }
 
 /** True once for the pane that was asked. */
-export function takeMention(pane: PaneId): boolean {
-  if (pending !== pane) return false;
+export function takeMention(pane: PaneId, now = Date.now()): boolean {
+  if (pending?.pane !== pane) return false;
+  const fresh = now - pending.at < EXPIRES;
   pending = null;
-  return true;
+  return fresh;
 }
 
 export const mentionAsks = {

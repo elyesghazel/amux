@@ -380,7 +380,8 @@ only that agent.
   read. The web client docks it beside the chat in a wide pane and shows a one-line bar above it in a
   narrow one; while a file preview is open it is hidden.
 - `state.clients` (#99): how many connections are attached from outside panes (a number only), for the
-  sidebar footer. It goes out with the once-a-second refresh; older daemons leave it out.
+  sidebar footer. It goes out with the once-a-second refresh; older daemons leave it out. Every recipient of
+  `state` sees it, a process in a pane too, so an agent can tell whether anyone is attached.
 - Plan usage (#65): `state.usage?:[{provider, account, label, agents:[pane],
   windows:[{kind:"five_hour"|"weekly"|"other", used (percent), resets_at?}], resets?,
   reset?:{state:"pending"|"done"|"failed", message}, updated_at}]`, one entry per account: agents with the

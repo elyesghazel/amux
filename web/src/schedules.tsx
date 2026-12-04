@@ -1,7 +1,7 @@
 // Scheduled agents (#26): the list with next run and enable toggle, a form to
 // create or edit one, and each schedule's run history. A run opens its pane.
 
-import { type FormEvent, type ReactNode, useEffect, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 
 import { visible } from "./agent";
 import { Icon } from "./icons";
@@ -34,8 +34,9 @@ interface Props {
   /** Set to open an empty form (palette "New schedule"). */
   create: boolean;
   onCreated(): void;
-  /** One schedule's detail: just its card, all runs. */
-  only?: number;
+  /** One schedule's detail: just its card, all runs. null: none (a watcher's
+   * detail), keeping only an open form. */
+  only?: number | null;
   /** The watchers, listed above the schedules. */
   children?: ReactNode;
 }
@@ -111,11 +112,19 @@ export function Schedules({ schedules, presets, modes, live, actions, create, on
   });
   useEffect(() => {
     if (!create) return;
-    setEditing(blank());
     onCreated();
+    // A form already open keeps what was typed.
+    if (!editing) setEditing(blank());
     // Only a new request opens the form.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [create]);
+
+  // The form opens below the watchers: bring it into view.
+  const form = useRef<HTMLDivElement>(null);
+  const open = editing !== null;
+  useEffect(() => {
+    if (open) form.current?.scrollIntoView({ block: "nearest" });
+  }, [open]);
 
   if (schedules === null) {
     return <p className="empty muted">This perch has no schedules (update the daemon).</p>;
@@ -138,23 +147,25 @@ export function Schedules({ schedules, presets, modes, live, actions, create, on
           New schedule
         </button>
       </div>}
-      {editing && (
-        <ScheduleForm
-          initial={editing}
-          presets={presets}
-          modes={modes}
-          live={live}
-          onSave={async (spec) => {
-            const error = await actions.save(spec);
-            if (!error) setEditing(null);
-            return error;
-          }}
-          onCancel={() => setEditing(null)}
-        />
-      )}
+      <div ref={form}>
+        {editing && (
+          <ScheduleForm
+            initial={editing}
+            presets={presets}
+            modes={modes}
+            live={live}
+            onSave={async (spec) => {
+              const error = await actions.save(spec);
+              if (!error) setEditing(null);
+              return error;
+            }}
+            onCancel={() => setEditing(null)}
+          />
+        )}
+      </div>
       <ul className="sched-list">
         {shown.map((s) => (
-          <ScheduleCard key={s.id} schedule={s} live={live} actions={actions} onEdit={setEditing} detail={only !== undefined} />
+          <ScheduleCard key={s.id} schedule={s} live={live} actions={actions} onEdit={setEditing} detail={only === s.id} />
         ))}
       </ul>
     </div>
@@ -176,7 +187,7 @@ function ScheduleCard({
 }) {
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
-  const [all, setAll] = useState(detail);
+  const [all, setAll] = useState(false);
   async function act(p: Promise<string | null>) {
     setError(null);
     setError(await p);
@@ -190,7 +201,7 @@ function ScheduleCard({
     else onEdit(full);
   }
   const { runs, next_run } = s;
-  const shown = all ? runs : runs.slice(0, 5);
+  const shown = all || detail ? runs : runs.slice(0, 5);
   return (
     <li className={`sched-card${s.enabled ? "" : " off"}`} data-schedule={s.id}>
       <div className="sched-head">

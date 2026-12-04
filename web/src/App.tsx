@@ -1439,12 +1439,14 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
   const detail = watching &&
     (watching.kind === "watcher" ? watchers : schedules)?.some((item) => item.id === watching.id)
     ? watching : null;
-  const watcherList = watchers && detail?.kind !== "schedule" && (
-    <Watchers key={detail?.id ?? "all"} watchers={watchers} presets={(presets?.presets ?? [])
+  // Both stay mounted across details, so open forms and a new secret stay.
+  const watcherList = watchers && (
+    <Watchers watchers={watchers} presets={(presets?.presets ?? [])
       .filter((p) => p.agent && !["bypass", "bypassPermissions", "danger-full-access"].includes(p.permission_mode ?? ""))
       .map((p) => p.name)}
       live={live} request={request} open={inboxActions.open}
-      only={detail?.id} create={newWatcher} onCreated={() => setNewWatcher(null)} />
+      only={detail ? (detail.kind === "watcher" ? detail.id : null) : undefined}
+      create={newWatcher} onCreated={() => setNewWatcher(null)} />
   );
   const watchersView = (
     <>
@@ -1454,25 +1456,25 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
             <Icon name="back" />
             All watchers
           </button>
+          {detail.kind === "watcher" && approvals.some((a) => a.watcher.id === detail.id) && (
+            <button type="button" className="button" onClick={() => show("inbox")}>
+              Answer in Inbox
+            </button>
+          )}
         </div>
       )}
-      {detail?.kind === "watcher" ? (
-        <div className="schedules">{watcherList}</div>
-      ) : (
-        <Schedules
-          key={detail?.id ?? "all"}
-          schedules={schedules}
-          presets={(presets?.presets ?? []).filter((p) => p.agent).map((p) => p.name)}
-          modes={Object.fromEntries((presets?.presets ?? []).map((p) => [p.name, p.permission_mode ?? null]))}
-          live={live}
-          actions={scheduleActions}
-          create={newSchedule}
-          onCreated={() => setNewSchedule(false)}
-          only={detail?.id}
-        >
-          {watcherList}
-        </Schedules>
-      )}
+      <Schedules
+        schedules={schedules}
+        presets={(presets?.presets ?? []).filter((p) => p.agent).map((p) => p.name)}
+        modes={Object.fromEntries((presets?.presets ?? []).map((p) => [p.name, p.permission_mode ?? null]))}
+        live={live}
+        actions={scheduleActions}
+        create={newSchedule}
+        onCreated={() => setNewSchedule(false)}
+        only={detail ? (detail.kind === "schedule" ? detail.id : null) : undefined}
+      >
+        {watcherList}
+      </Schedules>
     </>
   );
   const diffPanel = (ws: number) => (
@@ -1552,8 +1554,11 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
           view={phoneView}
           onView={setPhoneView}
           env={machine}
+          // The tabs change the phone's view on their own, so no row in the
+          // sidebar counts as already open.
           sidebar={
-            <Sidebar {...sidebar} footer={<>{notify}{status.kind !== "live" && <StatusLine status={status} />}</>} />
+            <Sidebar {...sidebar} view="panes" onView={(view) => (view === "watchers" ? showWatchers(null) : show(view))}
+              footer={<>{notify}{status.kind !== "live" && <StatusLine status={status} />}</>} />
           }
           inboxCount={inboxCount}
           wsId={wsId}

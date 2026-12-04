@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { withMention } from "../src/mention-ask.ts";
+import { askMention, takeMention, withMention } from "../src/mention-ask.ts";
 import { roomRows, watchRows, when } from "../src/side-rows.ts";
 
 const now = new Date(2026, 11, 4, 9, 0).getTime();
@@ -102,4 +102,13 @@ test("a room is a thread with profiles in it", () => {
 test("a new room starts a mention on its own line", () => {
   assert.equal(withMention(""), "@");
   assert.equal(withMention("look at this \n"), "look at this\n@");
+});
+
+test("a mention ask is taken once, by its pane, and only while fresh", () => {
+  askMention(3, 1000);
+  assert.equal(takeMention(4, 1000), false);
+  assert.equal(takeMention(3, 2000), true);
+  assert.equal(takeMention(3, 2000), false);
+  askMention(3, 1000);
+  assert.equal(takeMention(3, 7000), false);
 });

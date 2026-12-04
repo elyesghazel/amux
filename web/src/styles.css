@@ -6861,7 +6861,7 @@ input[type="radio"] {
   right: 0.5rem;
   bottom: 100%;
   left: 0.5rem;
-  max-height: 16rem;
+  max-height: min(16rem, 40vh);
   margin-bottom: 0.25rem;
   padding: 0.25rem;
   overflow-y: auto;
@@ -6876,6 +6876,9 @@ input[type="radio"] {
   list-style: none;
 }
 .watch-back {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
   padding: 0.75rem 0.75rem 0;
 }
 

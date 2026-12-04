@@ -596,7 +596,7 @@ export function ChatView({
   useEffect(() => {
     if (!room || !takeMention(pane)) return;
     const next = withMention(box.current?.value ?? "");
-    setText(next);
+    setText((draft) => withMention(draft));
     setCaret(next.length);
     requestAnimationFrame(() => {
       box.current?.focus();

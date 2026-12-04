@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import { visible } from "./agent";
 import type { PaneId, ReplyResult, Request, WatcherItem, WatcherMeta, WatcherSource, WatcherSpec } from "./protocol";
@@ -134,8 +134,9 @@ export function Watchers({ watchers, presets, live, request, open, only, create,
   live: boolean;
   request: WatcherRequest;
   open(pane: PaneId): void;
-  /** One watcher's detail: just its card, items open. */
-  only?: number;
+  /** One watcher's detail: just its card, items open. null: none (a
+   * schedule's detail), keeping only an open form or secret. */
+  only?: number | null;
   create?: WatcherCreate | null;
   onCreated?(): void;
 }) {
@@ -147,8 +148,19 @@ export function Watchers({ watchers, presets, live, request, open, only, create,
   const [missing, setMissing] = useState<string[]>([]);
   const [hook, setHook] = useState<{ path: string; secret: string } | null>(null);
 
+  const typed = useRef(false);
+  useEffect(() => {
+    typed.current = false;
+  }, [editing]);
+
   useEffect(() => {
     if (!create) return;
+    onCreated?.();
+    // A form with something in it stays; an untouched empty one gives way.
+    const filled = editing
+      ? typed.current || editing.id !== undefined || editing.name !== ""
+      : drafting && description.trim() !== "";
+    if (filled) return;
     setError("");
     setMissing([]);
     if (create === "describe") {
@@ -158,7 +170,6 @@ export function Watchers({ watchers, presets, live, request, open, only, create,
       setDrafting(false);
       setEditing(blank(presets[0] ?? ""));
     }
-    onCreated?.();
     // Only a new request opens a form.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [create]);
@@ -212,7 +223,8 @@ export function Watchers({ watchers, presets, live, request, open, only, create,
   const idle = live && !busy && !editing && !drafting;
   const shown = only === undefined ? watchers : watchers.filter((watcher) => watcher.id === only);
   return (
-    <section className="watchers" aria-label="Watchers">
+    <section className="watchers" aria-label="Watchers" onInput={() => { typed.current = true; }}
+      hidden={only === null && !editing && !drafting && !hook && !error}>
       {only === undefined && <div className="sched-bar watcher-bar">
         <h2>Watchers</h2>
         <div className="actions">
@@ -255,10 +267,10 @@ export function Watchers({ watchers, presets, live, request, open, only, create,
           <button type="button" className="button quiet" onClick={() => setHook(null)}>Hide secret</button>
         </div>
       )}
-      {shown.length === 0 && !editing && !drafting && <p className="muted">No watchers yet.</p>}
+      {only === undefined && shown.length === 0 && !editing && !drafting && <p className="muted">No watchers yet.</p>}
       <ul className="sched-list">
         {shown.map((watcher) => (
-          <WatcherCard key={watcher.id} watcher={watcher} disabled={!idle} act={act} detail={only !== undefined}
+          <WatcherCard key={watcher.id} watcher={watcher} disabled={!idle} act={act} detail={only === watcher.id}
             edit={() => void edit(watcher)} open={open} />
         ))}
       </ul>
