@@ -14,6 +14,7 @@ import { type Activity, activity, activityLabel } from "./model";
 import { Meters } from "./meters";
 import { ModePicker } from "./modes";
 import { ThreadMenu } from "./thread-menu";
+import { isChatFolder } from "./chats";
 import { PortPreview, PortTab, usePanePorts } from "./port-preview";
 import { Avatar } from "./sidebar";
 import type { Node, PaneId, PaneMeta } from "./protocol";
@@ -194,14 +195,14 @@ export function PaneBox({ pane, meta, focused, host, onFocus, bare }: PaneBoxPro
             <span className="sd" aria-hidden="true" />
             {activityLabel[state]}
           </span>
-          {meta && host.agents.thread && <ThreadMenu meta={meta} live={host.agents.live} onAction={host.agents.thread} />}
+          {meta && host.agents.thread && <ThreadMenu meta={meta} live={host.agents.live} onAction={host.agents.thread} onChatMove={host.agents.chatMove && isChatFolder(meta.cwd, host.agents.chatsDir) ? host.agents.chatMove : undefined} />}
         </div>
       )}
       {bare && (meta?.agent || portTab) && (
         <div className="bare-strip">
           {portTab}
           {meta?.agent && <Meters agent={meta.agent} className="m-strip" />}
-          {meta?.agent && host.agents.thread && <ThreadMenu meta={meta} live={host.agents.live} onAction={host.agents.thread} />}
+          {meta?.agent && host.agents.thread && <ThreadMenu meta={meta} live={host.agents.live} onAction={host.agents.thread} onChatMove={host.agents.chatMove && isChatFolder(meta.cwd, host.agents.chatsDir) ? host.agents.chatMove : undefined} />}
         </div>
       )}
       <div className="pane-surface">

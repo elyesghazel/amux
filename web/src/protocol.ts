@@ -369,6 +369,7 @@ export type AgentDecision = "allow" | "deny" | "always";
 
 /** The control requests a browser uses (`proto::Request`), always as the user. */
 export type Request =
+  | { op: "chat_to_workspace"; path: string; dest: string }
   | { op: "read"; pane: PaneId; lines?: number }
   | { op: "send"; pane: PaneId; text: string; enter: boolean }
   | { op: "presets" }

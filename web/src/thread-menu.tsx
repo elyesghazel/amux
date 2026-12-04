@@ -11,10 +11,13 @@ export function ThreadMenu({
   meta,
   live,
   onAction,
+  onChatMove,
 }: {
   meta: PaneMeta;
   live: boolean;
   onAction(meta: PaneMeta, action: ThreadAction): void;
+  /** Shown for a No folder chat (#111). */
+  onChatMove?: (meta: PaneMeta) => void;
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLSpanElement>(null);
@@ -71,6 +74,23 @@ export function ThreadMenu({
               </span>
             </button>
           ))}
+          {onChatMove && (
+            <button
+              type="button"
+              role="menuitem"
+              className="pop-o tall"
+              onClick={() => {
+                setOpen(false);
+                onChatMove(meta);
+              }}
+            >
+              <Icon name="folder" />
+              <span className="pop-t">
+                <span>Turn into a workspace</span>
+                <span className="faint">move the chat's folder out of Chats</span>
+              </span>
+            </button>
+          )}
         </div>
       )}
     </span>

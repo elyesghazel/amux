@@ -224,6 +224,10 @@ export interface AgentHost {
   /** Settle, archive, restore or pin a thread (#32); undefined with a daemon
    * that can't. Failures are shown by the host. */
   thread?: (meta: PaneMeta, action: ThreadAction) => void;
+  /** Turn a No folder chat into a workspace (#111); undefined unless the
+   * pane's folder is a chat and the daemon can move it. */
+  chatMove?: (meta: PaneMeta) => void;
+  chatsDir?: string | null;
   /** Mentioning profiles (#36); undefined with a daemon that can't. */
   room?: RoomHost;
   /** The ports processes in a pane listen on (#47), or null when the

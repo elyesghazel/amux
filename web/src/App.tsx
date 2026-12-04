@@ -19,6 +19,7 @@ import { Dialog, Palette, type PaletteItem, PauseAll, Settings } from "./palette
 import { canOpenSettings } from "./shortcuts";
 import { type Action, type Hit, detectHost, detectMac, hitFor, matchKey, shortcutLabel, stepThread } from "./keymap";
 import { FindBar, KeysOverlay } from "./keys-overlay";
+import { ChatMove } from "./chat-move";
 import { SetupWizard, type SetupStep, setupDone } from "./setup";
 import { shouldSubmitPairLink } from "./pair-code";
 import { PairForm, Refused, defaultLabel, takePairCode } from "./pair";
@@ -267,6 +268,8 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
   const [repoTrusted, setRepoTrusted] = useState<boolean | null>(null);
   const [features, setFeatures] = useState<string[]>([]);
   const [chatsDir, setChatsDir] = useState<string | null>(null);
+  // The chat pane whose folder is being turned into a workspace (#111).
+  const [movingChat, setMovingChat] = useState<PaneId | null>(null);
   const [presets, setPresets] = useState<Presets | null>(null);
   const [pendingOpen, setPendingOpen] = useState<PaneId | null>(null);
   const expectSpawn = useRef(false);
@@ -837,6 +840,8 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
         else openPane(pane);
       },
       thread: threads,
+      chatMove: features.includes("chats") && chatsDir ? (meta) => setMovingChat(meta.id) : undefined,
+      chatsDir,
       room: features.includes("rooms")
         ? {
             profiles: async () => {
@@ -1093,6 +1098,29 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
       expectSpawn.current = false;
       setNotice(result.Err);
     }
+  }
+
+  /** Close every pane in the chat's folder, move it, start a thread there. */
+  async function moveChat(meta: PaneMeta, dest: string): Promise<string | null> {
+    const from = meta.cwd;
+    if (!from) return "This chat has no folder";
+    for (const pane of [...panesRef.current.values()].filter((p) => p.cwd === from)) {
+      const closed = await command({ op: "close", pane: pane.id });
+      if ("Err" in closed) return closed.Err;
+    }
+    const moved = await request({ op: "chat_to_workspace", path: from, dest });
+    if ("Err" in moved) return moved.Err;
+    const reply = moved.Ok as { ok?: boolean; path?: string; error?: string };
+    if (!reply.ok || !reply.path) return reply.error ?? "The chat was not moved";
+    setMovingChat(null);
+    const provider = meta.agent?.provider === "codex" ? "codex" : "claude";
+    expectSpawn.current = true;
+    const started = await command({ op: "new_agent", provider, cwd: reply.path, cwd_from: null, area: newArea() });
+    if ("Err" in started) {
+      expectSpawn.current = false;
+      setNotice(`Moved to ${reply.path}, but no thread started there: ${started.Err}`);
+    } else setNotice(`Moved the chat to ${reply.path}`);
+    return null;
   }
 
   function runKey(hit: Hit, fromPalette = false) {
@@ -1511,6 +1539,19 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
     <>
       {dialog === "palette" && <Palette items={paletteItems} onClose={() => setDialog(null)} />}
       {dialog === "shortcuts" && <KeysOverlay host={keyHost} mac={keyMac} onClose={() => setDialog(null)} />}
+      {movingChat !== null && chatsDir && (() => {
+        const meta = panes.get(movingChat);
+        if (!meta?.cwd) return null;
+        return (
+          <ChatMove
+            cwd={meta.cwd}
+            chatsDir={chatsDir}
+            live={live}
+            onClose={() => setMovingChat(null)}
+            onMove={(dest) => moveChat(meta, dest)}
+          />
+        );
+      })()}
       {dialog === "worktree" && current?.project && (
         <NewWorktree
           repo={current.project}
