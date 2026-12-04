@@ -6394,6 +6394,8 @@ input[type="radio"] {
 /* Opened up from a chip at the right of a phone composer: stay on screen. */
 .pop.mode-pop.model-pop {
   width: min(20.625rem, calc(100vw - 5rem));
+}
+
 /* Queued messages (#80): cards above the composer, next one first. */
 .queue {
   flex: none;
