@@ -34,7 +34,8 @@ const ICON: u32 = 32;
 /// Put on `window` before the page's own scripts: what this shell can do.
 pub fn marker(tray: bool) -> String {
     format!(
-        "Object.defineProperty(window, '__PERCH_DESKTOP__', {{ value: Object.freeze({{ tray: {tray}, notify: true }}) }});"
+        "Object.defineProperty(window, '__PERCH_DESKTOP__', {{ value: Object.freeze({{ tray: {tray}, notify: {} }}) }});",
+        crate::notify::SUPPORTED
     )
 }
 
@@ -68,6 +69,9 @@ pub fn clean(text: &str, max: usize) -> String {
             c if c.is_control() => ' ',
             '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' => ' ',
             '\u{2060}'..='\u{2069}' | '\u{feff}' => ' ',
+            // Soft hyphen, interlinear marks and the invisible tag letters.
+            '\u{00ad}' | '\u{180e}' | '\u{fff9}'..='\u{fffb}' => ' ',
+            '\u{e0000}'..='\u{e007f}' => ' ',
             c => c,
         })
         .take(max)

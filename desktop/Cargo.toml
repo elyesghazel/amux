@@ -25,7 +25,6 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 anyhow = "1"
 dirs = "6"
-notify-rust = "4"
 open = "5"
 serde = { version = "1", features = ["derive"] }
 tauri = { version = "2", features = ["tray-icon"] }
@@ -34,6 +33,12 @@ toml = "0.8"
 # Same crate wry builds on: switches on microphone capture for dictation.
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = { version = "3", features = ["v2_38"] }
+# Notifications (the freedesktop service over D-Bus), from the same GTK stack.
+gio = "0.22"
+glib = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+tauri-winrt-notification = "0.8"
 
 [dev-dependencies]
 tempfile = "3"
