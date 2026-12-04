@@ -1122,6 +1122,15 @@ pub enum Request {
     /// are installed and signed in, and Tailscale. Attached clients only;
     /// refused inside a pane.
     SetupStatus,
+    /// Make `preset` the default, and for an agent preset set its model and
+    /// permission mode (#35). Written to config.toml. Refused inside a pane.
+    SetupDefaults {
+        preset: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
+    },
     /// Full-text search over the stored agent history (#29), newest first.
     /// Full scope like every request; history holds tool output.
     Search(SearchReq),
@@ -1154,6 +1163,7 @@ impl Request {
             Request::AgentsPurge { .. }
                 | Request::Search(_)
                 | Request::SetupStatus
+                | Request::SetupDefaults { .. }
                 | Request::ProfileMention { .. }
                 | Request::RoomSay { .. }
                 | Request::Profiles

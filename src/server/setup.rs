@@ -12,6 +12,7 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
 
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
 use crate::config::{Config, Preset};
@@ -230,6 +231,69 @@ impl Server {
         });
     }
 
+    /// config.toml as it is on disk now, so a change from setup keeps what
+    /// the user edited by hand. A missing file is the running config.
+    pub(super) fn read_config_file(&self) -> Result<Config> {
+        if !self.config_file.exists() {
+            return Ok(self.cfg.clone());
+        }
+        match Config::load_from(&self.config_file)? {
+            (cfg, None) => Ok(cfg),
+            (_, Some(warning)) => bail!(
+                "{} has an error, fix it first: {warning}",
+                self.config_file.display()
+            ),
+        }
+    }
+
+    pub(super) fn write_config_file(&self, cfg: &Config) -> Result<()> {
+        cfg.save_to(&self.config_file)
+            .with_context(|| format!("writing {}", self.config_file.display()))
+    }
+
+    /// `setup_defaults` (#35): make `preset` the default and, for an agent
+    /// preset, set its model and permission mode. Never a mode that runs
+    /// tools without asking.
+    pub(super) fn setup_defaults(
+        &mut self,
+        preset: &str,
+        model: Option<String>,
+        mode: Option<String>,
+    ) -> Result<()> {
+        let mut cfg = self.read_config_file()?;
+        let Some(found) = cfg.presets.iter_mut().find(|p| p.name == preset) else {
+            bail!("no preset '{}' in config.toml", tailscale::clean(preset));
+        };
+        let agent = found.agent.clone();
+        if (model.is_some() || mode.is_some()) && agent.is_none() {
+            bail!("a model and a mode are for agent presets only");
+        }
+        if let Some(model) = &model {
+            ensure!(model_token(model), "not a model name");
+        }
+        if let Some(mode) = &mode {
+            let modes = match agent.as_deref() {
+                Some("codex") => super::agent::provider_modes("codex"),
+                _ => super::agent::PERMISSION_MODES,
+            };
+            ensure!(
+                modes.contains(&mode.as_str()),
+                "permission mode must be one of {}",
+                modes.join(", ")
+            );
+        }
+        if model.is_some() {
+            found.model = model;
+        }
+        if mode.is_some() {
+            found.permission_mode = mode;
+        }
+        cfg.default_preset = preset.to_owned();
+        self.write_config_file(&cfg)?;
+        self.update_config(cfg);
+        Ok(())
+    }
+
     /// The terminal preset that signs `target` in.
     pub(super) fn sign_in_preset(&self, target: &str) -> Result<Preset, String> {
         let (command, env) = if target == "tailscale" {
@@ -258,6 +322,15 @@ impl Server {
             ..Preset::default()
         })
     }
+}
+
+/// A model name as the CLIs take it: a short token, no spaces or flags.
+fn model_token(model: &str) -> bool {
+    (1..=64).contains(&model.len())
+        && !model.starts_with('-')
+        && model
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'))
 }
 
 #[cfg(test)]
@@ -383,5 +456,78 @@ esac"#,
         h.server.setup_status(7, 1);
         assert!(!h.server.setup_busy.load(Ordering::SeqCst));
         assert!(!h.dir.join("claude.log").exists());
+    }
+
+    #[test]
+    fn defaults_are_written_to_config_toml_and_applied() {
+        let mut h = harness("setup-defaults");
+        let path = h.server.config_file.clone();
+        assert!(path.starts_with(&h.dir));
+        let mut on_disk = h.server.cfg.clone();
+        on_disk.scrollback = 4321;
+        on_disk.save_to(&path).unwrap();
+        h.server
+            .setup_defaults("fake-agent", Some("opus-4.5".into()), Some("plan".into()))
+            .unwrap();
+        let (saved, _) = Config::load_from(&path).unwrap();
+        assert_eq!(saved.default_preset, "fake-agent");
+        assert_eq!(saved.scrollback, 4321, "a hand edit was lost");
+        let preset = saved.preset("fake-agent").unwrap();
+        assert_eq!(preset.model.as_deref(), Some("opus-4.5"));
+        assert_eq!(preset.permission_mode.as_deref(), Some("plan"));
+        assert_eq!(h.server.cfg.default_preset, "fake-agent");
+        let reply = h.server.request(crate::proto::Request::SetupDefaults {
+            preset: "fake-codex".into(),
+            model: None,
+            mode: Some("read-only".into()),
+        });
+        assert_eq!(reply, json!({"ok": true, "default": "fake-codex"}));
+    }
+
+    #[test]
+    fn defaults_refuse_bypass_modes_bad_models_and_unknown_presets() {
+        let mut h = harness("setup-defaults-refused");
+        let terminal = h
+            .server
+            .cfg
+            .presets
+            .iter()
+            .find(|p| p.agent.is_none())
+            .unwrap()
+            .name
+            .clone();
+        let refused = [
+            ("fake-agent", None, Some("bypassPermissions")),
+            ("fake-agent", None, Some("auto")),
+            ("fake-agent", None, Some("untrusted")),
+            ("fake-codex", None, Some("bypass")),
+            (
+                "fake-codex",
+                None,
+                Some("dangerously-bypass-approvals-and-sandbox"),
+            ),
+            ("fake-codex", None, Some("acceptEdits")),
+            ("fake-agent", Some("--dangerously-skip-permissions"), None),
+            ("fake-agent", Some("two words"), None),
+            ("fake-agent", Some(""), None),
+            (terminal.as_str(), Some("opus"), None),
+            ("nope", None, None),
+        ];
+        for (preset, model, mode) in refused {
+            let result =
+                h.server
+                    .setup_defaults(preset, model.map(str::to_owned), mode.map(str::to_owned));
+            assert!(result.is_err(), "{preset} {model:?} {mode:?}");
+        }
+        assert!(!h.server.config_file.exists());
+        assert!(model_token("gpt-5.1-codex:high") && !model_token(&"x".repeat(65)));
+        assert!(
+            crate::proto::Request::SetupDefaults {
+                preset: "x".into(),
+                model: None,
+                mode: None
+            }
+            .refused_in_pane()
+        );
     }
 }

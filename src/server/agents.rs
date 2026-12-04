@@ -51,6 +51,7 @@ impl Server {
             | Request::CloseWorkspace { .. }
             | Request::Search(_)
             | Request::SetupStatus
+            | Request::SetupDefaults { .. }
             | Request::ProfileMention { .. }
             | Request::Memory(_)
             | Request::RoomSay { .. }
@@ -161,6 +162,14 @@ impl Server {
             },
             Request::Profiles => json!({ "ok": true, "profiles": self.profile_list() }),
             Request::SetupStatus => err("setup requires an attached client"),
+            Request::SetupDefaults {
+                preset,
+                model,
+                mode,
+            } => match self.setup_defaults(&preset, model, mode) {
+                Ok(()) => json!({ "ok": true, "default": preset }),
+                Err(e) => err(format!("{e:#}")),
+            },
             Request::Presets => {
                 let presets: Vec<Value> = self
                     .cfg

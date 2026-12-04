@@ -216,7 +216,7 @@ fn serve_at(
             let access = Arc::new(remote_access::RemoteAccess::new(
                 &cfg,
                 Arc::clone(remote),
-                config,
+                config.clone(),
                 state,
                 &shared,
             ));
@@ -264,6 +264,7 @@ fn serve_at(
         }
     };
     let mut server = Server::new(cfg, events, socket, env, claude);
+    server.config_file = config;
     match ipc::private_state_dir() {
         Ok(dir) => {
             server.trust = trust::TrustedFolders::open(trust::TrustedFolders::path(&dir));

@@ -116,6 +116,8 @@ pub(super) struct Server {
     /// Agent turns each room has left before it waits for the user (#36), by
     /// the thread's agent id. Memory only: after a restart a room waits.
     pub(super) rooms: std::collections::HashMap<String, u8>,
+    /// The config.toml setup writes (#35).
+    pub(super) config_file: PathBuf,
 }
 
 impl Server {
@@ -126,6 +128,11 @@ impl Server {
         env: String,
         claude: ClaudeFiles,
     ) -> Self {
+        // Tests never write the user's config.
+        let config_file = match cfg!(test) {
+            true => socket.with_file_name("config.toml"),
+            false => crate::config::config_path(),
+        };
         Self {
             cfg,
             panes: HashMap::new(),
@@ -167,6 +174,7 @@ impl Server {
             setup_busy: Default::default(),
             profile_dir: crate::config::config_dir().join("profiles"),
             rooms: Default::default(),
+            config_file,
         }
     }
 
