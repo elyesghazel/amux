@@ -867,6 +867,7 @@ impl App {
                 rev,
                 workspaces,
                 panes,
+                ..
             } if rev > self.rev => {
                 let resubscribe = self.rev == 0;
                 self.rev = rev;
@@ -1864,6 +1865,7 @@ mod tests {
             rev: app.rev + 1,
             workspaces,
             panes,
+            usage: Vec::new(),
         });
     }
 

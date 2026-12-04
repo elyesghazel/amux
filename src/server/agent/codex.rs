@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 
 use super::{
     AgentPane, AgentSpec, MAX_INPUT_JSON, MAX_PERMISSION_INPUT, MAX_TEXT, clip, clip_json, meters,
-    result_text, str_at, valid_session_id, validate_model,
+    result_text, str_at, usage, valid_session_id, validate_model,
 };
 
 /// Permission modes of a Codex pane: `default` (approval `on-request`, sandbox
@@ -55,6 +55,8 @@ enum Call {
     Turn,
     Interrupt,
     Config,
+    Limits,
+    ResetCredit,
 }
 
 /// The state of one app-server process.
@@ -521,6 +523,7 @@ impl AgentPane {
                 }));
                 self.codex().ready = true;
                 self.codex_read_config();
+                self.ask_usage(true);
                 if let Some(dir) = self.spec.workdir()
                     && let Some(what) = protected_folder(&dir)
                     && self.spec.project_settings
@@ -601,12 +604,44 @@ impl AgentPane {
             }
             // Only the compaction point is missing then.
             (Call::Config, Some(_)) => {}
+            (Call::Limits, None) => self.usage_report = usage::codex_report(result),
+            // A Codex without the request: no usage to show.
+            (Call::Limits, Some(_)) => {}
+            (Call::ResetCredit, None) => {
+                let outcome = str_at(result, "outcome").unwrap_or("unknown");
+                self.reset_answer = Some(Ok(clip(outcome, 40)));
+                self.ask_usage(true);
+            }
+            (Call::ResetCredit, Some(e)) => {
+                self.reset_answer = Some(Err(clip(&e, 300)));
+            }
             (Call::Interrupt, None) => {}
             (Call::Interrupt, Some(e)) => {
                 out.push(notice("warn", &format!("Codex could not interrupt: {e}")));
             }
         }
         out
+    }
+
+    /// Ask where the plan stands and how many reset credits there are (#65).
+    pub(super) fn codex_read_limits(&mut self) {
+        if self.codex().ready {
+            let params = json!({"excludeResetCreditDetails": true});
+            let _ = self.codex_call(Call::Limits, "account/rateLimits/read", params);
+        }
+    }
+
+    /// Spend one of the account's reset credits (#65). The same `key` is one
+    /// attempt: Codex never spends twice for it.
+    pub fn codex_reset_limits(&mut self, key: &str) -> Result<(), String> {
+        if !self.codex().ready || !self.running() {
+            return Err("this Codex agent is not running".into());
+        }
+        self.codex_call(
+            Call::ResetCredit,
+            "account/rateLimitResetCredit/consume",
+            json!({"idempotencyKey": key}),
+        )
     }
 
     /// Ask for the effective config, for the configured compaction limit.
@@ -856,6 +891,9 @@ impl AgentPane {
                 // in the 0.166 schema): offer to continue elsewhere (#55).
                 if info.and_then(Value::as_str) == Some("usageLimitExceeded") {
                     out.push(self.limit_event("usageLimitExceeded", None));
+                    self.ask_usage(true);
+                } else {
+                    self.ask_usage(false);
                 }
                 self.codex_next_prompt(&mut out);
             }
@@ -895,6 +933,7 @@ impl AgentPane {
                 out.push(notice("warn", str_at(params, "summary").unwrap_or("")));
             }
             "thread/tokenUsage/updated" => self.codex_token_usage(params),
+            "account/rateLimits/updated" => self.usage_report = usage::codex_update(params),
             // Deprecated for the `contextCompaction` item.
             "thread/compacted" if !self.codex().compaction_items => {
                 out.push(self.codex_compacted());

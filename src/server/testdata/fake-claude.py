@@ -96,6 +96,15 @@ for line in sys.stdin:
                  "request_id": message["request_id"], "response": {
                      "autoCompactThreshold": 167000, "isAutoCompactEnabled": True,
                      "rawMaxTokens": 200000}}})
+        elif request["subtype"] == "get_usage":
+            record({"usage_request": request})
+            plan = json.loads(os.environ.get("FAKE_USAGE") or "null") or {
+                "five_hour": {"utilization": 42, "resets_at": "2026-01-01T16:00:00+00:00"},
+                "seven_day": {"utilization": 61, "resets_at": "2026-01-05T18:00:00+00:00"}}
+            out({"type": "control_response", "response": {"subtype": "success",
+                 "request_id": message["request_id"], "response": {
+                     "session": {}, "subscription_type": "max", "rate_limits_available": True,
+                     "rate_limits": plan, "behaviors": None}}})
         elif request["subtype"] == "set_permission_mode":
             record({"set_mode": request["mode"]})
             out({"type": "control_response", "response": {"subtype": "success",

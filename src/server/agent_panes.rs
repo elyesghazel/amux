@@ -906,6 +906,7 @@ impl Server {
             // with the next refresh, so a flood of usage lines costs no
             // state broadcast or store write per line.
             self.meters_dirty |= metered;
+            self.usage_take(pane);
             return;
         }
         if let (Some((agent, session)), Some(store)) = (session, self.store.as_mut()) {
@@ -923,6 +924,8 @@ impl Server {
         self.run_observe(pane, &events);
         self.relaunch_when_idle(pane);
         self.brief_when_idle(pane);
+        // Last: a used reset resumes parked agents, this one among them.
+        self.usage_take(pane);
     }
 
     /// Restart an agent that left Bypass mid-turn once that turn is over.

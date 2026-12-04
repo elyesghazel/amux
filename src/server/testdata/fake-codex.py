@@ -12,7 +12,9 @@
 # finishes; "limit" fails the turn with the usageLimitExceeded error; "meter N"
 # reports a context of N tokens, "compact" compacts and reports the smaller
 # context, "compact-quiet" compacts without reporting it; anything else is
-# echoed back as an agent message.
+# echoed back as an agent message. FAKE_RESETS=N reports N reset credits;
+# FAKE_RESET_OUTCOME names what spending one answers ("silent": nothing,
+# "error": a JSON-RPC error).
 import json, os, sys, uuid
 
 args = sys.argv[1:]
@@ -63,6 +65,9 @@ count = 0
 pending = {}  # our request id -> (kind, item id, name, turn id)
 
 used = 0  # tokens of the thread so far
+# Free reset credits the account holds; none reported without FAKE_RESETS.
+resets_left = int(os.environ["FAKE_RESETS"]) if os.environ.get("FAKE_RESETS") else None
+did_reset = False
 
 def token_usage(turn, context):
     global used
@@ -197,6 +202,28 @@ for line in sys.stdin:
              "model_context_window": None, "model_auto_compact_token_limit": 150000,
              "model_auto_compact_token_limit_scope": None}
              | json.loads(os.environ.get("FAKE_CODEX_CONFIG") or "{}")}})
+    elif method == "account/rateLimits/read":
+        percent = 100 if resets_left is not None and not did_reset else 3
+        out({"id": message["id"], "result": {"ordinaryUsageAllowed": percent < 100,
+             "rateLimits": {"limitId": "codex",
+                 "primary": {"usedPercent": percent, "windowDurationMins": 300, "resetsAt": 1767225600},
+                 "secondary": {"usedPercent": 78, "windowDurationMins": 10080, "resetsAt": 1767600000}},
+             "rateLimitsByLimitId": None,
+             "rateLimitResetCredits": None if resets_left is None else
+                 {"availableCount": resets_left, "credits": None}}})
+    elif method == "account/rateLimitResetCredit/consume":
+        need(params, "idempotencyKey")
+        record({"consume": params})
+        outcome = os.environ.get("FAKE_RESET_OUTCOME") or "reset"
+        if outcome == "silent":
+            continue
+        if outcome == "error":
+            out({"id": message["id"], "error": {"code": -32000, "message": "backend unreachable"}})
+            continue
+        if outcome == "reset":
+            resets_left -= 1
+            did_reset = True
+        out({"id": message["id"], "result": {"outcome": outcome}})
     elif method == "turn/interrupt":
         need(params, "threadId", "turnId")
         out({"id": message["id"], "result": {}})

@@ -28,6 +28,7 @@ use super::ServerEvent;
 pub mod brief;
 mod codex;
 mod meters;
+pub mod usage;
 
 pub use brief::{Brief, BriefPhase, Links};
 
@@ -387,6 +388,13 @@ pub struct AgentPane {
     /// Claude reported a usage limit during the turn: `(reason, resets_at)`,
     /// turned into a `limit` event when the turn's result arrives.
     limit_hit: Option<(String, Option<u64>)>,
+    /// The provider's newest word on its plan (#65), taken by the server.
+    pub usage_report: Option<usage::UsageReport>,
+    /// Codex's answer to spending a limit reset: its outcome, or why there
+    /// is none.
+    pub reset_answer: Option<Result<String, String>>,
+    /// When the plan was last asked about, in ms.
+    usage_asked: Option<u64>,
     /// Context, tokens, cost, compactions and run time (see `meters.rs`).
     pub meters: AgentMeters,
     /// The meters as last written to the store.
@@ -430,6 +438,9 @@ impl AgentPane {
             limit: None,
             auto_resumed: None,
             limit_hit: None,
+            usage_report: None,
+            reset_answer: None,
+            usage_asked: None,
             meters: AgentMeters::default(),
             saved_meters: AgentMeters::default(),
             main_model: None,
@@ -448,6 +459,9 @@ impl AgentPane {
         // A brief is the old provider's: the new one never saw its thread.
         self.brief = None;
         self.limit_hit = None;
+        self.usage_report = None;
+        self.reset_answer = None;
+        self.usage_asked = None;
         self.limit = None;
         self.auto_resumed = None;
         self.model = None;
@@ -590,7 +604,9 @@ impl AgentPane {
             "type": "control_request",
             "request_id": "perch-init",
             "request": {"subtype": "initialize", "hooks": null},
-        }))
+        }))?;
+        self.ask_usage(true);
+        Ok(())
     }
 
     /// Queue one JSON line for the agent's stdin. Never blocks the daemon.
@@ -976,10 +992,13 @@ impl AgentPane {
                     "duration_ms": message.get("duration_ms").and_then(Value::as_u64),
                     "cost_usd": message.get("total_cost_usd").and_then(Value::as_f64),
                 }));
-                if let Some((reason, resets)) = self.limit_hit.take() {
+                let limited = self.limit_hit.take();
+                let hit = limited.is_some();
+                if let Some((reason, resets)) = limited {
                     out.push(self.limit_event(&reason, resets));
                 }
                 self.ask_context();
+                self.ask_usage(hit);
             }
             "control_request" => {
                 let request_id = str_at(&message, "request_id").unwrap_or("");
@@ -997,6 +1016,12 @@ impl AgentPane {
             "control_response" => {
                 let response = message.get("response").unwrap_or(&Value::Null);
                 if str_at(response, "request_id")
+                    .is_some_and(|id| id.starts_with(usage::USAGE_REQUEST))
+                {
+                    if str_at(response, "subtype") == Some("success") {
+                        self.usage_report = usage::claude_report(&response["response"]);
+                    }
+                } else if str_at(response, "request_id")
                     .is_some_and(|id| id.starts_with(CONTEXT_REQUEST))
                 {
                     if str_at(response, "subtype") == Some("success") {

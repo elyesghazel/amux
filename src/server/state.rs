@@ -90,6 +90,8 @@ pub(super) struct Server {
     /// An agent's meters moved without anything else to publish: they go out
     /// (and to the store) with the next once-a-second refresh.
     pub(super) meters_dirty: bool,
+    /// Plan usage per provider and the free resets (#65).
+    pub(super) usage: super::usage::UsageBook,
     /// The agent event store; None in tests and when it couldn't be opened.
     pub(super) store: Option<super::store::Store>,
     /// Folders whose project settings agent panes load.
@@ -138,6 +140,7 @@ impl Server {
             last_info: Instant::now() - Duration::from_secs(10),
             rev: 1,
             meters_dirty: false,
+            usage: Default::default(),
             store: None,
             trust: Default::default(),
             schedules: Default::default(),
@@ -420,6 +423,7 @@ impl Server {
                 | Command::AgentHandoff { .. }
                 | Command::AgentResume { .. }
                 | Command::AgentBrief { .. }
+                | Command::UsageReset { .. }
         ) && self.client_in_pane(client)
         {
             return Err(IN_PANE.into());
@@ -588,6 +592,7 @@ impl Server {
             }
             Command::AgentResume { pane } => self.agent_resume(pane, false)?,
             Command::AgentBrief { pane } => self.agent_brief(pane)?,
+            Command::UsageReset { provider, expect } => self.usage_reset(&provider, expect)?,
             Command::AgentAnswer {
                 pane,
                 request_id,
@@ -657,6 +662,7 @@ impl Server {
                     "schedules".into(),
                     "files".into(),
                     "worktrees".into(),
+                    "usage".into(),
                 ],
             },
         );
@@ -785,6 +791,7 @@ impl Server {
                 })
                 .collect(),
             panes: self.panes.values().map(Session::meta).collect(),
+            usage: self.usage.list(),
         }
     }
 
@@ -1254,6 +1261,7 @@ impl Server {
     /// Refresh process info and detect agents that have gone idle.
     pub fn tick(&mut self) {
         self.resume_due();
+        self.usage_due();
         self.schedules_due();
         let mut changed = false;
         if self.last_info.elapsed() >= Duration::from_secs(1) {

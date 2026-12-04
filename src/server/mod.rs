@@ -24,6 +24,7 @@ mod state;
 mod store;
 mod tailscale;
 mod trust;
+mod usage;
 mod web;
 mod worktree;
 

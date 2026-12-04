@@ -156,6 +156,12 @@ pub enum Command {
     },
     /// Switch agent pane `pane` to another permission mode (#62). Full
     /// scope, never from inside a pane; Bypass needs `confirm_bypass`.
+    /// Spend one of `provider`'s free limit resets (#65). `expect`: the
+    /// count the person saw when confirming. Full scope, outside panes.
+    UsageReset {
+        provider: String,
+        expect: u32,
+    },
     AgentSetMode {
         pane: PaneId,
         mode: String,
@@ -326,6 +332,9 @@ pub enum ServerMsg {
         rev: u64,
         workspaces: Vec<WorkspaceMeta>,
         panes: Vec<PaneMeta>,
+        /// Plan usage per provider (#65), as far as agents reported it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        usage: Vec<ProviderUsage>,
     },
     #[serde(skip)]
     Output {
@@ -396,6 +405,47 @@ pub enum ServerMsg {
         panes: Vec<PaneId>,
         message: String,
     },
+}
+
+/// Where a provider's plan stands, by its own report (#65).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderUsage {
+    pub provider: String,
+    pub windows: Vec<UsageWindow>,
+    /// Free limit resets that can be spent (`usage_reset`); absent when the
+    /// provider doesn't report them to a client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets: Option<u32>,
+    /// The newest attempt to spend one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset: Option<ResetAttempt>,
+    /// Unix seconds of the report.
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageWindow {
+    /// `five_hour`, `weekly` or `other`.
+    pub kind: String,
+    /// Percent used, 0 to 100.
+    pub used: u8,
+    /// Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResetAttempt {
+    pub state: ResetState,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResetState {
+    Pending,
+    Done,
+    Failed,
 }
 
 /// What a structured agent pane is and what it waits for.
