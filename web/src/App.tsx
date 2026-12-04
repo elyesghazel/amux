@@ -1593,7 +1593,6 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
               key={c.kind}
               className={`st-count st-${c.kind}${c.zero ? " zero" : ""}`}
               title={c.title}
-              aria-label={c.title}
             >
               <span className={`sd ${c.kind}`} />
               {c.count} {c.label}

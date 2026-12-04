@@ -4168,6 +4168,9 @@ button.search-hit:hover {
   color: var(--need);
 }
 .statusbar .st-count.zero {
+  color: var(--text-3);
+}
+.statusbar .st-count.zero .sd {
   opacity: 0.5;
 }
 
