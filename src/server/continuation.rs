@@ -844,6 +844,71 @@ mod tests {
     }
 
     #[test]
+    fn a_native_codex_fork_branches_at_the_selected_turn() {
+        let mut h = harness("native-codex-fork", true);
+        let source = h.new_codex(None);
+        prompt_and_wait(&mut h, source, "first");
+        prompt_and_wait(&mut h, source, "second");
+
+        let first = h
+            .events(source)
+            .into_iter()
+            .find_map(|e| e.get("codex_turn").cloned())
+            .unwrap();
+        let original_id = agent(&h, source).session_id.clone().unwrap();
+        let mut fork = AgentPane::new(
+            super::super::agent::new_agent_id().unwrap(),
+            agent(&h, source).spec.clone(),
+        );
+        fork.preset = "fake-codex".into();
+        fork.codex_fork = Some(serde_json::from_value(first.clone()).unwrap());
+        let copy = h
+            .server
+            .spawn_structured_agent("fake-codex", fork, (24, 80), None, None)
+            .unwrap();
+        prompt_and_wait(&mut h, copy, "branch");
+        prompt_and_wait(&mut h, source, "original");
+
+        let copy_id = agent(&h, copy).session_id.as_deref().unwrap();
+        assert_ne!(copy_id, original_id);
+        assert_eq!(
+            agent(&h, source).session_id.as_deref(),
+            Some(original_id.as_str())
+        );
+        let requests: Vec<_> = std::fs::read_to_string(h.dir.join("fake.log"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect();
+        let request = requests
+            .iter()
+            .find(|msg| msg["request"] == "thread/fork")
+            .unwrap();
+        assert_eq!(request["params"]["threadId"], original_id);
+        assert_eq!(request["params"]["lastTurnId"], first["turn"]);
+        assert_eq!(request["params"]["excludeTurns"], false);
+
+        let turns: Vec<_> = std::fs::read_to_string(h.dir.join("fake.log.turns"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect();
+        let prompts = |id: &str| {
+            turns
+                .iter()
+                .filter(|entry| entry["thread"] == id)
+                .map(|entry| {
+                    entry["turn"]["items"][0]["content"][0]["text"]
+                        .as_str()
+                        .unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(prompts(&original_id), ["first", "second", "original"]);
+        assert_eq!(prompts(copy_id), ["first", "branch"]);
+    }
+
+    #[test]
     fn a_codex_pane_writes_a_brief_too() {
         let mut h = harness("continue-codex", false);
         let pane = h.new_codex(None);

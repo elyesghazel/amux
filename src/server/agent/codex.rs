@@ -537,6 +537,11 @@ impl AgentPane {
     pub(super) fn codex_ingest(&mut self, message: Value) -> Vec<Value> {
         let method = str_at(&message, "method").map(str::to_owned);
         match (method, message.get("id").cloned()) {
+            (Some(method), Some(id)) if self.codex_fork.is_some() => {
+                self.codex_refuse(id, &method);
+                Vec::new()
+            }
+            (Some(_), None) if self.codex_fork.is_some() => Vec::new(),
             (Some(method), Some(id)) => self.codex_request(&method, id, &message["params"]),
             (Some(method), None) => self.codex_notification(&method, &message["params"]),
             (None, Some(id)) => self.codex_response(&id, &message),
