@@ -12,7 +12,8 @@ import { McpSettings } from "./mcp-settings";
 import { ProvidersSettings } from "./providers";
 import { RemoteSettings } from "./remote";
 import type { SetupStep } from "./setup";
-import { SETTINGS_SHORTCUT } from "./shortcuts";
+import type { Binding, Host } from "./keymap";
+import { ShortcutSettings } from "./shortcut-settings";
 import { desktopTray } from "./tray";
 import { TraySection } from "./tray-settings";
 import { Avatar } from "./sidebar";
@@ -232,6 +233,9 @@ export function Palette({ items, onClose }: { items: PaletteItem[]; onClose(): v
 
 interface SettingsProps {
   prefs: PrefsApi;
+  keyHost: Host;
+  keyMac: boolean;
+  bindings: readonly Binding[];
   request(req: Request): Promise<ReplyResult>;
   live: boolean;
   env: string;
@@ -258,14 +262,21 @@ const sections = [
   { id: "devices", name: "Devices", icon: "phone" },
   { id: "notifications", name: "Notifications", icon: "inbox" },
   { id: "tray", name: "Tray", icon: "monitor" },
-  { id: "shortcuts", name: "Shortcuts", icon: "keyboard" },
 ] as const;
 
-export function Settings({ prefs, request, live, env, notifications, onNotifications, section, openMemorySource, memorySourceTitle, onSetup, onSignIn, onClose }: SettingsProps) {
+export function Settings({
+  prefs, keyHost, keyMac, bindings, request, live, env, notifications, onNotifications,
+  section, openMemorySource, memorySourceTitle, onSetup, onSignIn, onClose,
+}: SettingsProps) {
   const first = useRef<HTMLButtonElement>(null);
+  const shortcutsTab = useRef<HTMLButtonElement>(null);
+  const [shortcuts, setShortcuts] = useState(section === "shortcuts");
   useEffect(() => {
-    first.current?.focus();
-    if (section) document.getElementById(`set-${section}`)?.scrollIntoView({ block: "start" });
+    if (section === "shortcuts") shortcutsTab.current?.focus();
+    else {
+      first.current?.focus();
+      if (section) document.getElementById(`set-${section}`)?.scrollIntoView({ block: "start" });
+    }
   }, [section]);
   return (
     <Dialog label="Settings" onClose={onClose} className="settings app-settings">
@@ -280,7 +291,24 @@ export function Settings({ prefs, request, live, env, notifications, onNotificat
             <Icon name="x" />
           </button>
         </div>
-        <div className="set-body">
+        <div className="segmented settings-tabs" role="group" aria-label="Settings tabs">
+          <button type="button" className="button" aria-pressed={!shortcuts} onClick={() => setShortcuts(false)}>General</button>
+          <button ref={shortcutsTab} type="button" className="button" aria-pressed={shortcuts} onClick={() => setShortcuts(true)}>Shortcuts</button>
+        </div>
+        {shortcuts && (
+          <div className="set-body set-shortcuts">
+            <div className="set-main">
+              <ShortcutSettings
+                bindings={bindings}
+                host={keyHost}
+                mac={keyMac}
+                overrides={prefs.shortcuts}
+                onChange={prefs.setShortcuts}
+              />
+            </div>
+          </div>
+        )}
+        <div className="set-body" hidden={shortcuts}>
           <nav className="set-nav" aria-label="Settings sections">
             {sections.filter((s) => s.id !== "tray" || desktopTray()).map((s) => (
               <button
@@ -379,11 +407,6 @@ export function Settings({ prefs, request, live, env, notifications, onNotificat
                 <TraySection env={env} />
               </>
             )}
-            <h3 id="set-shortcuts">Shortcuts</h3>
-        <p className="muted small">
-          <kbd>{SETTINGS_SHORTCUT}</kbd> opens Settings. Ctrl+K opens the palette, Ctrl+/ lists every shortcut.
-          Ctrl+= and Ctrl+- zoom, Ctrl+0 resets. The theme follows the system.
-        </p>
           </div>
         </div>
       </div>

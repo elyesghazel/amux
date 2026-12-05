@@ -1,5 +1,3 @@
-export const SETTINGS_SHORTCUT = "Ctrl+, / Cmd+,";
-
 type SettingsKeyEvent = Pick<KeyboardEvent,
   "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "isComposing" | "getModifierState"
 >;

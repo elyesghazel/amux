@@ -2,9 +2,15 @@
 // of the default keymap (#111).
 import { useEffect, useRef, useState } from "react";
 import { Dialog } from "./palette";
-import { FIXED_KEYS, KEYMAP, type Host, matchOffsets, shortcutLabel } from "./keymap";
+import { type Binding, type Host, fixedKeysFor, matchOffsets, shortcutLabel } from "./keymap";
 
-export function KeysOverlay({ host, mac, onClose }: { host: Host; mac: boolean; onClose(): void }) {
+export function KeysOverlay({ host, mac, bindings, onEdit, onClose }: {
+  host: Host;
+  mac: boolean;
+  bindings: readonly Binding[];
+  onEdit(): void;
+  onClose(): void;
+}) {
   const close = useRef<HTMLButtonElement>(null);
   useEffect(() => close.current?.focus(), []);
   const where = host === "desktop" ? "the desktop app" : host === "pwa" ? "the installed app" : "this browser tab";
@@ -21,22 +27,23 @@ export function KeysOverlay({ host, mac, onClose }: { host: Host; mac: boolean; 
       >
         <div className="keys-head">
           <h2>Keyboard shortcuts</h2>
-          <button ref={close} type="button" className="button small-btn" onClick={onClose}>
-            Close
-          </button>
+          <div className="shortcut-actions">
+            <button type="button" className="button small-btn" onClick={onEdit}>Edit shortcuts</button>
+            <button ref={close} type="button" className="button small-btn" onClick={onClose}>Close</button>
+          </div>
         </div>
-        <p className="muted small">Keys for {where}. The terminal keeps its own keys while it has focus, except Ctrl+K, Ctrl+, and this list.</p>
+        <p className="muted small">Keys for {where}.</p>
         <table className="keys-table">
           <tbody>
-            {KEYMAP.map((b) => (
+            {bindings.map((b) => (
               <tr key={b.action} data-action={b.action}>
                 <td>{b.label}</td>
                 <td>
-                  <kbd>{shortcutLabel(b.action, host, mac)}</kbd>
+                  <kbd>{shortcutLabel(b.action, host, mac, bindings)}</kbd>
                 </td>
               </tr>
             ))}
-            {FIXED_KEYS.map((k) => (
+            {fixedKeysFor(host, mac).map((k) => (
               <tr key={k.label}>
                 <td>{k.label}</td>
                 <td>

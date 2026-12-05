@@ -17,7 +17,7 @@ import { Overview } from "./overview";
 import { type ScheduleActions, Schedules } from "./schedules";
 import { Dialog, Palette, type PaletteItem, PauseAll, Settings } from "./palette";
 import { canOpenSettings } from "./shortcuts";
-import { type Action, type Hit, detectHost, detectMac, hitFor, matchKey, shortcutLabel, stepThread } from "./keymap";
+import { type Action, type Binding, type Hit, detectHost, detectMac, hitFor, keymapFor, matchKey, shortcutLabel, stepThread } from "./keymap";
 import { FindBar, KeysOverlay } from "./keys-overlay";
 import { ChatMove } from "./chat-move";
 import { SetupWizard, type SetupStep, setupDone } from "./setup";
@@ -199,6 +199,7 @@ const keyMac = detectMac();
 /** App keys run in capture phase, before xterm sees them. The keymap (#111)
  * comes first; zoom and the desktop's tab keys follow. */
 function useShortcuts(handlers: {
+  bindings: readonly Binding[];
   action(hit: Hit, event: KeyboardEvent): void;
   zoom(steps: number): void;
   zoomReset(): void;
@@ -209,13 +210,14 @@ function useShortcuts(handlers: {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const active = document.activeElement;
+      if (active?.hasAttribute("data-record-shortcut")) return;
       const hit = matchKey(event, {
         host: keyHost,
         mac: keyMac,
         terminal: !!active?.closest(".xterm"),
         field: !!active?.matches("input, textarea, select, [contenteditable]:not([contenteditable=false])"),
         modal: document.querySelector('[aria-modal="true"]') !== null,
-      });
+      }, ref.current.bindings);
       if (hit) {
         event.preventDefault();
         event.stopPropagation();
@@ -250,6 +252,7 @@ interface SessionProps {
 function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
   const phone = usePhone();
   const prefs = usePrefs();
+  const bindings = useMemo(() => keymapFor(prefs.shortcuts), [prefs.shortcuts]);
   const [phoneView, setPhoneView] = useState<PhoneView>(openHome ? "home" : "inbox");
   const [deskView, setDeskView] = useState<DeskView>(openHome ? "home" : "panes");
   const [schedules, setSchedules] = useState<ScheduleMeta[] | null>(null);
@@ -1223,6 +1226,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
   }
 
   useShortcuts({
+    bindings,
     desktop: (event) => {
       if (!window.__PERCH_DESKTOP__?.environments || !event.ctrlKey || event.metaKey ||
           event.getModifierState("AltGraph") || event.isComposing) return false;
@@ -1323,7 +1327,7 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
   const wsLabel = projects.flatMap((p) => p.workspaces).find((w) => w.ws.id === wsId)?.label;
 
   const defaultPreset = presets?.default ?? "shell";
-  const kb = (action: Action) => shortcutLabel(action, keyHost, keyMac);
+  const kb = (action: Action) => shortcutLabel(action, keyHost, keyMac, bindings);
   /** Keymap commands the palette has no other entry for (#111). */
   const keyItems: PaletteItem[] = [
     { id: "key-new-task", icon: "plus", group: "New", label: "New task", hint: "pick a folder or No folder", keys: kb("new-task"), opens: true, run: () => runKey(hitFor("new-task"), true) },
@@ -1551,7 +1555,18 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
   const dialogs = (
     <>
       {dialog === "palette" && <Palette items={paletteItems} onClose={() => setDialog(null)} />}
-      {dialog === "shortcuts" && <KeysOverlay host={keyHost} mac={keyMac} onClose={() => setDialog(null)} />}
+      {dialog === "shortcuts" && (
+        <KeysOverlay
+          host={keyHost}
+          mac={keyMac}
+          bindings={bindings}
+          onEdit={() => {
+            setSettingsAt("shortcuts");
+            setDialog("settings");
+          }}
+          onClose={() => setDialog(null)}
+        />
+      )}
       {movingChat !== null && chatsDir && (() => {
         const meta = panes.get(movingChat);
         if (!meta?.cwd) return null;
@@ -1639,6 +1654,9 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
       {dialog === "settings" && (
         <Settings
           prefs={prefs}
+          keyHost={keyHost}
+          keyMac={keyMac}
+          bindings={bindings}
           request={request}
           live={live}
           env={env}

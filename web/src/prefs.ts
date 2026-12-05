@@ -3,6 +3,7 @@
 // defaults apply then.
 
 import { useCallback, useEffect, useState } from "react";
+import { type KeyOverrides, readOverrides } from "./keymap";
 
 export type Density = "comfortable" | "compact";
 
@@ -12,6 +13,7 @@ export interface Prefs {
 }
 
 const KEY = "perch.prefs";
+const SHORTCUTS_KEY = "perch.shortcuts";
 const defaults: Prefs = { zoom: 1, density: "comfortable" };
 
 export const ZOOM_MIN = 0.7;
@@ -43,7 +45,17 @@ function save(prefs: Prefs) {
   }
 }
 
+function loadShortcuts(): KeyOverrides {
+  try {
+    return readOverrides(JSON.parse(localStorage.getItem(SHORTCUTS_KEY) ?? "null"));
+  } catch {
+    return {};
+  }
+}
+
 export interface PrefsApi extends Prefs {
+  shortcuts: KeyOverrides;
+  setShortcuts(shortcuts: KeyOverrides): void;
   zoomBy(steps: number): void;
   zoomReset(): void;
   setDensity(density: Density): void;
@@ -53,6 +65,24 @@ export interface PrefsApi extends Prefs {
  * own zoom keeps working on top. */
 export function usePrefs(): PrefsApi {
   const [prefs, setPrefs] = useState(load);
+  const [shortcuts, applyShortcuts] = useState(loadShortcuts);
+
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key === SHORTCUTS_KEY || event.key === null) applyShortcuts(loadShortcuts());
+    };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
+
+  const setShortcuts = useCallback((next: KeyOverrides) => {
+    applyShortcuts(next);
+    try {
+      localStorage.setItem(SHORTCUTS_KEY, JSON.stringify(next));
+    } catch {
+      // Keep using it for this page when storage is unavailable.
+    }
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -67,5 +97,5 @@ export function usePrefs(): PrefsApi {
   );
   const zoomReset = useCallback(() => setPrefs((p) => ({ ...p, zoom: 1 })), []);
   const setDensity = useCallback((density: Density) => setPrefs((p) => ({ ...p, density })), []);
-  return { ...prefs, zoomBy, zoomReset, setDensity };
+  return { ...prefs, zoomBy, zoomReset, setDensity, shortcuts, setShortcuts };
 }

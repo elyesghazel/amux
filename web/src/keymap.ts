@@ -1,6 +1,6 @@
 // The default keymap of the web and desktop clients (#111). One table lists
 // every app shortcut; the browser variants cover keys a browser tab never gets
-// (Ctrl+N, Ctrl+W, Ctrl+Shift+N/T, Ctrl+1..9). #87 builds rebinding on it.
+// (Ctrl+N, Ctrl+W, Ctrl+Shift+N/T, Ctrl+1..9).
 
 export type Action =
   | "new-task"
@@ -48,6 +48,8 @@ export interface Binding {
   inModal?: boolean;
 }
 
+export type KeyOverrides = Partial<Record<Action, Chord>>;
+
 const digit = (n: number): Chord => ({ mod: true, key: String(n) });
 
 export const KEYMAP: readonly Binding[] = [
@@ -88,12 +90,38 @@ export const KEYMAP: readonly Binding[] = [
   { action: "shortcuts", label: "Keyboard shortcuts", keys: { mod: true, key: "/" }, inTerminal: true, inModal: true },
 ];
 
-/** Keys handled by the composer and the agent view, listed in the overlay only. */
+/** Keys handled by the focused composer and agent view. */
 export const FIXED_KEYS: readonly { label: string; keys: string }[] = [
   { label: "Send", keys: "Enter / Ctrl+Enter" },
   { label: "Stop the running turn, close popovers", keys: "Esc" },
   { label: "Cycle permission mode", keys: "Shift+Tab" },
+  { label: "Dictation", keys: "Ctrl+Space" },
 ];
+
+export function fixedKeysFor(host: Host, mac: boolean): readonly { label: string; keys: string }[] {
+  return [
+    ...FIXED_KEYS,
+    { label: "Zoom in / out / reset", keys: mac ? "Cmd+= / Cmd+- / Cmd+0" : "Ctrl+= / Ctrl+- / Ctrl+0" },
+    ...(host === "desktop" ? [
+      { label: "Open the New tab", keys: "Ctrl+T" },
+      { label: "Next / previous workspace", keys: "Ctrl+Tab / Ctrl+Shift+Tab" },
+    ] : []),
+  ];
+}
+
+const WORKSPACE_KEYS = /^[1-9]$/;
+
+export function keymapFor(overrides: KeyOverrides): readonly Binding[] {
+  return KEYMAP.map((binding) => {
+    const keys = overrides[binding.action];
+    return keys ? { ...binding, keys, browser: undefined } : binding;
+  });
+}
+
+function sameChord(a: Chord, b: Chord): boolean {
+  return a.key === b.key && !!a.mod === !!b.mod && !!a.alt === !!b.alt &&
+    (a.key === "/" || !!a.shift === !!b.shift);
+}
 
 /** Keys a browser tab keeps for itself; the PWA window gets the rest. */
 function reserved(chord: Chord, host: Host): boolean {
@@ -102,7 +130,7 @@ function reserved(chord: Chord, host: Host): boolean {
   // Ctrl+1..9 are taken in a tab only.
   if (chord.key === "w") return true;
   if (host === "pwa") return false;
-  return chord.key === "n" || chord.key === "t" || /^[1-9]$/.test(chord.key);
+  return chord.key === "n" || chord.key === "t" || WORKSPACE_KEYS.test(chord.key);
 }
 
 /** The chords that trigger a binding where the client runs. */
@@ -135,8 +163,10 @@ const KEY_NAMES: Record<string, string> = {
 };
 
 /** The label of an action's chord here; workspaces read "Ctrl+1..9". */
-export function shortcutLabel(action: Action, host: Host, mac: boolean): string {
-  const binding = KEYMAP.find((b) => b.action === action);
+export function shortcutLabel(
+  action: Action, host: Host, mac: boolean, bindings: readonly Binding[] = KEYMAP,
+): string {
+  const binding = bindings.find((b) => b.action === action);
   if (!binding) return "";
   const label = chordLabel(shownChord(binding, host), mac);
   return action === "workspace" ? `${label}..9` : label;
@@ -168,15 +198,101 @@ export function eventKey(event: KeyEventLike): string {
   return CODE_KEYS[code] ?? key;
 }
 
-function matches(chord: Chord, event: KeyEventLike, key: string, mac: boolean): boolean {
+const HOSTS: readonly Host[] = ["browser", "pwa", "desktop"];
+const BINDABLE_KEY = /^(?:[a-z0-9/\\,]|arrowup|arrowdown)$/;
+
+function allowedChord(action: Action, chord: Chord): boolean {
+  return (chord.mod === true || chord.alt === true) && BINDABLE_KEY.test(chord.key) &&
+    (action !== "workspace" || chord.key === "1");
+}
+
+function builtInConflict(chord: Chord): string | null {
+  if (!chord.mod || chord.alt) return null;
+  if (reserved(chord, "browser") || chord.key === "q" ||
+      (!chord.shift && /^[dhloprstu]$/.test(chord.key)) ||
+      (chord.shift && /^[bcijnorst]$/.test(chord.key))) {
+    return "That shortcut is reserved by browsers or the desktop.";
+  }
+  if ((!chord.shift && /^[acvxyz0]$/.test(chord.key)) || (chord.shift && chord.key === "z")) {
+    return "That shortcut is used for editing or zoom.";
+  }
+  return null;
+}
+
+/** Record a portable chord using the same layout rules as dispatch. */
+export function chordFromEvent(event: KeyEventLike, mac: boolean): Chord | null {
+  if (event.isComposing || event.keyCode === 229 || event.getModifierState("AltGraph")) return null;
+  if (mac ? event.ctrlKey : event.metaKey) return null;
+  const key = eventKey(event);
+  const chord = {
+    key, mod: mac ? event.metaKey : event.ctrlKey, alt: event.altKey,
+    shift: key !== "/" && event.shiftKey,
+  };
+  return allowedChord("settings", chord) ? chord : null;
+}
+
+function conflictingBinding(binding: Binding, bindings: readonly Binding[]): Binding | undefined {
+  return bindings.find((other) =>
+    other.action !== binding.action && HOSTS.some((host) =>
+      chordsFor(binding, host).some((a) => chordsFor(other, host).some((b) => {
+        if (binding.action === "workspace" && WORKSPACE_KEYS.test(b.key)) return sameChord({ ...a, key: b.key }, b);
+        if (other.action === "workspace" && WORKSPACE_KEYS.test(a.key)) return sameChord(a, { ...b, key: a.key });
+        return sameChord(a, b);
+      })),
+    ),
+  );
+}
+
+type RebindResult = { overrides: KeyOverrides } | { error: string };
+
+/** A null chord restores the command's defaults, including its browser alternative. */
+export function rebind(overrides: KeyOverrides, action: Action, chord: Chord | null): RebindResult {
+  if (chord && !allowedChord(action, chord)) {
+    const error = action === "workspace"
+      ? "Use a shortcut ending in 1 for workspaces 1–9."
+      : "Choose a shortcut with Ctrl, Cmd, or Alt.";
+    return { error };
+  }
+
+  const next = { ...overrides };
+  if (chord) next[action] = chord;
+  else delete next[action];
+  const bindings = keymapFor(next);
+  const binding = bindings.find((entry) => entry.action === action);
+  if (!binding) return { error: "Unknown command." };
+  const conflict = conflictingBinding(binding, bindings);
+  if (conflict) return { error: `Already used by ${conflict.label}.` };
+  const error = chord && builtInConflict(chord);
+  return error ? { error } : { overrides: next };
+}
+
+/** Old, malformed or conflicting preferences must leave a usable keymap. */
+export function readOverrides(value: unknown): KeyOverrides {
+  const overrides: KeyOverrides = {};
+  if (!value || typeof value !== "object") return overrides;
+  const stored = value as Record<string, unknown>;
+  for (const { action } of KEYMAP) {
+    const raw = stored[action];
+    if (!raw || typeof raw !== "object") continue;
+    const { key, mod, alt, shift } = raw as Partial<Chord>;
+    if (typeof key !== "string") continue;
+    const chord = { key, mod: mod === true, alt: alt === true, shift: key !== "/" && shift === true };
+    if (allowedChord(action, chord) && !builtInConflict(chord)) overrides[action] = chord;
+  }
+  const bindings = keymapFor(overrides);
+  return bindings.some((binding) => conflictingBinding(binding, bindings)) ? {} : overrides;
+}
+
+function matches(
+  chord: Chord, event: KeyEventLike, key: string, mac: boolean, action: Action,
+): boolean {
   const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   const noMod = !event.ctrlKey && !event.metaKey;
   if (chord.mod ? !mod : !noMod) return false;
   if (!!chord.alt !== event.altKey) return false;
   // "/" is a shifted key on many layouts (German: Shift+7): ignore Shift there.
   if (chord.key !== "/" && !!chord.shift !== event.shiftKey) return false;
-  // The workspace chord stands for all of 1..9.
-  if (chord.key === "1") return /^[1-9]$/.test(key);
+  if (action === "workspace") return WORKSPACE_KEYS.test(key);
   return chord.key === key;
 }
 
@@ -200,17 +316,17 @@ export interface KeyContext {
 }
 
 /** The app shortcut an event triggers, or null. Never during IME input. */
-export function matchKey(event: KeyEventLike, ctx: KeyContext): Hit | null {
+export function matchKey(event: KeyEventLike, ctx: KeyContext, bindings: readonly Binding[] = KEYMAP): Hit | null {
   if (event.isComposing || event.keyCode === 229) return null;
   if (event.getModifierState("AltGraph")) return null;
   if (!event.ctrlKey && !event.metaKey && !event.altKey) return null;
   const key = eventKey(event);
-  for (const binding of KEYMAP) {
+  for (const binding of bindings) {
     if (ctx.terminal && !binding.inTerminal) continue;
     if (ctx.modal && !binding.inModal) continue;
     for (const chord of chordsFor(binding, ctx.host)) {
       if (ctx.mac && ctx.field && chord.alt && !chord.mod) continue;
-      if (!matches(chord, event, key, ctx.mac)) continue;
+      if (!matches(chord, event, key, ctx.mac, binding.action)) continue;
       return binding.action === "workspace" ? { action: "workspace", index: Number(key), binding } : { action: binding.action, binding };
     }
   }

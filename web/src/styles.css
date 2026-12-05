@@ -7158,3 +7158,63 @@ input[type="radio"] {
 .body.side-hidden > .sidebar {
   display: none;
 }
+
+.settings-tabs {
+  flex: none;
+  align-self: flex-start;
+  margin-top: 0.5rem;
+}
+.settings-tabs button[aria-pressed="true"] {
+  background: var(--hover);
+  color: var(--text);
+}
+.set-body[hidden] {
+  display: none;
+}
+.set-body.set-shortcuts {
+  grid-template-columns: minmax(0, 1fr);
+}
+.shortcut-settings {
+  padding-inline-end: 0.25rem;
+}
+.shortcut-heading,
+.shortcut-row,
+.shortcut-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.shortcut-heading,
+.shortcut-row {
+  justify-content: space-between;
+}
+.shortcut-actions {
+  flex: none;
+}
+.shortcut-list {
+  margin: 0.5rem 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+.shortcut-list > li {
+  padding: 0.25rem 0;
+  border-top: 1px solid var(--line);
+}
+.shortcut-list .button {
+  min-height: 2rem;
+  white-space: nowrap;
+}
+.shortcut-row > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.shortcut-error {
+  margin: 0.25rem 0;
+  color: var(--bad);
+  text-align: end;
+}
+@media (pointer: coarse) {
+  .shortcut-list .button {
+    min-height: 2.75rem;
+  }
+}

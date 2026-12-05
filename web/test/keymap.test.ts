@@ -4,8 +4,12 @@ import {
   KEYMAP,
   type KeyContext,
   type KeyEventLike,
+  chordFromEvent,
   chordsFor,
+  keymapFor,
   matchKey,
+  readOverrides,
+  rebind,
   shortcutLabel,
   stepThread,
 } from "../src/keymap.ts";
@@ -170,4 +174,69 @@ test("on macOS Option-only chords stay with a text field", () => {
   // Cmd chords and other platforms still work there.
   assert.equal(matchKey(ev("k", { metaKey: true }), macField)?.action, "palette");
   assert.equal(matchKey(ev("n", { altKey: true }), { ...browser, field: true })?.action, "new-task");
+});
+
+test("a custom chord replaces both default chords and updates the label on all hosts", () => {
+  const result = rebind({}, "new-task", { alt: true, shift: true, key: "g" });
+  assert.ok("overrides" in result);
+  const bindings = keymapFor(result.overrides);
+
+  for (const ctx of [desktop, browser, pwa]) {
+    const rebound = ev("G", { altKey: true, shiftKey: true });
+    assert.equal(matchKey(rebound, ctx, bindings)?.action, "new-task");
+    assert.equal(matchKey(rebound, { ...ctx, terminal: true }, bindings), null);
+    assert.equal(matchKey(rebound, { ...ctx, modal: true }, bindings), null);
+    assert.equal(matchKey(ev("n", { ctrlKey: true }), ctx, bindings), null);
+    assert.equal(matchKey(ev("n", { altKey: true }), ctx, bindings), null);
+    assert.equal(shortcutLabel("new-task", ctx.host, ctx.mac, bindings), "Alt+Shift+G");
+  }
+
+  const reset = rebind(result.overrides, "new-task", null);
+  assert.deepEqual(reset, { overrides: {} });
+});
+
+test("rebinding flags workspace ranges, slash shift variants and browser fallback collisions", () => {
+  assert.deepEqual(rebind({}, "find", { alt: true, key: "7" }), { error: "Already used by Workspace 1-9." });
+  assert.deepEqual(rebind({}, "find", { mod: true, shift: true, key: "/" }), {
+    error: "Already used by Keyboard shortcuts.",
+  });
+  assert.deepEqual(rebind({}, "find", { alt: true, key: "n" }), { error: "Already used by New task." });
+  assert.ok("error" in rebind({}, "find", { mod: true, key: "0" }), "zoom reset must stay available");
+  assert.ok("error" in rebind({}, "find", { mod: true, key: "t" }), "desktop and browser tab keys must stay available");
+});
+
+test("a workspace rebind switches the entire range and a custom 1 on its own stays a single key", () => {
+  const map = keymapFor({ workspace: { alt: true, shift: true, key: "1" }, find: { alt: true, key: "1" } });
+  assert.equal(matchKey(ev("1", { altKey: true }), browser, map)?.action, "find");
+  assert.equal(matchKey(ev("2", { altKey: true }), browser, map), null);
+  assert.equal(matchKey(ev("2", { altKey: true, shiftKey: true }), browser, map)?.index, 2);
+  assert.ok("error" in rebind({}, "workspace", { alt: true, key: "5" }));
+});
+
+test("resetting a single command reports a conflict when its default has been reused", () => {
+  const overrides = readOverrides({ find: { alt: true, key: "g" }, inbox: { mod: true, key: "f" } });
+  assert.equal(Object.keys(overrides).length, 2);
+  assert.deepEqual(rebind(overrides, "find", null), { error: "Already used by Inbox." });
+});
+
+test("stored overrides are revalidated and corrupt or conflicting shortcuts leave usable defaults", () => {
+  assert.deepEqual(readOverrides(null), {});
+  assert.deepEqual(readOverrides({ find: { alt: "true", key: "g" }, unknown: { mod: true, key: "g" } }), {});
+  assert.deepEqual(readOverrides({ new: { alt: true, key: "g" }, find: { alt: true, key: "7" } }), {});
+  assert.deepEqual(readOverrides({ find: { alt: true, key: "g" } }), {
+    find: { alt: true, key: "g", mod: false, shift: false },
+  });
+});
+
+test("the recorder normalizes physical keys and rejects IME, AltGr and extra Ctrl/Cmd", () => {
+  assert.deepEqual(chordFromEvent(ev("˜", { altKey: true, metaKey: true, code: "KeyN" }), true), {
+    key: "n", mod: true, alt: true, shift: false,
+  });
+  assert.deepEqual(chordFromEvent(ev("/", { ctrlKey: true, shiftKey: true, code: "Digit7" }), false), {
+    key: "/", mod: true, alt: false, shift: false,
+  });
+  assert.equal(chordFromEvent(ev("g", { ctrlKey: true, isComposing: true }), false), null);
+  assert.equal(chordFromEvent(ev("g", { ctrlKey: true, altKey: true, getModifierState: () => true }), false), null);
+  assert.equal(chordFromEvent(ev("g", { altKey: true, ctrlKey: true, metaKey: true }), true), null);
+  assert.equal(chordFromEvent(ev("g", { shiftKey: true }), false), null);
 });
