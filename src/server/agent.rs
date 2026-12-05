@@ -418,6 +418,12 @@ pub struct AutoResumed {
     pub resume_at: u64,
 }
 
+#[derive(serde::Deserialize)]
+pub(super) struct CodexForkPoint {
+    pub thread: String,
+    pub turn: String,
+}
+
 pub struct AgentPane {
     /// Stable id: event cursors and the store are keyed by it, not the pane.
     pub id: String,
@@ -440,6 +446,8 @@ pub struct AgentPane {
     stderr: Arc<Mutex<VecDeque<u8>>>,
     /// The `codex app-server` session state; None for Claude.
     codex: Option<codex::Codex>,
+    /// Native history to copy before the new pane can send prompts.
+    pub(super) codex_fork: Option<CodexForkPoint>,
     /// The ACP session state; None for other providers.
     acp: Option<acp::Acp>,
     /// The preset the current provider runs from (the pane's label at first).
@@ -530,6 +538,7 @@ impl AgentPane {
             next_number: 1,
             stderr: Arc::default(),
             codex: None,
+            codex_fork: None,
             acp: None,
             preset: String::new(),
             parked: Vec::new(),

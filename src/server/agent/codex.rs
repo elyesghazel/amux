@@ -51,9 +51,7 @@ const OPT_OUT: &[&str] = &[
 /// What one of perch's own requests to the app-server was for.
 enum Call {
     Initialize,
-    Thread {
-        resume: bool,
-    },
+    Thread(ThreadOpen),
     Turn,
     /// The steered prompt goes back to the queue if Codex refuses it.
     Steer(crate::proto::QueuedPrompt),
@@ -61,6 +59,12 @@ enum Call {
     Config,
     Limits,
     ResetCredit,
+}
+
+enum ThreadOpen {
+    Start,
+    Resume,
+    Fork,
 }
 
 /// The state of one app-server process.
@@ -320,7 +324,7 @@ impl AgentPane {
         (approval, sandbox)
     }
 
-    /// The settings every thread starts or resumes with.
+    /// The settings for opening any thread.
     fn codex_thread_params(&mut self) -> Value {
         let (approval, sandbox) = self.codex_policy();
         self.codex().sent = Some((approval, sandbox));
@@ -340,13 +344,25 @@ impl AgentPane {
 
     fn codex_open_thread(&mut self) -> Result<(), String> {
         let mut params = self.codex_thread_params();
+        if let Some(point) = &self.codex_fork {
+            if self.session_id.is_some()
+                || !valid_session_id(&point.thread)
+                || !valid_session_id(&point.turn)
+            {
+                return Err("invalid Codex fork point".into());
+            }
+            params["threadId"] = point.thread.clone().into();
+            params["lastTurnId"] = point.turn.clone().into();
+            params["excludeTurns"] = false.into();
+            return self.codex_call(Call::Thread(ThreadOpen::Fork), "thread/fork", params);
+        }
         match self.session_id.clone().filter(|s| valid_session_id(s)) {
             Some(thread) => {
                 params["threadId"] = thread.into();
                 params["excludeTurns"] = true.into();
-                self.codex_call(Call::Thread { resume: true }, "thread/resume", params)
+                self.codex_call(Call::Thread(ThreadOpen::Resume), "thread/resume", params)
             }
-            None => self.codex_call(Call::Thread { resume: false }, "thread/start", params),
+            None => self.codex_call(Call::Thread(ThreadOpen::Start), "thread/start", params),
         }
     }
 
@@ -542,20 +558,39 @@ impl AgentPane {
             (Call::Initialize, None) => {
                 let _ = self.send(&json!({"method": "initialized"}));
                 if let Err(e) = self.codex_open_thread() {
-                    out.push(notice("error", &e));
+                    if self.codex_fork.is_some() {
+                        self.codex_abort(&e, &mut out);
+                    } else {
+                        out.push(notice("error", &e));
+                    }
                 }
             }
             (Call::Initialize, Some(e)) => {
-                out.push(notice("error", &format!("Codex refused to start: {e}")));
+                let why = format!("Codex refused to start: {e}");
+                if self.codex_fork.is_some() {
+                    self.codex_abort(&why, &mut out);
+                } else {
+                    out.push(notice("error", &why));
+                }
             }
-            (call @ Call::Thread { .. }, None) => {
+            (Call::Thread(open), None) => {
                 if let Some(why) = self.codex_thread_mismatch(result) {
                     self.codex_abort(&why, &mut out);
                     return out;
                 }
+                if matches!(open, ThreadOpen::Fork) {
+                    if !self.codex_fork_matches(result) {
+                        self.codex_abort(
+                            "Codex could not confirm the requested fork. Upgrade Codex and try again.",
+                            &mut out,
+                        );
+                        return out;
+                    }
+                    self.codex_fork = None;
+                }
                 let thread = &result["thread"];
-                // A new thread (not a resumed one) starts with an empty context.
-                if matches!(call, Call::Thread { resume: false }) {
+                // A new thread starts with an empty context.
+                if matches!(open, ThreadOpen::Start) {
                     self.meters.new_session();
                     // An old Codex thread's plan is not this one's; one a
                     // handoff brought from another provider stays (#46).
@@ -597,7 +632,7 @@ impl AgentPane {
                 }
                 self.codex_next_prompt(&mut out);
             }
-            (Call::Thread { resume: true }, Some(e)) => {
+            (Call::Thread(ThreadOpen::Resume), Some(e)) => {
                 let old = self.session_id.take().unwrap_or_default();
                 out.push(notice(
                     "warn",
@@ -616,7 +651,10 @@ impl AgentPane {
                     out.push(notice("error", &e));
                 }
             }
-            (Call::Thread { resume: false }, Some(e)) => {
+            (Call::Thread(ThreadOpen::Fork), Some(e)) => {
+                self.codex_abort(&format!("Codex could not fork the thread: {e}"), &mut out);
+            }
+            (Call::Thread(ThreadOpen::Start), Some(e)) => {
                 self.busy = false;
                 self.codex().queued.clear();
                 out.push(notice(
@@ -799,7 +837,34 @@ impl AgentPane {
         self.meters.compacted(None, pre, post)
     }
 
-    /// Why a thread/start or thread/resume answer can't be used: Codex runs
+    /// Older providers may ignore lastTurnId. Verify the boundary and the
+    /// new thread before accepting a session ID or sending any queued input.
+    fn codex_fork_matches(&self, result: &Value) -> bool {
+        let Some(point) = &self.codex_fork else {
+            return false;
+        };
+        let thread = &result["thread"];
+        let last = thread["turns"].as_array().and_then(|turns| turns.last());
+        str_at(thread, "id").is_some_and(|id| valid_session_id(id) && id != point.thread)
+            && str_at(thread, "forkedFromId") == Some(point.thread.as_str())
+            && str_at(result, "cwd").is_some_and(|cwd| {
+                self.spec.workdir().is_some_and(|expected| {
+                    let actual = Path::new(cwd);
+                    actual == expected
+                        || actual.canonicalize().is_ok_and(|actual| {
+                            expected
+                                .canonicalize()
+                                .is_ok_and(|expected| expected == actual)
+                        })
+                })
+            })
+            && last.is_some_and(|last| {
+                str_at(last, "id") == Some(point.turn.as_str())
+                    && str_at(last, "status") == Some("completed")
+            })
+    }
+
+    /// Why an answer opening a thread can't be used: Codex runs
     /// the thread with another approval policy, sandbox or reviewer than
     /// perch sent (or one perch never sends).
     fn codex_thread_mismatch(&mut self, result: &Value) -> Option<String> {
@@ -1350,6 +1415,66 @@ mod tests {
                     .ingest(turn_completed("thread_1", "turn_1"))
                     .is_empty()
             );
+        }
+    }
+
+    #[test]
+    fn forks_only_open_after_the_provider_confirms_the_requested_history() {
+        let cwd = std::env::current_dir().unwrap();
+        let reply = json!({
+            "thread": {
+                "id": "copy",
+                "forkedFromId": "source",
+                "turns": [{"id": "selected", "status": "completed"}],
+            },
+            "cwd": cwd,
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "user",
+            "sandbox": {"type": "workspaceWrite"},
+        });
+
+        for (path, bad) in [
+            (Some("/thread/id"), json!("source")),
+            (Some("/thread/forkedFromId"), json!(null)),
+            (
+                Some("/thread/turns"),
+                json!([{"id": "selected", "status": "completed"}, {"id": "later"}]),
+            ),
+            (Some("/thread/turns"), json!([])),
+            (Some("/thread/turns/0/status"), json!("inProgress")),
+            (Some("/sandbox/type"), json!("dangerFullAccess")),
+            (Some("/cwd"), json!("/")),
+            (None, Value::Null),
+        ] {
+            let mut agent = agent();
+            agent.spec.cwd = Some(cwd.clone());
+            agent.codex_fork = Some(crate::server::agent::CodexForkPoint {
+                thread: "source".into(),
+                turn: "selected".into(),
+            });
+            agent.codex().sent = Some(("on-request", "workspace-write"));
+            agent
+                .codex()
+                .calls
+                .insert("fork".into(), Call::Thread(ThreadOpen::Fork));
+            let mut result = reply.clone();
+            if let Some(path) = path {
+                *result.pointer_mut(path).unwrap() = bad;
+                agent.codex().queued.push_back("replacement".into());
+            }
+
+            let events = agent.ingest(json!({"id": "fork", "result": result}));
+            assert_eq!(agent.codex_ready(), path.is_none(), "{path:?}");
+            assert!(agent.codex().queued.is_empty(), "{path:?}");
+            if path.is_none() {
+                assert!(agent.codex_fork.is_none());
+                assert_eq!(agent.session_id.as_deref(), Some("copy"));
+                assert_eq!(events[0]["kind"], "session");
+            } else {
+                assert!(agent.codex_fork.is_some());
+                assert!(agent.session_id.is_none());
+                assert_eq!(events[0]["level"], "error");
+            }
         }
     }
 
