@@ -267,7 +267,6 @@ impl AgentPane {
     }
 
     /// The running Codex turn's id, once known.
-    #[cfg(test)]
     pub fn codex_running_turn(&self) -> Option<&str> {
         self.codex.as_ref().and_then(|c| c.turn_id.as_deref())
     }
@@ -968,13 +967,30 @@ impl AgentPane {
                 }
             }
             "turn/completed" => {
+                let turn = &params["turn"];
+                // Forks need native identifiers from the same provider leg as
+                // the selected reply, even after a handoff or daemon restart.
+                let fork_point = match (
+                    self.session_id.as_deref(),
+                    str_at(params, "threadId"),
+                    str_at(turn, "id"),
+                ) {
+                    (Some(session), Some(thread), Some(id))
+                        if session == thread
+                            && valid_session_id(id)
+                            && str_at(turn, "status") == Some("completed")
+                            && self.codex_running_turn() == Some(id) =>
+                    {
+                        Some(json!({ "thread": thread, "turn": id }))
+                    }
+                    _ => None,
+                };
                 self.busy = false;
                 let codex = self.codex();
                 codex.turn_id = None;
                 codex.turn_active = false;
                 codex.interrupt_wanted = false;
                 codex.changes.clear();
-                let turn = &params["turn"];
                 let status = str_at(turn, "status").unwrap_or("completed");
                 let error = &turn["error"];
                 let mut event = json!({
@@ -989,6 +1005,9 @@ impl AgentPane {
                 let info = error.get("codexErrorInfo").filter(|v| !v.is_null());
                 if let Some(info) = info {
                     event["error_info"] = clip_json(info, 1024);
+                }
+                if let Some(point) = fork_point {
+                    event["codex_turn"] = point;
                 }
                 out.push(event);
                 // The plan's usage limit (`CodexErrorInfo::usageLimitExceeded`
@@ -1277,6 +1296,31 @@ mod tests {
         let mut a = AgentPane::new("c".into(), spec());
         a.codex = Some(Codex::default());
         a
+    }
+
+    #[test]
+    fn completed_turn_records_a_fork_point_only_for_the_active_thread_and_turn() {
+        for (thread, turn, status, expected) in [
+            ("thread_1", "turn_1", "completed", true),
+            ("thread_2", "turn_1", "completed", false),
+            ("thread_1", "turn_2", "completed", false),
+            ("thread_1", "turn_1", "interrupted", false),
+            ("thread_1", "turn_1", "failed", false),
+        ] {
+            let mut agent = agent();
+            agent.session_id = Some("thread_1".into());
+            agent.ingest(json!({
+                "method": "turn/started",
+                "params": {"threadId": "thread_1", "turn": {"id": "turn_1"}},
+            }));
+            let events = agent.ingest(json!({
+                "method": "turn/completed",
+                "params": {"threadId": thread, "turn": {"id": turn, "status": status}},
+            }));
+            assert_eq!(events[0]["kind"], "turn_end");
+            let point = expected.then(|| json!({"thread": "thread_1", "turn": "turn_1"}));
+            assert_eq!(events[0].get("codex_turn"), point.as_ref());
+        }
     }
 
     #[test]
