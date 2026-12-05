@@ -7159,21 +7159,6 @@ input[type="radio"] {
   display: none;
 }
 
-.settings-tabs {
-  flex: none;
-  align-self: flex-start;
-  margin-top: 0.5rem;
-}
-.settings-tabs button[aria-pressed="true"] {
-  background: var(--hover);
-  color: var(--text);
-}
-.set-body[hidden] {
-  display: none;
-}
-.set-body.set-shortcuts {
-  grid-template-columns: minmax(0, 1fr);
-}
 .shortcut-settings {
   padding-inline-end: 0.25rem;
 }

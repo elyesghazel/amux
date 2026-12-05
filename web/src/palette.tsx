@@ -262,6 +262,7 @@ const sections = [
   { id: "devices", name: "Devices", icon: "phone" },
   { id: "notifications", name: "Notifications", icon: "inbox" },
   { id: "tray", name: "Tray", icon: "monitor" },
+  { id: "shortcuts", name: "Shortcuts", icon: "keyboard" },
 ] as const;
 
 export function Settings({
@@ -269,14 +270,9 @@ export function Settings({
   section, openMemorySource, memorySourceTitle, onSetup, onSignIn, onClose,
 }: SettingsProps) {
   const first = useRef<HTMLButtonElement>(null);
-  const shortcutsTab = useRef<HTMLButtonElement>(null);
-  const [shortcuts, setShortcuts] = useState(section === "shortcuts");
   useEffect(() => {
-    if (section === "shortcuts") shortcutsTab.current?.focus();
-    else {
-      first.current?.focus();
-      if (section) document.getElementById(`set-${section}`)?.scrollIntoView({ block: "start" });
-    }
+    first.current?.focus();
+    if (section) document.getElementById(`set-${section}`)?.scrollIntoView({ block: "start" });
   }, [section]);
   return (
     <Dialog label="Settings" onClose={onClose} className="settings app-settings">
@@ -291,24 +287,7 @@ export function Settings({
             <Icon name="x" />
           </button>
         </div>
-        <div className="segmented settings-tabs" role="group" aria-label="Settings tabs">
-          <button type="button" className="button" aria-pressed={!shortcuts} onClick={() => setShortcuts(false)}>General</button>
-          <button ref={shortcutsTab} type="button" className="button" aria-pressed={shortcuts} onClick={() => setShortcuts(true)}>Shortcuts</button>
-        </div>
-        {shortcuts && (
-          <div className="set-body set-shortcuts">
-            <div className="set-main">
-              <ShortcutSettings
-                bindings={bindings}
-                host={keyHost}
-                mac={keyMac}
-                overrides={prefs.shortcuts}
-                onChange={prefs.setShortcuts}
-              />
-            </div>
-          </div>
-        )}
-        <div className="set-body" hidden={shortcuts}>
+        <div className="set-body">
           <nav className="set-nav" aria-label="Settings sections">
             {sections.filter((s) => s.id !== "tray" || desktopTray()).map((s) => (
               <button
@@ -407,6 +386,13 @@ export function Settings({
                 <TraySection env={env} />
               </>
             )}
+            <ShortcutSettings
+              bindings={bindings}
+              host={keyHost}
+              mac={keyMac}
+              overrides={prefs.shortcuts}
+              onChange={prefs.setShortcuts}
+            />
           </div>
         </div>
       </div>
