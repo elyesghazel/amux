@@ -493,6 +493,24 @@ impl AgentPane {
         out.push(notice("error", why));
     }
 
+    pub(in crate::server) fn codex_fork_saved(&mut self, saved: bool, out: &mut Vec<Value>) {
+        if saved {
+            self.codex_fork = None;
+            self.strict_codex_resume = true;
+            self.codex().ready = true;
+            self.codex_read_config();
+            self.ask_usage(true);
+            self.codex_next_prompt(out);
+        } else {
+            self.session_id = None;
+            out.retain(|event| event["kind"] != "session");
+            self.codex_abort(
+                "Could not save the verified Codex fork; no prompt was sent.",
+                out,
+            );
+        }
+    }
+
     /// Answer approval `request_id` with the decision `response` (Claude's
     /// shape, see `AgentPane::respond`) as Codex's own value. Codex takes no
     /// reason with a decline; the `decision` event keeps it.
@@ -591,9 +609,18 @@ impl AgentPane {
                         );
                         return out;
                     }
-                    self.codex_fork = None;
                 }
                 let thread = &result["thread"];
+                if matches!(open, ThreadOpen::Resume)
+                    && self.strict_codex_resume
+                    && str_at(thread, "id") != self.session_id.as_deref()
+                {
+                    self.codex_abort(
+                        "Codex resumed a different thread; no prompt was sent.",
+                        &mut out,
+                    );
+                    return out;
+                }
                 // A new thread starts with an empty context.
                 if matches!(open, ThreadOpen::Start) {
                     self.meters.new_session();
@@ -620,6 +647,11 @@ impl AgentPane {
                     "session_id": self.session_id,
                     "model": self.model,
                 }));
+                if matches!(open, ThreadOpen::Fork) {
+                    // The actor must save the verified session ID before
+                    // this process can dispatch the replacement or follow-ups.
+                    return out;
+                }
                 self.codex().ready = true;
                 self.codex_read_config();
                 self.ask_usage(true);
@@ -636,6 +668,9 @@ impl AgentPane {
                     ));
                 }
                 self.codex_next_prompt(&mut out);
+            }
+            (Call::Thread(ThreadOpen::Resume), Some(e)) if self.strict_codex_resume => {
+                self.codex_abort(&format!("Codex could not resume the fork: {e}"), &mut out);
             }
             (Call::Thread(ThreadOpen::Resume), Some(e)) => {
                 let old = self.session_id.take().unwrap_or_default();
@@ -1468,8 +1503,13 @@ mod tests {
                 agent.codex().queued.push_back("replacement".into());
             }
 
-            let events = agent.ingest(json!({"id": "fork", "result": result}));
-            assert_eq!(agent.codex_ready(), path.is_none(), "{path:?}");
+            let mut events = agent.ingest(json!({"id": "fork", "result": result}));
+            assert!(!agent.codex_ready(), "{path:?}");
+            if path.is_none() {
+                assert!(agent.codex_fork.is_some());
+                agent.codex_fork_saved(true, &mut events);
+                assert!(agent.codex_ready());
+            }
             assert!(agent.codex().queued.is_empty(), "{path:?}");
             if path.is_none() {
                 assert!(agent.codex_fork.is_none());

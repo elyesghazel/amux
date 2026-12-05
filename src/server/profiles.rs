@@ -328,8 +328,14 @@ impl Server {
         agent.preset = preset.clone();
         agent.profile = Some(binding);
         agent.profile_meta = Some(meta.clone());
-        let pane =
-            self.spawn_structured_agent(&preset, agent, size, Some(thread), Some(&profile))?;
+        let pane = self.spawn_structured_agent(
+            &preset,
+            agent,
+            size,
+            Some(thread),
+            Some(&profile),
+            Vec::new(),
+        )?;
         self.place_profile(wi, thread, pane);
         Ok(pane)
     }

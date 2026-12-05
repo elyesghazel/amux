@@ -15,7 +15,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 
-use super::agent::AgentSpec;
+use super::agent::{AgentPane, AgentSpec, valid_session_id};
 
 /// Events kept per agent; older ones are pruned.
 pub(super) const KEEP_EVENTS: u64 = 50_000;
@@ -89,7 +89,8 @@ const BUSY: std::time::Duration = std::time::Duration::from_secs(5);
 /// (#31), 4 the schedules (#26), 5 the search index (#29), 6 `agents.meters`
 /// (#45), 7 `agents.links` (#57), 8 `agents.profile` (#34), 9 `agents.plan`
 /// (#46), 10 `agents.queue` (#80), 11 the history export feed (#114).
-const VERSION: i64 = 11;
+/// Version 12 adds the native Codex fork boundary (#81).
+const VERSION: i64 = 12;
 /// Pre-profile daemons reject this provider instead of resuming the session
 /// with the ordinary Claude preset. Current readers require its binding.
 const PROFILE_PROVIDER: &str = "claude-profile";
@@ -101,6 +102,7 @@ pub struct StoredAgent {
     pub spec: AgentSpec,
     pub session_id: Option<String>,
     pub last_id: u64,
+    pub codex_fork: Option<String>,
     /// Requests that were open: nobody can answer them any more.
     pub pending: Vec<String>,
     /// The current preset and the parked providers after a handoff (#55), as JSON.
@@ -254,8 +256,19 @@ impl Store {
         if version < 5 {
             super::search::migrate(&mut db).context("building the search index")?;
         }
-        if version < VERSION {
+        if version < 11 {
             super::history::migrate(&mut db).context("building the history export feed")?;
+        }
+        if version < VERSION {
+            let tx = db.transaction()?;
+            let has_fork = tx
+                .prepare("SELECT 1 FROM pragma_table_info('agents') WHERE name = 'codex_fork'")?
+                .exists([])?;
+            if !has_fork {
+                tx.execute_batch("ALTER TABLE agents ADD COLUMN codex_fork TEXT;")?;
+            }
+            tx.pragma_update(None, "user_version", VERSION)?;
+            tx.commit().context("upgrading the agent store")?;
         }
         let store = Self {
             db,
@@ -318,8 +331,56 @@ impl Store {
         )
     }
 
+    /// Save a fork boundary and the display transcript together. A restart
+    /// either sees both or sees no fork pane to resume.
+    pub(super) fn add_codex_fork(
+        &mut self,
+        agent: &AgentPane,
+        label: &str,
+        created_ms: u64,
+        rows: &[Row<'_>],
+    ) -> bool {
+        let Some(point) = agent.codex_fork.as_ref() else {
+            return false;
+        };
+        let Ok(point) = serde_json::to_string(point) else {
+            return false;
+        };
+        let result = (|| {
+            let tx = self.db.unchecked_transaction()?;
+            if tx
+                .prepare("SELECT 1 FROM agents WHERE id = ?1")?
+                .exists([&agent.id])?
+            {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            self.insert_agent(&agent.id, label, &agent.spec, None, created_ms)?;
+            tx.execute(
+                "UPDATE agents SET codex_fork = ?2 WHERE id = ?1",
+                params![agent.id, point],
+            )?;
+            Self::insert_rows(&tx, &agent.id, rows)?;
+            tx.commit()
+        })();
+        self.check("saving the fork history", result).is_some()
+    }
+
+    /// The provider has verified its fork. Persist its ID before dispatching
+    /// any queued text. The anchor stays as a marker for strict resumption.
+    pub(super) fn finish_codex_fork(&mut self, agent: &str, session: &str) -> bool {
+        if !valid_session_id(session) {
+            return false;
+        }
+        let result = self.db.execute(
+            "UPDATE agents SET session_id = ?2
+             WHERE id = ?1 AND session_id IS NULL AND codex_fork IS NOT NULL AND closed_ms IS NULL",
+            params![agent, session],
+        );
+        self.check("saving the verified fork session", result) == Some(1)
+    }
+
     pub fn set_session(&mut self, agent: &str, session: Option<&str>) {
-        let session = session.filter(|s| super::agent::valid_session_id(s));
+        let session = session.filter(|s| valid_session_id(s));
         let result = self.db.execute(
             "UPDATE agents SET session_id = ?2 WHERE id = ?1",
             params![agent, session],
@@ -361,7 +422,7 @@ impl Store {
         legs: &str,
     ) {
         let program = serde_json::to_string(&spec.program).unwrap_or_else(|_| "[]".into());
-        let session = session.filter(|s| super::agent::valid_session_id(s));
+        let session = session.filter(|s| valid_session_id(s));
         let result = self.db.execute(
             "UPDATE agents SET provider = ?2, program = ?3, model = ?4, permission_mode = ?5,
                  session_id = ?6, legs = ?7, parked_limit = NULL WHERE id = ?1",
@@ -456,18 +517,7 @@ impl Store {
         let result = (|| {
             let tx = self.db.transaction()?;
             {
-                let mut insert = tx.prepare_cached(
-                    "INSERT OR REPLACE INTO events (agent, id, ts, kind, body) VALUES (?1, ?2, ?3, ?4, ?5)",
-                )?;
-                for row in rows {
-                    insert.execute(params![
-                        agent,
-                        row.id as i64,
-                        row.ts as i64,
-                        row.kind,
-                        row.body
-                    ])?;
-                }
+                Self::insert_rows(&tx, agent, rows)?;
                 for (request, event) in opened {
                     tx.execute(
                         "INSERT OR REPLACE INTO pending (agent, request_id, event) VALUES (?1, ?2, ?3)",
@@ -504,6 +554,22 @@ impl Store {
             let result = self.cap_bytes(agent);
             self.check("pruning agent events", result);
         }
+    }
+
+    fn insert_rows(db: &Connection, agent: &str, rows: &[Row<'_>]) -> rusqlite::Result<()> {
+        let mut insert = db.prepare_cached(
+            "INSERT OR REPLACE INTO events (agent, id, ts, kind, body) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        for row in rows {
+            insert.execute(params![
+                agent,
+                row.id as i64,
+                row.ts as i64,
+                row.kind,
+                row.body
+            ])?;
+        }
+        Ok(())
     }
 
     /// Drop an agent's oldest events until the rest fit in `keep_bytes`,
@@ -702,7 +768,7 @@ impl Store {
                         (SELECT MAX(id) FROM events WHERE agent = agents.id), legs, parked_limit, meters,
                         links, profile, plan, queue, COALESCE(
                             (SELECT ts FROM events WHERE agent = agents.id AND kind IN ('user', 'turn_end')
-                             ORDER BY id DESC LIMIT 1), created_ms)
+                             ORDER BY id DESC LIMIT 1), created_ms), codex_fork
                  FROM agents WHERE {filter}",
             ))?;
             let agents = query
@@ -740,6 +806,7 @@ impl Store {
                         plan: row.get(14)?,
                         queue: row.get(15)?,
                         last_activity_ms: row.get::<_, i64>(16)?.max(0) as u64,
+                        codex_fork: row.get(17)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -943,6 +1010,70 @@ mod tests {
             chosen_mode: false,
             project_settings: false,
         }
+    }
+
+    #[test]
+    fn codex_fork_snapshot_is_atomic_and_restores_its_verified_session() {
+        let dir = super::super::agent_panes::tests::scratch("store-codex-fork");
+        let path = Store::path(&dir, "test");
+        let mut store = Store::open(&path).unwrap();
+        let mut fork = AgentPane::new(
+            "fork-agent".into(),
+            AgentSpec {
+                provider: "codex".into(),
+                program: vec!["codex".into()],
+                ..spec()
+            },
+        );
+        fork.codex_fork = Some(super::super::agent::CodexForkPoint {
+            thread: "source-thread".into(),
+            turn: "source-turn".into(),
+        });
+        let rows = [Row {
+            id: 1,
+            ts: 2,
+            kind: "text",
+            body: r#"{"id":1,"ts":2,"kind":"text","text":"copied reply"}"#,
+        }];
+        store
+            .db
+            .execute_batch(
+                "CREATE TRIGGER reject_fork BEFORE INSERT ON events
+                 BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END;",
+            )
+            .unwrap();
+        assert!(!store.add_codex_fork(&fork, "codex", 1, &rows));
+        assert!(store.open_agents().is_empty());
+        assert_eq!(store.event_count(&fork.id), 0);
+        store.db.execute_batch("DROP TRIGGER reject_fork").unwrap();
+
+        assert!(store.add_codex_fork(&fork, "codex", 1, &rows));
+        drop(store);
+        let mut store = Store::open(&path).unwrap();
+        let pending = store.open_agents().pop().unwrap();
+        assert_eq!(pending.id, fork.id);
+        assert!(pending.session_id.is_none());
+        let anchor: super::super::agent::CodexForkPoint =
+            serde_json::from_str(pending.codex_fork.as_deref().unwrap()).unwrap();
+        assert_eq!(anchor.thread, "source-thread");
+        assert_eq!(anchor.turn, "source-turn");
+        assert_eq!(pending.last_id, 1);
+        assert_eq!(
+            store.events_after(&fork.id, 0, 1)[0].1.as_ref(),
+            rows[0].body
+        );
+
+        assert!(!store.finish_codex_fork(&fork.id, "invalid id"));
+        assert!(store.finish_codex_fork(&fork.id, "new-native-thread"));
+        assert!(!store.finish_codex_fork(&fork.id, "different-thread"));
+        drop(store);
+        let mut store = Store::open(&path).unwrap();
+        let verified = store.open_agents().pop().unwrap();
+        assert_eq!(verified.session_id.as_deref(), Some("new-native-thread"));
+        assert!(verified.codex_fork.is_some());
+        assert_eq!(verified.last_id, 1);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -388,7 +388,8 @@ impl Server {
         agent.preset = label.to_string();
         agent.watcher_run = watcher_args.is_some();
         agent.run_args = watcher_args.unwrap_or_default();
-        let id = self.spawn_structured_agent(label, agent, (rows, cols), parent, None)?;
+        let id =
+            self.spawn_structured_agent(label, agent, (rows, cols), parent, None, Vec::new())?;
         if let Some(task) = task.filter(|t| !t.trim().is_empty()) {
             self.agent_prompt(id, task)?;
         }
@@ -404,9 +405,10 @@ impl Server {
         (rows, cols): (u16, u16),
         parent: Option<PaneId>,
         profile: Option<&Profile>,
+        mut fork_events: Vec<Value>,
     ) -> Result<PaneId, String> {
-        if agent.profile.is_some() && self.store.is_none() {
-            return Err("agent history storage is required for profile sessions".into());
+        if (agent.profile.is_some() || agent.codex_fork.is_some()) && self.store.is_none() {
+            return Err("agent history storage is required for this session".into());
         }
         let untrusted = (!agent.spec.project_settings).then(|| Self::untrusted_notice(&agent.spec));
         let id = self.next_pane();
@@ -427,6 +429,33 @@ impl Server {
         )?;
         if let Some(store) = self.store.as_mut() {
             match &agent.profile {
+                None if agent.codex_fork.is_some() => {
+                    let bodies: Vec<_> = fork_events
+                        .iter_mut()
+                        .enumerate()
+                        .map(|(index, event)| {
+                            event["id"] = Value::from(index as u64 + 1);
+                            event["ts"] = Value::from(created_ms);
+                            event["provider"] = Value::from("codex");
+                            event.to_string()
+                        })
+                        .collect();
+                    let rows: Vec<_> = fork_events
+                        .iter()
+                        .zip(&bodies)
+                        .map(|(event, body)| store::Row {
+                            id: event["id"].as_u64().unwrap(),
+                            ts: created_ms,
+                            kind: event["kind"].as_str().unwrap(),
+                            body,
+                        })
+                        .collect();
+                    if !store.add_codex_fork(&agent, label, created_ms, &rows) {
+                        agent.kill();
+                        self.claim_pane_id(id);
+                        return Err("the fork history could not be saved".into());
+                    }
+                }
                 None => store.add_agent(&agent.id, label, &agent.spec, created_ms),
                 Some(binding) => {
                     let saved = binding.to_json().is_some_and(|json| {
@@ -448,6 +477,9 @@ impl Server {
         session.label = Self::profile_title(&session);
         self.claim_pane_id(id);
         self.panes.insert(id, session);
+        if !fork_events.is_empty() {
+            self.render_agent_events(id, fork_events, false);
+        }
         let warning = warning.map(Self::warn_notice);
         self.agent_emit(id, untrusted.into_iter().chain(warning).collect());
         Ok(id)
@@ -593,6 +625,17 @@ impl Server {
             .session_id
             .clone()
             .filter(|s| agent::valid_session_id(s));
+        if let Some(point) = stored.codex_fork.as_deref() {
+            let point: agent::CodexForkPoint =
+                serde_json::from_str(point).map_err(|_| "invalid stored Codex fork")?;
+            if !agent::valid_session_id(&point.thread) || !agent::valid_session_id(&point.turn) {
+                return Err("invalid stored Codex fork".into());
+            }
+            agent.strict_codex_resume = true;
+            if stored.session_id.is_none() && agent.spec.provider == "codex" {
+                agent.codex_fork = Some(point);
+            }
+        }
         let tail = self
             .store
             .as_mut()
@@ -1068,6 +1111,10 @@ impl Server {
 
     /// Number, keep and render events, then redraw the prompt line.
     pub(super) fn agent_emit(&mut self, pane: PaneId, events: Vec<Value>) {
+        self.render_agent_events(pane, events, true);
+    }
+
+    fn render_agent_events(&mut self, pane: PaneId, events: Vec<Value>, save: bool) {
         let activity_ms = self.wall_ms();
         let Some(p) = self.panes.get_mut(&pane) else {
             return;
@@ -1083,8 +1130,12 @@ impl Server {
         let mut activity = false;
         for mut event in events {
             let id = agent.last_id + 1;
-            let ts = now_ms();
-            if let Some(object) = event.as_object_mut() {
+            let ts = if save {
+                now_ms()
+            } else {
+                event["ts"].as_u64().unwrap_or(activity_ms)
+            };
+            if save && let Some(object) = event.as_object_mut() {
                 object.insert("id".into(), id.into());
                 object.insert("ts".into(), ts.into());
                 // Which provider produced it: a thread can move between them.
@@ -1179,7 +1230,7 @@ impl Server {
             agent.meters.end_turn(now_ms());
         }
         screen.push_str(&agent.editor.line(cols));
-        if let Some(store) = self.store.as_mut() {
+        if save && let Some(store) = self.store.as_mut() {
             let rows: Vec<store::Row> = rows
                 .iter()
                 .map(|(id, ts, kind, body)| store::Row {
@@ -1261,7 +1312,7 @@ impl Server {
         let queued = agent.queue.len();
         let meters = agent.meters.clone();
         let plan = agent.plan.clone();
-        let events = match line {
+        let mut events = match line {
             Line::Json(message) => {
                 let mut events = agent.ingest(message);
                 agent.meters.sanitize();
@@ -1275,8 +1326,23 @@ impl Server {
                 "text": format!("dropped an agent message over {} bytes", agent::MAX_LINE),
             })],
         };
+        let new_fork =
+            agent.codex_fork.is_some() && before.2.is_none() && agent.session_id.is_some();
+        if new_fork {
+            let id = agent.id.clone();
+            let session = agent.session_id.clone().unwrap();
+            let saved = self
+                .store
+                .as_mut()
+                .is_some_and(|store| store.finish_codex_fork(&id, &session));
+            self.agent_mut(pane)
+                .unwrap()
+                .codex_fork_saved(saved, &mut events);
+        }
+        let agent = self.agent_mut(pane).unwrap();
         let after = (agent.busy, agent.pending.len(), agent.session_id.clone());
-        let session = (before.2 != after.2).then(|| (agent.id.clone(), after.2.clone()));
+        let session =
+            (!new_fork && before.2 != after.2).then(|| (agent.id.clone(), after.2.clone()));
         // A new todo list (#46) goes out and to the store like the meters.
         let metered = agent.meters != meters || agent.plan != plan;
         if events.is_empty() && before == after {

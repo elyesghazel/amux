@@ -448,6 +448,8 @@ pub struct AgentPane {
     codex: Option<codex::Codex>,
     /// Native history to copy before the new pane can send prompts.
     pub(super) codex_fork: Option<CodexForkPoint>,
+    /// Resuming a fork with missing native history must never start empty.
+    pub(super) strict_codex_resume: bool,
     /// The ACP session state; None for other providers.
     acp: Option<acp::Acp>,
     /// The preset the current provider runs from (the pane's label at first).
@@ -539,6 +541,7 @@ impl AgentPane {
             stderr: Arc::default(),
             codex: None,
             codex_fork: None,
+            strict_codex_resume: false,
             acp: None,
             preset: String::new(),
             parked: Vec::new(),

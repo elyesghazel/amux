@@ -864,7 +864,7 @@ mod tests {
         fork.codex_fork = Some(serde_json::from_value(first.clone()).unwrap());
         let copy = h
             .server
-            .spawn_structured_agent("fake-codex", fork, (24, 80), None, None)
+            .spawn_structured_agent("fake-codex", fork, (24, 80), None, None, Vec::new())
             .unwrap();
         prompt_and_wait(&mut h, copy, "branch");
         prompt_and_wait(&mut h, source, "original");
