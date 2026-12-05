@@ -122,7 +122,6 @@ impl Server {
                     "Edited message, sent once Codex confirms the fork. Send it again if that fails:\n{text}"
                 ),
             }));
-            fork.fork_replacement = Some(text.clone());
         }
         let copy = self.spawn_structured_agent(
             &preset,
@@ -132,6 +131,10 @@ impl Server {
             None,
             history.events,
         )?;
+        if !immediate {
+            // Set once the process runs: starting it clears this.
+            self.agent_mut(copy)?.fork_replacement = replacement.clone();
+        }
         self.continue_split(workspace, pane, copy);
         self.own(client, copy);
         self.focused = Some(copy);
