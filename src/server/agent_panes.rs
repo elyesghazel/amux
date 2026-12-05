@@ -3164,6 +3164,11 @@ pub(super) mod tests {
         let mut h = h.restart();
         let (&pane, _) = h.server.panes.iter().next().expect("agent pane restored");
         let events = h.events(pane);
+        let completed = events.iter().find(|e| e["kind"] == "turn_end").unwrap();
+        assert_eq!(
+            completed["codex_turn"],
+            json!({"thread": thread.as_str(), "turn": "turn_1"})
+        );
         assert!(events.iter().any(|e| e["kind"] == "decision"
             && e["behavior"] == "lost"
             && e["request_id"] == request.as_str()));

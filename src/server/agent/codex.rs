@@ -961,25 +961,39 @@ impl AgentPane {
         let mut out = Vec::new();
         match method {
             "turn/started" => {
-                self.busy = true;
-                if let Some(turn) = str_at(&params["turn"], "id") {
+                let turn = str_at(&params["turn"], "id");
+                if self.session_id.is_some()
+                    && str_at(params, "threadId") == self.session_id.as_deref()
+                    && self.codex().turn_active
+                    && let Some(turn) = turn.filter(|id| valid_session_id(id))
+                    && self
+                        .codex_running_turn()
+                        .is_none_or(|active| active == turn)
+                {
+                    self.busy = true;
                     self.codex_turn_id(turn, &mut out);
                 }
             }
             "turn/completed" => {
                 let turn = &params["turn"];
-                // Forks need native identifiers from the same provider leg as
-                // the selected reply, even after a handoff or daemon restart.
-                let fork_point = match (
-                    self.session_id.as_deref(),
-                    str_at(params, "threadId"),
-                    str_at(turn, "id"),
-                ) {
-                    (Some(session), Some(thread), Some(id))
-                        if session == thread
-                            && valid_session_id(id)
+                let turn_id = str_at(turn, "id");
+                if self.session_id.is_none()
+                    || str_at(params, "threadId") != self.session_id.as_deref()
+                    || !self.codex().turn_active
+                    || self
+                        .codex_running_turn()
+                        .is_some_and(|active| Some(active) != turn_id)
+                {
+                    return out;
+                }
+                // A fork anchor names a finished user turn in its provider
+                // leg. Internal brief generation isn't a selectable reply.
+                let fork_point = match (self.session_id.as_deref(), turn_id) {
+                    (Some(thread), Some(id))
+                        if valid_session_id(id)
                             && str_at(turn, "status") == Some("completed")
-                            && self.codex_running_turn() == Some(id) =>
+                            && self.codex_running_turn() == Some(id)
+                            && !self.brief_writing() =>
                     {
                         Some(json!({ "thread": thread, "turn": id }))
                     }
@@ -1300,26 +1314,42 @@ mod tests {
 
     #[test]
     fn completed_turn_records_a_fork_point_only_for_the_active_thread_and_turn() {
-        for (thread, turn, status, expected) in [
-            ("thread_1", "turn_1", "completed", true),
-            ("thread_2", "turn_1", "completed", false),
-            ("thread_1", "turn_2", "completed", false),
-            ("thread_1", "turn_1", "interrupted", false),
-            ("thread_1", "turn_1", "failed", false),
-        ] {
+        for status in ["completed", "interrupted", "failed"] {
             let mut agent = agent();
             agent.session_id = Some("thread_1".into());
-            agent.ingest(json!({
-                "method": "turn/started",
-                "params": {"threadId": "thread_1", "turn": {"id": "turn_1"}},
-            }));
-            let events = agent.ingest(json!({
-                "method": "turn/completed",
-                "params": {"threadId": thread, "turn": {"id": turn, "status": status}},
-            }));
+            agent.codex().turn_active = true;
+            let turn_started = |thread, turn| {
+                json!({
+                    "method": "turn/started",
+                    "params": {"threadId": thread, "turn": {"id": turn}},
+                })
+            };
+            let turn_completed = |thread, turn| {
+                json!({
+                    "method": "turn/completed",
+                    "params": {"threadId": thread, "turn": {"id": turn, "status": status}},
+                })
+            };
+            agent.ingest(turn_started("thread_2", "turn_2"));
+            assert!(agent.codex_running_turn().is_none());
+            agent.ingest(turn_started("thread_1", "turn_1"));
+            agent.ingest(turn_started("thread_1", "turn_2"));
+            assert_eq!(agent.codex_running_turn(), Some("turn_1"));
+            for (thread, turn) in [("thread_2", "turn_1"), ("thread_1", "turn_2")] {
+                assert!(agent.ingest(turn_completed(thread, turn)).is_empty());
+                assert!(agent.busy);
+                assert_eq!(agent.codex_running_turn(), Some("turn_1"));
+            }
+            let events = agent.ingest(turn_completed("thread_1", "turn_1"));
             assert_eq!(events[0]["kind"], "turn_end");
-            let point = expected.then(|| json!({"thread": "thread_1", "turn": "turn_1"}));
+            let point =
+                (status == "completed").then(|| json!({"thread": "thread_1", "turn": "turn_1"}));
             assert_eq!(events[0].get("codex_turn"), point.as_ref());
+            assert!(
+                agent
+                    .ingest(turn_completed("thread_1", "turn_1"))
+                    .is_empty()
+            );
         }
     }
 
@@ -1596,14 +1626,17 @@ mod tests {
     #[test]
     fn an_interrupt_before_the_turn_id_is_kept() {
         let mut a = agent();
+        a.session_id = Some("thread_1".into());
         let codex = a.codex();
         codex.ready = true;
         codex.turn_active = true;
         a.interrupt().unwrap();
         assert!(a.codex().interrupt_wanted);
         // No process here, so sending fails, but it is tried once the id comes.
-        let events =
-            a.ingest(json!({"method": "turn/started", "params": {"turn": {"id": "turn_1"}}}));
+        let events = a.ingest(json!({
+            "method": "turn/started",
+            "params": {"threadId": "thread_1", "turn": {"id": "turn_1"}},
+        }));
         assert!(
             events[0]["text"].as_str().unwrap().contains("interrupt"),
             "{events:?}"

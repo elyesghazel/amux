@@ -858,6 +858,9 @@ mod tests {
         brief(&mut h, 0, pane).unwrap();
         let text = ready(&mut h, pane);
         assert!(text.starts_with("Continue: fake codex task"), "{text}");
+        let events = h.events(pane);
+        let completed = events.iter().find(|e| e["kind"] == "turn_end").unwrap();
+        assert!(completed.get("codex_turn").is_none());
         let new = new_agent(
             &mut h,
             0,
