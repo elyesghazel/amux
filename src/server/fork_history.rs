@@ -123,7 +123,9 @@ impl Server {
         )?;
         self.continue_split(workspace, pane, copy);
         self.own(client, copy);
-        self.spawned(copy, workspace, true, false);
+        self.focused = Some(copy);
+        self.workspaces[workspace].focus = copy;
+        self.publish_state();
         if immediate && let Some(text) = replacement {
             self.user_agent_prompt(copy, &text)?;
         }

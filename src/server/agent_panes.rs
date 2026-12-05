@@ -437,6 +437,7 @@ impl Server {
                             event["id"] = Value::from(index as u64 + 1);
                             event["ts"] = Value::from(created_ms);
                             event["provider"] = Value::from("codex");
+                            event["fork_history"] = Value::Bool(true);
                             event.to_string()
                         })
                         .collect();
