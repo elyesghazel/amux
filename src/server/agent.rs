@@ -450,6 +450,8 @@ pub struct AgentPane {
     pub(super) codex_fork: Option<CodexForkPoint>,
     /// Resuming a fork with missing native history must never start empty.
     pub(super) strict_codex_resume: bool,
+    /// An edit waits for native verification, and expires if its process stops.
+    pub(super) fork_replacement: Option<String>,
     /// The ACP session state; None for other providers.
     acp: Option<acp::Acp>,
     /// The preset the current provider runs from (the pane's label at first).
@@ -542,6 +544,7 @@ impl AgentPane {
             codex: None,
             codex_fork: None,
             strict_codex_resume: false,
+            fork_replacement: None,
             acp: None,
             preset: String::new(),
             parked: Vec::new(),
@@ -1434,6 +1437,7 @@ impl AgentPane {
 
     /// Stop the process and every tool it started.
     pub fn kill(&mut self) {
+        self.fork_replacement = None;
         self.memory.drop_candidate();
         // A restarted or replaced process starts no room turn (#36).
         self.room = None;

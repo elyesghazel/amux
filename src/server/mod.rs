@@ -13,7 +13,6 @@ mod continuation;
 mod cron;
 mod dictation;
 mod files;
-#[cfg(test)]
 mod fork_history;
 mod handoff;
 mod history;

@@ -848,6 +848,9 @@ impl Server {
         }
         self.brief_before_prompt(pane)?;
         self.ensure_running(pane)?;
+        if self.agent_mut(pane)?.codex_fork.is_some() {
+            return Err("wait for Codex to confirm the fork before sending a prompt".into());
+        }
         let (context, folder) = if person.is_some() {
             self.memory_context(pane, text)
         } else {
@@ -1328,6 +1331,7 @@ impl Server {
         };
         let new_fork =
             agent.codex_fork.is_some() && before.2.is_none() && agent.session_id.is_some();
+        let mut replacement = None;
         if new_fork {
             let id = agent.id.clone();
             let session = agent.session_id.clone().unwrap();
@@ -1335,9 +1339,11 @@ impl Server {
                 .store
                 .as_mut()
                 .is_some_and(|store| store.finish_codex_fork(&id, &session));
-            self.agent_mut(pane)
-                .unwrap()
-                .codex_fork_saved(saved, &mut events);
+            let agent = self.agent_mut(pane).unwrap();
+            agent.codex_fork_saved(saved, &mut events);
+            if saved {
+                replacement = agent.fork_replacement.take();
+            }
         }
         let agent = self.agent_mut(pane).unwrap();
         let after = (agent.busy, agent.pending.len(), agent.session_id.clone());
@@ -1359,6 +1365,14 @@ impl Server {
         self.agent_emit(pane, events.clone());
         self.memory_finished(pane, &events);
         self.agent_state(pane, &events, before != after || metered);
+        if let Some(text) = replacement
+            && let Err(error) = self.user_agent_prompt(pane, &text)
+        {
+            self.agent_emit(
+                pane,
+                vec![json!({"kind": "notice", "level": "error", "text": error})],
+            );
+        }
         self.room_turn(pane, &events);
         if events.iter().any(|e| e["kind"] == "limit") {
             self.auto_fallback(pane);
@@ -1480,6 +1494,7 @@ impl Server {
         }
         agent.memory.drop_candidate();
         agent.room = None;
+        agent.fork_replacement = None;
         let (code, stderr) = agent.reap();
         let mut events: Vec<Value> = agent
             .pending

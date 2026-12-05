@@ -26,6 +26,11 @@ impl Server {
         // The brief turn is perch's, not the room's (#36).
         self.room_stop(pane);
         let agent = self.active_agent_mut(pane)?;
+        if agent.codex_fork.is_some() {
+            return Err(
+                "wait for Codex to confirm the fork before asking for a handoff brief".into(),
+            );
+        }
         if agent.limit.is_some() {
             return Err(
                 "the agent stopped at a usage limit: continue it on another provider or resume it first"
@@ -850,22 +855,71 @@ mod tests {
         prompt_and_wait(&mut h, source, "first");
         prompt_and_wait(&mut h, source, "second");
 
-        let first = h
-            .events(source)
-            .into_iter()
-            .find_map(|e| e.get("codex_turn").cloned())
+        let source_events = h.events(source);
+        let first = source_events
+            .iter()
+            .find(|e| e.get("codex_turn").is_some())
+            .unwrap();
+        let second = source_events
+            .iter()
+            .find(|e| e["kind"] == "user" && e["text"] == "second")
             .unwrap();
         let original_id = agent(&h, source).session_id.clone().unwrap();
-        let mut fork = AgentPane::new(
-            super::super::agent::new_agent_id().unwrap(),
-            agent(&h, source).spec.clone(),
+        let source_agent = agent(&h, source).id.clone();
+        let branch = |event: &Value, replacement: Option<&str>, revert_files| Command::AgentFork {
+            pane: source,
+            agent: source_agent.clone(),
+            event: event["id"].as_u64().unwrap(),
+            replacement: replacement.map(str::to_string),
+            revert_files,
+        };
+        h.attach_as(7, true);
+        let denied = h.server.command(7, branch(first, None, false)).unwrap_err();
+        assert!(denied.contains("inside a perch pane"), "{denied}");
+        let denied = h.server.command(0, branch(first, None, true)).unwrap_err();
+        assert!(denied.contains("no file checkpoint"), "{denied}");
+        assert_eq!(h.server.panes.len(), 1);
+        h.server.command(0, branch(first, None, false)).unwrap();
+        let copy = h.server.focused.unwrap();
+        assert_ne!(copy, source);
+        h.pump("verified fork", |s| {
+            s.panes[&copy].agent.as_ref().unwrap().session_id.is_some()
+        });
+        let copied = h.events(copy);
+        assert!(
+            copied
+                .iter()
+                .any(|e| e["kind"] == "user" && e["text"] == "first")
         );
-        fork.preset = "fake-codex".into();
-        fork.codex_fork = Some(serde_json::from_value(first.clone()).unwrap());
-        let copy = h
-            .server
-            .spawn_structured_agent("fake-codex", fork, (24, 80), None, None, Vec::new())
+        assert!(!copied.iter().any(|e| e["text"] == "second"));
+        let denied = h.server.command(0, branch(first, None, true)).unwrap_err();
+        assert!(
+            denied.contains("another thread shares this folder"),
+            "{denied}"
+        );
+        assert_eq!(h.server.panes.len(), 2);
+
+        h.server
+            .command(0, branch(second, Some("edited"), false))
             .unwrap();
+        let edit = h.server.focused.unwrap();
+        assert_ne!(edit, source);
+        assert_ne!(edit, copy);
+        h.pump("replacement finishes", |s| {
+            s.panes[&edit].state == AgentState::Done
+        });
+        let edited = h.events(edit);
+        assert!(
+            edited
+                .iter()
+                .any(|e| e["kind"] == "user" && e["text"] == "first")
+        );
+        assert!(
+            edited
+                .iter()
+                .any(|e| e["kind"] == "user" && e["text"] == "edited")
+        );
+        assert!(!edited.iter().any(|e| e["text"] == "second"));
         prompt_and_wait(&mut h, copy, "branch");
         prompt_and_wait(&mut h, source, "original");
 
@@ -885,7 +939,7 @@ mod tests {
             .find(|msg| msg["request"] == "thread/fork")
             .unwrap();
         assert_eq!(request["params"]["threadId"], original_id);
-        assert_eq!(request["params"]["lastTurnId"], first["turn"]);
+        assert_eq!(request["params"]["lastTurnId"], first["codex_turn"]["turn"]);
         assert_eq!(request["params"]["excludeTurns"], false);
 
         let turns: Vec<_> = std::fs::read_to_string(h.dir.join("fake.log.turns"))
@@ -906,6 +960,9 @@ mod tests {
         };
         assert_eq!(prompts(&original_id), ["first", "second", "original"]);
         assert_eq!(prompts(copy_id), ["first", "branch"]);
+        let edit_id = agent(&h, edit).session_id.as_deref().unwrap();
+        assert_ne!(edit_id, original_id);
+        assert_eq!(prompts(edit_id), ["first", "edited"]);
     }
 
     #[test]

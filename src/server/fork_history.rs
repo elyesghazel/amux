@@ -2,7 +2,11 @@
 
 use serde_json::{Value, json};
 
-use super::agent::{CodexForkPoint, valid_session_id};
+use crate::layout::{PaneId, inner};
+
+use super::ClientId;
+use super::agent::{AgentPane, CodexForkPoint, MAX_PROMPT, new_agent_id, valid_session_id};
+use super::state::Server;
 use super::store::Store;
 
 const MAX_EVENTS: u64 = 4096;
@@ -26,6 +30,105 @@ pub(super) fn select(
     select_rows(session, event, edit, |after| {
         store.events_after(agent, after, PAGE)
     })
+}
+
+impl Server {
+    pub(super) fn agent_fork(
+        &mut self,
+        client: ClientId,
+        pane: PaneId,
+        expected_agent: &str,
+        event: u64,
+        replacement: Option<String>,
+        revert_files: bool,
+    ) -> Result<(), String> {
+        let agent = self.active_agent_mut(pane)?;
+        if agent.id != expected_agent {
+            return Err("this pane now belongs to another thread".into());
+        }
+        let cwd = agent
+            .spec
+            .start_dir()?
+            .canonicalize()
+            .map_err(|_| "the thread folder could not be resolved")?;
+        if revert_files {
+            let shared = self.panes.iter().any(|(&other, session)| {
+                other != pane
+                    && session.agent.as_deref().is_some_and(|agent| {
+                        agent.spec.cwd.as_deref().is_some_and(|path| {
+                            // An unresolved path can't prove that the folders are separate.
+                            path.canonicalize()
+                                .map_or(true, |dir| dir.starts_with(&cwd) || cwd.starts_with(dir))
+                        })
+                    })
+            });
+            return Err(if shared {
+                "cannot revert files while another thread shares this folder"
+            } else {
+                "no file checkpoint is available for this turn"
+            }
+            .into());
+        }
+
+        let agent = self.agent_mut(pane)?;
+        if agent.spec.provider != "codex"
+            || agent.watcher_run
+            || agent.profile.is_some()
+            || agent.codex_fork.is_some()
+        {
+            return Err("this thread does not support native forks".into());
+        }
+        let session = agent.session_id.clone().ok_or(UNAVAILABLE)?;
+        let preset = agent.preset.clone();
+        let mut spec = agent.spec.clone();
+        if replacement
+            .as_ref()
+            .is_some_and(|text| text.trim().is_empty() || text.len() > MAX_PROMPT)
+        {
+            return Err("the replacement prompt is empty or too long".into());
+        }
+        let store = self
+            .store
+            .as_mut()
+            .ok_or("agent history storage is required for forks")?;
+        let history = select(
+            store,
+            expected_agent,
+            &session,
+            event,
+            replacement.is_some(),
+        )?;
+        let workspace = self
+            .ws_of(pane)
+            .ok_or("the source thread has no workspace")?;
+        let size = inner(self.nominal(workspace));
+
+        spec.cwd = Some(cwd);
+        spec.validate()?;
+        spec.project_settings = self.folder_trusted(&spec);
+        let mut fork = AgentPane::new(new_agent_id()?, spec);
+        fork.preset = preset.clone();
+        let immediate = history.anchor.is_none();
+        fork.codex_fork = history.anchor;
+        if !immediate {
+            fork.fork_replacement = replacement.clone();
+        }
+        let copy = self.spawn_structured_agent(
+            &preset,
+            fork,
+            (size.height.max(10), size.width.max(20)),
+            None,
+            None,
+            history.events,
+        )?;
+        self.continue_split(workspace, pane, copy);
+        self.own(client, copy);
+        self.spawned(copy, workspace, true, false);
+        if immediate && let Some(text) = replacement {
+            self.user_agent_prompt(copy, &text)?;
+        }
+        Ok(())
+    }
 }
 
 fn select_rows<S: AsRef<str>>(

@@ -468,6 +468,7 @@ impl Server {
                 | Command::AgentHandoff { .. }
                 | Command::AgentResume { .. }
                 | Command::AgentBrief { .. }
+                | Command::AgentFork { .. }
                 | Command::UsageReset { .. }
                 | Command::SetupSignIn { .. }
                 | Command::AgentThread { .. }
@@ -696,6 +697,13 @@ impl Server {
             }
             Command::AgentResume { pane } => self.agent_resume(pane, false)?,
             Command::AgentBrief { pane } => self.agent_brief(pane)?,
+            Command::AgentFork {
+                pane,
+                agent,
+                event,
+                replacement,
+                revert_files,
+            } => self.agent_fork(client, pane, &agent, event, replacement, revert_files)?,
             Command::UsageReset {
                 provider,
                 account,
@@ -775,6 +783,7 @@ impl Server {
                     "usage".into(),
                     "rooms".into(),
                     "threads".into(),
+                    "thread_forks".into(),
                     "composer".into(),
                     "chats".into(),
                 ],

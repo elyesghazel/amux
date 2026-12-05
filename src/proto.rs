@@ -259,6 +259,17 @@ pub enum Command {
         pane: PaneId,
         provider: String,
     },
+    /// Branch from a server-owned transcript event. A replacement edits
+    /// the selected user turn in the new thread. Full scope, outside panes.
+    AgentFork {
+        pane: PaneId,
+        agent: String,
+        event: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replacement: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        revert_files: bool,
+    },
     /// Ask agent pane `pane` for a handoff brief (#57): one short turn
     /// without tools, sent when the agent is idle (a running turn is never
     /// interrupted). Full scope, and never from inside a pane.

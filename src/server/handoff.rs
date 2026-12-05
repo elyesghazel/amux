@@ -378,6 +378,9 @@ impl Server {
             ));
         }
         let agent = self.active_agent_mut(pane)?;
+        if agent.codex_fork.is_some() {
+            return Err("wait for Codex to confirm the fork before switching providers".into());
+        }
         if agent.profile.is_some() {
             return Err("a profile session stays on Claude: its profile cannot move".into());
         }
