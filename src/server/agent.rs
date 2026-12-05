@@ -498,6 +498,9 @@ pub struct AgentPane {
     /// The MCP servers of the running process (#84); its config file lives
     /// as long as this does. Never stored.
     pub mcp: super::mcp_servers::McpLaunch,
+    /// Started by a watcher (#30): no MCP servers (#84). Never stored; a
+    /// restored one is found by its watcher item.
+    pub watcher_run: bool,
     /// Continued in / continued from another thread (#57).
     pub links: Links,
     /// Workspace to rejoin if it still exists in this daemon.
@@ -552,6 +555,7 @@ impl AgentPane {
             continue_at: None,
             run_args: Vec::new(),
             mcp: Default::default(),
+            watcher_run: false,
             links: Links::default(),
             archived_from: None,
             profile: None,
@@ -695,7 +699,8 @@ impl AgentPane {
                 command.env_remove(var);
             }
         }
-        for (key, value) in self.mcp.env.iter().chain(&self.spec.env).chain(env) {
+        // A server's own variable wins over a preset's of the same name.
+        for (key, value) in self.spec.env.iter().chain(&self.mcp.env).chain(env) {
             command.env(key, value);
         }
         // Its own session: the orphan reaper must leave it to `reap`.

@@ -38,7 +38,7 @@ export function splitFolders(text: string): string[] {
 
 /** A URL target, else a command. */
 export function isUrl(target: string): boolean {
-  return /^https?:\/\//i.test(target.trim());
+  return /^https?:\/\//.test(target.trim());
 }
 
 /** The change that adds a server from the form: a command or a URL. */

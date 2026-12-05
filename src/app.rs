@@ -1713,6 +1713,9 @@ impl App {
                 // changed them since this client read config.toml.
                 if let Ok((disk, None)) = Config::load_from(&crate::config::config_path()) {
                     self.cfg.presets = disk.presets;
+                    // So do MCP servers and hidden skills (#84).
+                    self.cfg.mcp = disk.mcp;
+                    self.cfg.skills = disk.skills;
                 }
                 match self.cfg.save() {
                     Ok(p) => self.flash(format!("saved {}", shorten_path(&p)), false),

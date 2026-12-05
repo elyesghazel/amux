@@ -448,6 +448,14 @@ impl Server {
             .filter(|l| l.provider == from)
             .map(|l| l.reason.clone());
 
+        let mcp = self.mcp_for(
+            &spec,
+            self.panes[&pane]
+                .agent
+                .as_deref()
+                .ok_or("not an agent pane")?,
+        )?;
+
         // Past this point the old provider is stopped.
         let agent = self.agent_mut(pane)?;
         let before = (
@@ -481,12 +489,6 @@ impl Server {
         let parent = self.panes[&pane].parent;
         let env = self.agent_env(pane, parent);
         let events = self.events.clone();
-        let mcp = self.mcp_launch(
-            self.panes[&pane]
-                .agent
-                .as_deref()
-                .ok_or("not an agent pane")?,
-        )?;
         let agent = self.agent_mut(pane)?;
         agent.mcp = mcp;
         if let Err(error) = agent.start(pane, &env, events) {

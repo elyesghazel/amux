@@ -80,7 +80,9 @@ fn url_ok(url: &str) -> bool {
     let rest = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"));
+    let authority = rest.map(|r| r.split(['/', '?', '#']).next().unwrap_or(""));
     rest.is_some_and(|r| !r.is_empty() && !r.starts_with('/'))
+        && authority.is_some_and(|a| !a.is_empty() && !a.contains('@'))
         && url.len() <= 2048
         && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
@@ -93,13 +95,49 @@ fn program_ok(program: &str) -> bool {
         && (Path::new(program).is_absolute() || !program.contains('/'))
 }
 
+/// A server as config.toml has it may be hand-edited: one that would not
+/// pass `mcp_set` is left out instead of reaching an agent's command line.
+fn valid(server: &McpServer) -> bool {
+    name_ok(&server.name)
+        && match &server.url {
+            Some(url) => url_ok(url) && server.command.is_empty(),
+            None => server.command.first().is_some_and(|p| program_ok(p)),
+        }
+        && server.env.keys().all(|k| env_name_ok(k))
+        && server.headers.keys().all(|k| header_ok(k))
+}
+
+/// The URL as a client sees it: without its query, which often carries a key.
+fn shown_url(url: &str) -> String {
+    match url.split_once('?') {
+        Some((base, _)) => format!("{base}?…"),
+        None => url.to_string(),
+    }
+}
+
+/// Header values travel only over https or to this machine.
+fn headers_ok(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return true;
+    };
+    let host = rest.split(['/', '?']).next().unwrap_or("");
+    let host = host.rsplit_once(':').map_or(host, |(h, port)| {
+        if port.bytes().all(|b| b.is_ascii_digit()) {
+            h
+        } else {
+            host
+        }
+    });
+    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+}
+
 /// What a client sees of one server: no env or header values.
 fn card(server: &McpServer) -> Value {
     json!({
         "name": server.name,
         "kind": if server.url.is_some() { "url" } else { "command" },
         "command": server.command,
-        "url": server.url,
+        "url": server.url.as_deref().map(shown_url),
         "env": server.env.keys().collect::<Vec<_>>(),
         "headers": server.headers.keys().collect::<Vec<_>>(),
         "projects": server.projects,
@@ -149,22 +187,16 @@ fn toml_str(s: &str) -> String {
     toml::Value::String(s.to_string()).to_string()
 }
 
-/// The environment variable that carries header `index` of server `name` to
-/// Codex: `PERCH_MCP_<NAME>_H<index>`.
-fn header_var(name: &str, index: usize) -> String {
-    let name: String = name
-        .chars()
-        .map(|c| match c {
-            '-' => '_',
-            c => c.to_ascii_uppercase(),
-        })
-        .collect();
-    format!("PERCH_MCP_{name}_H{index}")
+/// The environment variable that carries header `header` of the `server`th
+/// server to Codex. Unique per server and header; `TOKEN` in the name keeps
+/// it out of the commands Codex runs (its default environment filter).
+fn header_var(server: usize, header: usize) -> String {
+    format!("PERCH_MCP_TOKEN_{server}_{header}")
 }
 
 /// Codex's `-c` override for `server`, and the variables it needs. Values
 /// never appear in the override, only variable names.
-fn codex_override(server: &McpServer, env: &mut Vec<(String, String)>) -> String {
+fn codex_override(index: usize, server: &McpServer, env: &mut Vec<(String, String)>) -> String {
     let mut fields = Vec::new();
     match &server.url {
         Some(url) => {
@@ -172,7 +204,7 @@ fn codex_override(server: &McpServer, env: &mut Vec<(String, String)>) -> String
             if !server.headers.is_empty() {
                 let mut headers = Vec::new();
                 for (i, (header, value)) in server.headers.iter().enumerate() {
-                    let var = header_var(&server.name, i);
+                    let var = header_var(index, i);
                     headers.push(format!("{}={}", toml_str(header), toml_str(&var)));
                     env.push((var, value.clone()));
                 }
@@ -199,7 +231,7 @@ pub fn launch(cfg: &Config, spec: &AgentSpec, runtime: &Path) -> Result<McpLaunc
     let servers: Vec<&McpServer> = cfg
         .mcp
         .iter()
-        .filter(|s| applies(s, dir.as_deref()))
+        .filter(|s| valid(s) && applies(s, dir.as_deref()))
         .collect();
     let mut out = McpLaunch::default();
     if servers.is_empty() {
@@ -232,8 +264,8 @@ pub fn launch(cfg: &Config, spec: &AgentSpec, runtime: &Path) -> Result<McpLaunc
             out.file = Some(file);
         }
         "codex" => {
-            for server in servers {
-                let value = codex_override(server, &mut out.env);
+            for (index, server) in servers.into_iter().enumerate() {
+                let value = codex_override(index, server, &mut out.env);
                 out.args.push("-c".into());
                 out.args.push(value);
             }
@@ -368,7 +400,11 @@ fn apply(server: &mut McpServer, change: McpChange) -> Result<()> {
         "at most {MAX_VARS} variables and headers"
     );
     match &server.url {
-        Some(_) => {
+        Some(url) => {
+            ensure!(
+                server.headers.is_empty() || headers_ok(url),
+                "headers go only over https or to this machine"
+            );
             server.command.clear();
             server.env.clear();
         }
@@ -417,6 +453,15 @@ impl Server {
             "a server name is lowercase letters, digits, - and _ (not 'perch')"
         );
         self.mcp_write(|cfg| {
+            for key in change.env_set.keys() {
+                ensure!(
+                    !cfg.mcp
+                        .iter()
+                        .any(|s| s.name != name && s.env.contains_key(key)),
+                    "{key} is already set for another server: a Codex agent passes every \
+                     server's variables through one environment"
+                );
+            }
             match cfg.mcp.iter_mut().find(|s| s.name == name) {
                 Some(server) => {
                     let mut edited = server.clone();
@@ -468,10 +513,17 @@ impl Server {
     /// The MCP servers for the next start of an agent: none for profile
     /// sessions and watcher runs, whose tools are fixed.
     pub(super) fn mcp_launch(&self, agent: &AgentPane) -> Result<McpLaunch, String> {
-        if agent.profile.is_some() || !agent.run_args.is_empty() {
+        self.mcp_for(&agent.spec, agent)
+    }
+
+    /// `mcp_launch` for `agent` about to run as `spec` (a handoff decides
+    /// before the old provider stops). Watcher runs work on outside input,
+    /// so they get none, also once restored.
+    pub(super) fn mcp_for(&self, spec: &AgentSpec, agent: &AgentPane) -> Result<McpLaunch, String> {
+        if agent.profile.is_some() || agent.watcher_run || self.watcher_agent(&agent.id) {
             return Ok(McpLaunch::default());
         }
-        launch(&self.cfg, &agent.spec, &self.prompt_dir())
+        launch(&self.cfg, spec, &self.prompt_dir())
     }
 
     /// Whether skill `name` is hidden from the slash menu.
@@ -578,13 +630,13 @@ mod tests {
             .map(|a| a.as_str().unwrap())
             .collect();
         assert!(args.contains(
-            &r#"mcp_servers.docs-api={url="https://mcp.example.test/mcp",env_http_headers={"Authorization"="PERCH_MCP_DOCS_API_H0"}}"#
+            &r#"mcp_servers.docs-api={url="https://mcp.example.test/mcp",env_http_headers={"Authorization"="PERCH_MCP_TOKEN_0_0"}}"#
         ), "{args:?}");
         assert!(args.contains(
             &r#"mcp_servers.local={command="/opt/local-mcp",args=[],env_vars=["FAKE_MCP_TOKEN"]}"#
         ), "{args:?}");
         let env = &log(&h, "env")[0]["env"];
-        assert_eq!(env["PERCH_MCP_DOCS_API_H0"], "Bearer hdr-secret-2");
+        assert_eq!(env["PERCH_MCP_TOKEN_0_0"], "Bearer hdr-secret-2");
         assert_eq!(env["FAKE_MCP_TOKEN"], "env-secret-3");
     }
 
@@ -632,10 +684,25 @@ mod tests {
         set(&mut h, "x", json!({"command": ["x-mcp"]}));
         let agent = h.server.panes[&pane].agent.as_deref().unwrap();
         let mut fixed = AgentPane::new("a".into(), agent.spec.clone());
-        fixed.run_args = vec!["--max-turns=3".into()];
+        // A watcher run with default limits has no run args: still none.
+        fixed.watcher_run = true;
+        assert!(fixed.run_args.is_empty());
         assert!(h.server.mcp_launch(&fixed).unwrap().args.is_empty());
-        fixed.run_args.clear();
+        fixed.watcher_run = false;
         assert_eq!(h.server.mcp_launch(&fixed).unwrap().args.len(), 2);
+        // A hand-edited entry that mcp_set would refuse never reaches an agent.
+        h.server.cfg.mcp.push(McpServer {
+            name: "broken".into(),
+            ..McpServer::default()
+        });
+        h.server.cfg.mcp.push(McpServer {
+            name: "a.b".into(),
+            command: vec!["x".into()],
+            ..McpServer::default()
+        });
+        let launch = h.server.mcp_launch(&fixed).unwrap();
+        let file = fs::read_to_string(launch.file.as_ref().unwrap().path()).unwrap();
+        assert!(!file.contains("broken") && !file.contains("a.b"), "{file}");
     }
 
     #[test]
@@ -668,6 +735,11 @@ mod tests {
                 json!({"url": "https://h/x", "header_set": {"X-A": "a\r\nb"}}),
             ),
             ("x", json!({"command": ["x"], "projects": ["relative"]})),
+            ("x", json!({"url": "https://user:pw@host/x"})),
+            (
+                "x",
+                json!({"url": "http://remote.test/x", "header_set": {"Authorization": "a"}}),
+            ),
         ] {
             let reply = set(&mut h, name, change.clone());
             assert_eq!(reply["ok"], false, "{name} {change}: {reply}");
@@ -689,6 +761,10 @@ mod tests {
     fn mcp_requests_are_refused_inside_a_pane() {
         for req in [
             Request::Mcp,
+            Request::McpSet {
+                name: "x".into(),
+                change: Default::default(),
+            },
             Request::McpRemove { name: "x".into() },
             Request::SkillSet {
                 name: "x".into(),
@@ -765,5 +841,35 @@ mod tests {
         });
         let commands = h.server.agent_commands(pane)["commands"].to_string();
         assert!(commands.contains("review"), "{commands}");
+    }
+
+    #[test]
+    fn a_variable_belongs_to_one_server_and_url_keys_stay_hidden() {
+        let mut h = Harness::new("mcp-collide");
+        let a = set(
+            &mut h,
+            "a",
+            json!({"command": ["a"], "env_set": {"GH_TOKEN": "1"}}),
+        );
+        assert_eq!(a, json!({"ok": true}));
+        let b = set(
+            &mut h,
+            "b",
+            json!({"command": ["b"], "env_set": {"GH_TOKEN": "2"}}),
+        );
+        assert_eq!(b["ok"], false, "{b}");
+        let again = set(&mut h, "a", json!({"env_set": {"GH_TOKEN": "3"}}));
+        assert_eq!(again, json!({"ok": true}));
+        let url = set(
+            &mut h,
+            "q",
+            json!({"url": "https://h.test/mcp?api_key=k-secret-4"}),
+        );
+        assert_eq!(url, json!({"ok": true}));
+        let status = h.server.request(Request::Mcp).to_string();
+        assert!(!status.contains("k-secret-4"), "{status}");
+        assert!(status.contains("https://h.test/mcp?…"), "{status}");
+        assert!(headers_ok("http://127.0.0.1:8080/mcp") && headers_ok("https://x/y"));
+        assert!(!headers_ok("http://localhost.evil.test/x"));
     }
 }

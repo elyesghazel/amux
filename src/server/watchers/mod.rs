@@ -1254,7 +1254,7 @@ impl Server {
             r.width.max(20),
             None,
             Some(&prompt),
-            run_args,
+            Some(run_args),
         )?;
         let wi = self.add_workspace(pane, Some(format!("{name} #{id}")), area);
         self.workspaces[wi].worktree = worktree;
@@ -1305,6 +1305,14 @@ impl Server {
                 Some(true) => {}
             }
         }
+    }
+
+    /// Whether agent `id` runs (or ran) a watcher item.
+    pub(super) fn watcher_agent(&self, id: &str) -> bool {
+        self.watchers
+            .items
+            .iter()
+            .any(|i| i.meta.agent.as_deref() == Some(id))
     }
 
     /// Follow an item's agent.

@@ -181,9 +181,14 @@ function ServerCard({
           className="prov-form"
           onSubmit={(e) => {
             e.preventDefault();
-            const change: McpChange = isUrl(target)
-              ? { url: target.trim() }
-              : { url: "", command: splitCommand(target) };
+            // The URL comes back without its query (it may hold a key):
+            // left as shown, it stays as saved.
+            const change: McpChange =
+              target.trim() === shown
+                ? {}
+                : isUrl(target)
+                  ? { url: target.trim() }
+                  : { url: "", command: splitCommand(target) };
             change.projects = splitFolders(folders);
             void run(() => onSave(server.name, change));
           }}

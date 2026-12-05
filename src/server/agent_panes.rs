@@ -366,7 +366,7 @@ impl Server {
         parent: Option<PaneId>,
         task: Option<&str>,
     ) -> Result<PaneId, String> {
-        self.spawn_limited(label, spec, rows, cols, parent, task, Vec::new())
+        self.spawn_limited(label, spec, rows, cols, parent, task, None)
     }
 
     /// `spawn_structured` with `run_args` added to the agent's command.
@@ -379,14 +379,15 @@ impl Server {
         cols: u16,
         parent: Option<PaneId>,
         task: Option<&str>,
-        run_args: Vec<String>,
+        watcher_args: Option<Vec<String>>,
     ) -> Result<PaneId, String> {
         let mut spec = spec;
         spec.validate()?;
         spec.project_settings = self.folder_trusted(&spec);
         let mut agent = AgentPane::new(agent::new_agent_id()?, spec);
         agent.preset = label.to_string();
-        agent.run_args = run_args;
+        agent.watcher_run = watcher_args.is_some();
+        agent.run_args = watcher_args.unwrap_or_default();
         let id = self.spawn_structured_agent(label, agent, (rows, cols), parent, None)?;
         if let Some(task) = task.filter(|t| !t.trim().is_empty()) {
             self.agent_prompt(id, task)?;
