@@ -11,6 +11,7 @@ import {
   environmentNote,
 } from "./environments";
 import { resetTime } from "./usage-view";
+import { isRecordingShortcut } from "./shortcuts";
 
 const EVERY_MS = 15_000;
 const AGAIN_MS = 1_200;
@@ -68,6 +69,7 @@ export function useEnvironments(): EnvState {
   useEffect(() => {
     if (!shell.current) return;
     const onKey = (event: KeyboardEvent) => {
+      if (isRecordingShortcut(event.target)) return;
       const at = environmentKey(event);
       const env = at === null ? undefined : shown.current[at];
       if (!env) return;

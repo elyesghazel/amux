@@ -240,3 +240,20 @@ test("the recorder normalizes physical keys and rejects IME, AltGr and extra Ctr
   assert.equal(chordFromEvent(ev("g", { altKey: true, ctrlKey: true, metaKey: true }), true), null);
   assert.equal(chordFromEvent(ev("g", { shiftKey: true }), false), null);
 });
+
+test("the recorder and stored preferences keep the desktop environment switch keys free", () => {
+  const keys = { mod: true, alt: true, key: "2" };
+  assert.deepEqual(rebind({}, "split", keys), { error: "That shortcut switches desktop environments." });
+  assert.deepEqual(readOverrides({ split: keys }), {});
+});
+
+test("plain-text paste stays available in text fields", () => {
+  for (const mac of [false, true]) {
+    const altKey = mac;
+    const event = ev("V", { ctrlKey: !mac, metaKey: mac, altKey, shiftKey: true });
+    const chord = { mod: true, alt: altKey, shift: true, key: "v" };
+    assert.deepEqual(rebind({}, "split", chord), { error: "That shortcut is used for editing." });
+    assert.deepEqual(readOverrides({ split: chord }), {});
+    assert.equal(matchKey(event, { ...desktop, mac, field: true }, keymapFor({ split: chord })), null);
+  }
+});

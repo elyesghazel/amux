@@ -16,7 +16,7 @@ import { type Dismissal, activity, activityLabel, buildTree, dismissal, inboxIte
 import { Overview } from "./overview";
 import { type ScheduleActions, Schedules } from "./schedules";
 import { Dialog, Palette, type PaletteItem, PauseAll, Settings } from "./palette";
-import { canOpenSettings } from "./shortcuts";
+import { canOpenSettings, isRecordingShortcut } from "./shortcuts";
 import { type Action, type Binding, type Hit, detectHost, detectMac, hitFor, keymapFor, matchKey, shortcutLabel, stepThread } from "./keymap";
 import { FindBar, KeysOverlay } from "./keys-overlay";
 import { ChatMove } from "./chat-move";
@@ -209,8 +209,8 @@ function useShortcuts(handlers: {
   ref.current = handlers;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (isRecordingShortcut(event.target)) return;
       const active = document.activeElement;
-      if (active?.hasAttribute("data-record-shortcut")) return;
       const hit = matchKey(event, {
         host: keyHost,
         mac: keyMac,

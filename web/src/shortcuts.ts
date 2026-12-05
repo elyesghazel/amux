@@ -22,3 +22,8 @@ export function canOpenSettings(state: {
   if (state.usageConfirm || state.otherModal) return false;
   return state.dialog === null || state.dialog === "palette";
 }
+
+/** A capture-phase listener must leave the recorder's keystrokes to it. */
+export function isRecordingShortcut(target: EventTarget | null): boolean {
+  return target instanceof Element && target.hasAttribute("data-record-shortcut");
+}

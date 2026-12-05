@@ -105,6 +105,7 @@ export function fixedKeysFor(host: Host, mac: boolean): readonly { label: string
     ...(host === "desktop" ? [
       { label: "Open the New tab", keys: "Ctrl+T" },
       { label: "Next / previous workspace", keys: "Ctrl+Tab / Ctrl+Shift+Tab" },
+      { label: "Environment 1-9", keys: "Ctrl+Alt+1..9" },
     ] : []),
   ];
 }
@@ -206,16 +207,24 @@ function allowedChord(action: Action, chord: Chord): boolean {
     (action !== "workspace" || chord.key === "1");
 }
 
+function editingChord(chord: Chord): boolean {
+  if (!chord.mod) return false;
+  if (chord.alt) return !!chord.shift && chord.key === "v";
+  return (chord.shift ? /^[cvxz]$/ : /^[acvxyz]$/).test(chord.key);
+}
+
 function builtInConflict(chord: Chord): string | null {
-  if (!chord.mod || chord.alt) return null;
+  if (editingChord(chord)) return "That shortcut is used for editing.";
+  if (!chord.mod) return null;
+  if (chord.alt) {
+    return !chord.shift && WORKSPACE_KEYS.test(chord.key) ? "That shortcut switches desktop environments." : null;
+  }
   if (reserved(chord, "browser") || chord.key === "q" ||
       (!chord.shift && /^[dhloprstu]$/.test(chord.key)) ||
       (chord.shift && /^[bcijnorst]$/.test(chord.key))) {
     return "That shortcut is reserved by browsers or the desktop.";
   }
-  if ((!chord.shift && /^[acvxyz0]$/.test(chord.key)) || (chord.shift && chord.key === "z")) {
-    return "That shortcut is used for editing or zoom.";
-  }
+  if (!chord.shift && chord.key === "0") return "That shortcut resets zoom.";
   return null;
 }
 
@@ -320,6 +329,10 @@ export function matchKey(event: KeyEventLike, ctx: KeyContext, bindings: readonl
   if (event.isComposing || event.keyCode === 229) return null;
   if (event.getModifierState("AltGraph")) return null;
   if (!event.ctrlKey && !event.metaKey && !event.altKey) return null;
+  if (ctx.field) {
+    const chord = chordFromEvent(event, ctx.mac);
+    if (chord && editingChord(chord)) return null;
+  }
   const key = eventKey(event);
   for (const binding of bindings) {
     if (ctx.terminal && !binding.inTerminal) continue;
