@@ -432,6 +432,69 @@ pub fn search(args: &[String]) -> Result<()> {
 
 /// A snippet with its UTF-16 `marks` shown as bold (on a terminal) or in
 /// brackets, every other control or invisible character as `<U+XXXX>`.
+const HISTORY_USAGE: &str =
+    "usage: perch history export [--since CURSOR|YYYY-MM-DD] [--agent ID] --jsonl";
+
+pub fn history(args: &[String]) -> Result<()> {
+    use std::io::Write;
+
+    let [action, options @ ..] = args else {
+        bail!("{HISTORY_USAGE}");
+    };
+    if action != "export" {
+        bail!("{HISTORY_USAGE}");
+    }
+    let mut req = crate::proto::HistoryExportReq::default();
+    let mut jsonl = false;
+    let mut args = options.iter();
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--since" if req.cursor.is_none() && req.since_ms.is_none() => {
+                let since = args.next().context(HISTORY_USAGE)?;
+                if since.starts_with("v1:") {
+                    req.cursor = Some(since.clone());
+                } else {
+                    req.since_ms = Some(when(
+                        since,
+                        std::time::UNIX_EPOCH.elapsed()?.as_millis() as u64,
+                        false,
+                    )?);
+                }
+            }
+            "--agent" if req.agent.is_none() => {
+                req.agent = Some(args.next().context(HISTORY_USAGE)?.clone());
+            }
+            "--jsonl" => jsonl = true,
+            _ => bail!("{HISTORY_USAGE}"),
+        }
+    }
+    anyhow::ensure!(jsonl, "{HISTORY_USAGE}");
+
+    let mut output = std::io::BufWriter::new(std::io::stdout().lock());
+    loop {
+        let reply = ipc::request(&Request::HistoryExport(req.clone()))?;
+        anyhow::ensure!(reply["version"] == 1, "unsupported history export version");
+        let records = reply["records"]
+            .as_array()
+            .context("missing history records")?;
+        let cursor = reply["cursor"].as_str().context("missing history cursor")?;
+        let more = reply["more"]
+            .as_bool()
+            .context("missing history continuation")?;
+        for record in records {
+            writeln!(output, "{record}")?;
+        }
+        let checkpoint = json!({"version": 1, "type": "checkpoint", "cursor": cursor});
+        writeln!(output, "{checkpoint}")?;
+        output.flush()?;
+        if !more {
+            return Ok(());
+        }
+        req.cursor = Some(cursor.into());
+        req.since_ms = None;
+    }
+}
+
 fn marked(snippet: &str, marks: &Value, tty: bool) -> String {
     let ranges: Vec<(u64, u64)> = marks
         .as_array()

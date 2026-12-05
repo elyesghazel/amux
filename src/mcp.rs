@@ -90,6 +90,19 @@ fn tools() -> Value {
             }
         },
         {
+            "name": "history_export",
+            "description": "Read one page of versioned agent history on the local daemon. Only available outside perch panes. Pass back its cursor to continue.",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "cursor": { "type": "string" },
+                    "since_ms": { "type": "integer", "minimum": 0, "description": "First page only, inclusive Unix milliseconds" },
+                    "agent": { "type": "string", "description": "Optional thread ID; keep it fixed when resuming" }
+                }
+            }
+        },
+        {
             "name": "close_agent",
             "description": "Stop an agent and close its pane.",
             "inputSchema": { "type": "object", "properties": { "pane": { "type": "integer" } }, "required": ["pane"] }
@@ -191,6 +204,11 @@ fn call(name: &str, a: &Value) -> Result<Value> {
                 in_pane: false,
             })?;
             json!({ "sent": true })
+        }
+        "history_export" => {
+            let req =
+                serde_json::from_value(a.clone()).context("invalid history export arguments")?;
+            ipc::request(&Request::HistoryExport(req))?
         }
         "close_agent" => {
             ipc::request(&Request::Close {

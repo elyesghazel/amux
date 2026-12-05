@@ -1414,6 +1414,8 @@ pub enum Request {
     /// Full-text search over the stored agent history (#29), newest first.
     /// Full scope like every request; history holds tool output.
     Search(SearchReq),
+    /// A page of transcript updates. Local line protocol only.
+    HistoryExport(HistoryExportReq),
     /// Address a named profile in this open agent thread (#34).
     ProfileMention {
         thread: PaneId,
@@ -1491,6 +1493,14 @@ pub struct McpChange {
     pub header_set: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub header_remove: Vec<String>,
+}
+
+/// One page of the local transcript feed. The date is inclusive, in Unix milliseconds.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HistoryExportReq {
+    pub cursor: Option<String>,
+    pub since_ms: Option<u64>,
+    pub agent: Option<String>,
 }
 
 /// What `ProviderSet` changes; a field left out stays as it is.

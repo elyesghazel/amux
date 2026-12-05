@@ -88,8 +88,8 @@ const BUSY: std::time::Duration = std::time::Duration::from_secs(5);
 /// Schema version: 2 added `agents.legs` (#55), 3 `agents.parked_limit`
 /// (#31), 4 the schedules (#26), 5 the search index (#29), 6 `agents.meters`
 /// (#45), 7 `agents.links` (#57), 8 `agents.profile` (#34), 9 `agents.plan`
-/// (#46), 10 `agents.queue` (#80).
-const VERSION: i64 = 10;
+/// (#46), 10 `agents.queue` (#80), 11 the history export feed (#114).
+const VERSION: i64 = 11;
 /// Pre-profile daemons reject this provider instead of resuming the session
 /// with the ordinary Claude preset. Current readers require its binding.
 const PROFILE_PROVIDER: &str = "claude-profile";
@@ -255,7 +255,7 @@ impl Store {
             super::search::migrate(&mut db).context("building the search index")?;
         }
         if version < VERSION {
-            db.pragma_update(None, "user_version", VERSION)?;
+            super::history::migrate(&mut db).context("building the history export feed")?;
         }
         let store = Self {
             db,
@@ -559,6 +559,7 @@ impl Store {
     pub fn purge(&mut self, agent: Option<&str>) -> Result<usize, String> {
         let result = (|| {
             let tx = self.db.transaction()?;
+            super::history::record_deletion(&tx, agent, super::agent_panes::now_ms() as i64)?;
             let deleted = match agent {
                 // Open requests stay tracked: a restart still reports them lost.
                 Some(agent) => tx.execute("DELETE FROM events WHERE agent = ?1", params![agent])?,
@@ -647,23 +648,32 @@ impl Store {
             .unwrap_or_default()
             .as_millis() as i64;
         let cutoff = now - KEEP_CLOSED_MS;
-        let deleted = self.db.execute(
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO history_feed (agent, ts)
+             SELECT id, ?2 FROM agents WHERE closed_ms < ?1 AND
+                 (profile IS NULL OR session_id IS NULL OR
+                  EXISTS (SELECT 1 FROM events WHERE events.agent = agents.id))",
+            params![cutoff, now],
+        )?;
+        let deleted = tx.execute(
             "DELETE FROM events WHERE agent IN (SELECT id FROM agents WHERE closed_ms < ?1)",
             params![cutoff],
         )?;
         // A profile session's row stays (its events are gone): it holds the
         // session id the next mention in that thread resumes (#34).
-        self.db.execute(
+        tx.execute(
             "DELETE FROM agents WHERE closed_ms < ?1 AND (profile IS NULL OR session_id IS NULL)",
             params![cutoff],
         )?;
         // Nothing can mention a profile in a thread that is gone for good.
-        self.db.execute(
+        tx.execute(
             "DELETE FROM agents WHERE closed_ms < ?1 AND profile IS NOT NULL
              AND (CASE WHEN json_valid(profile) THEN json_extract(profile, '$.thread') END)
                  NOT IN (SELECT id FROM agents)",
             params![cutoff],
         )?;
+        tx.commit()?;
         if deleted > 0 {
             self.truncate_log(false)?;
         }

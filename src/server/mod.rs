@@ -14,6 +14,7 @@ mod cron;
 mod dictation;
 mod files;
 mod handoff;
+mod history;
 mod install;
 mod listen;
 mod mcp_servers;
@@ -526,6 +527,14 @@ fn run(
                 server.provider_fetched(client, request, &plan, result)
             }
             Ok(ServerEvent::ConnectorRevoked(client)) => server.connector_revoked(&client),
+            Ok(ServerEvent::Request(Request::HistoryExport(req), reply)) => {
+                let result = match &server.store {
+                    Some(store) => history::page(store, req)
+                        .unwrap_or_else(|e| json!({"ok": false, "error": e.to_string()})),
+                    None => json!({"ok": false, "error": "agent history storage is unavailable"}),
+                };
+                let _ = reply.send(result);
+            }
             Ok(ServerEvent::Request(Request::Search(search), reply)) => {
                 if let Some(response) =
                     server.search_async(search, search::Reply::Line(reply.clone()))

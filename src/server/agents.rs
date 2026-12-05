@@ -58,6 +58,7 @@ impl Server {
             | Request::WorktreeInfo { .. }
             | Request::CloseWorkspace { .. }
             | Request::Search(_)
+            | Request::HistoryExport(_)
             | Request::SetupStatus
             | Request::SetupDefaults { .. }
             | Request::Providers
@@ -188,6 +189,7 @@ impl Server {
                 json!({ "ok": true, "panes": panes })
             }
             Request::Search(search) => self.search(search),
+            Request::HistoryExport(_) => err(super::history::LOCAL_ONLY),
             Request::ProfileMention {
                 thread,
                 handle,

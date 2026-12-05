@@ -1502,7 +1502,7 @@ with open(sys.argv[2], "w") as out:
     }
 
     #[test]
-    fn purging_and_searching_agent_history_are_refused_from_inside_a_pane() {
+    fn history_export_search_and_purge_are_refused_from_inside_a_pane() {
         let daemon = TestDaemon::start(Config::default());
         let dir = daemon.socket.parent().unwrap();
         let script = dir.join("purge.py");
@@ -1511,7 +1511,7 @@ with open(sys.argv[2], "w") as out:
             &script,
             r#"import socket, sys
 with open(sys.argv[2], "w") as out:
-    for request in [b'{"op":"agents_purge","all":true}\n', b'{"op":"search","query":"anything"}\n']:
+    for request in [b'{"op":"agents_purge","all":true}\n', b'{"op":"search","query":"anything"}\n', b'{"op":"history_export"}\n']:
         s = socket.socket(socket.AF_UNIX)
         s.connect(sys.argv[1])
         s.sendall(request)
@@ -1539,10 +1539,10 @@ with open(sys.argv[2], "w") as out:
         };
         let replies: Vec<Value> = reply
             .lines()
-            .take(2)
+            .take(3)
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(replies.len(), 2, "{reply}");
+        assert_eq!(replies.len(), 3, "{reply}");
         for refused in &replies {
             assert_eq!(refused["ok"], false, "{refused}");
             assert!(
@@ -1852,7 +1852,7 @@ os.waitpid(middle, 0)
             r#"import socket, sys
 with open(sys.argv[2], "w") as out:
     for request in [b'{"op":"pair","label":"agent"}\n', b'{"op":"agents_purge","all":true}\n',
-                    b'{"op":"search","query":"anything"}\n']:
+                    b'{"op":"search","query":"anything"}\n', b'{"op":"history_export"}\n']:
         s = socket.socket(socket.AF_UNIX)
         s.connect(sys.argv[1])
         s.sendall(request)
@@ -1893,7 +1893,7 @@ with open(sys.argv[2], "w") as out:
         );
         daemon.legacy(&json!({"op": "spawn", "command": command}).to_string());
 
-        let legacy_replies = pane_replies(&legacy_out, 3);
+        let legacy_replies = pane_replies(&legacy_out, 4);
         let ws_replies = pane_replies(&ws_out, 4);
         // Both left the pane's session and were reparented: to the daemon,
         // its child subreaper.
@@ -1902,7 +1902,7 @@ with open(sys.argv[2], "w") as out:
             let (ppid, _session) = text.trim().split_once(' ').unwrap();
             assert_eq!(ppid, std::process::id().to_string(), "{text}");
         }
-        assert_eq!(legacy_replies.len(), 3, "{legacy_replies:?}");
+        assert_eq!(legacy_replies.len(), 4, "{legacy_replies:?}");
         for refused in &legacy_replies {
             assert_eq!(refused["ok"], false, "{refused}");
             let error = refused["error"].as_str().unwrap();
@@ -2859,6 +2859,36 @@ with open(sys.argv[2], "w") as out:
             }
         };
         assert!(refused.contains("view-only"), "{refused}");
+    }
+
+    #[test]
+    fn history_export_is_available_only_over_the_local_line_protocol() {
+        let daemon = TestDaemon::start_tcp();
+        let reply = daemon.legacy(r#"{"op":"history_export"}"#);
+        assert_eq!(reply["error"], "agent history storage is unavailable");
+
+        let export = || Request::HistoryExport(Default::default());
+        let reply = request(&mut daemon.connect(), 1, export());
+        assert_eq!(reply["error"], history::LOCAL_ONLY);
+
+        let (token, address) = pair(&daemon, "full device", "full");
+        let reply = request(&mut attach(&address, &token), 2, export());
+        assert_eq!(reply["error"], history::LOCAL_ONLY);
+
+        let (token, _) = pair(&daemon, "view device", "view");
+        let mut view = attach(&address, &token);
+        let message = ClientMsg::Request {
+            id: 3,
+            req: export(),
+        };
+        view.send(transport::encode_client(&message).unwrap())
+            .unwrap();
+        loop {
+            if let ServerMsg::Reply { id: 3, result } = receive(&mut view) {
+                assert!(result.unwrap_err().contains("view-only"));
+                break;
+            }
+        }
     }
 
     #[test]

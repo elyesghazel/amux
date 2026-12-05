@@ -1005,6 +1005,12 @@ fn legacy(mut stream: UnixStream, shared: &Shared) -> Result<()> {
         *in_pane = peer_in_pane(&stream, shared);
     }
     let reply = match parsed {
+        Ok(Request::HistoryExport(_)) if !cfg!(target_os = "linux") => {
+            json!({"ok": false, "error": "history export needs Linux peer process verification"})
+        }
+        Ok(Request::HistoryExport(_)) if peer_in_pane(&stream, shared) => {
+            json!({"ok": false, "error": super::history::OUTSIDE_PANES})
+        }
         Ok(Request::Pair { .. } | Request::Revoke { .. }) if peer_in_pane(&stream, shared) => {
             json!({
                 "ok": false,

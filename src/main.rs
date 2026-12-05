@@ -137,6 +137,8 @@ agents:
       --provider P  --agent ID  --pane N  -w WORKSPACE
       --since WHEN  --until WHEN (YYYY-MM-DD or 30m/12h/7d)
       --limit N  --after CURSOR  --fts (FTS5 syntax)  --json
+  perch history export [--since CURSOR|DATE] [--agent ID] --jsonl
+                             stream history from the local Unix socket
   perch mcp                   MCP server with these as tools (Claude panes get
                              it automatically)
 
@@ -319,6 +321,10 @@ fn real_main() -> Result<()> {
         Some("worktree") => {
             attach_only("worktree")?;
             return cli::worktree(&args[1..]);
+        }
+        Some("history") => {
+            attach_only("history")?;
+            return cli::history(&args[1..]);
         }
         Some("search") => {
             attach_only("search")?;
