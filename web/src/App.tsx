@@ -844,6 +844,11 @@ function Session({ name, openHome, onRetry, onPaired }: SessionProps) {
         else openPane(pane);
       },
       thread: threads,
+      fork: features.includes("thread_forks") ? async (pane, agent, event, replacement) => {
+        const result = await command({ op: "agent_fork", pane, agent, event, replacement });
+        if ("Ok" in result && typeof result.Ok === "number") setPendingOpen(result.Ok);
+        return result;
+      } : undefined,
       chatMove: features.includes("chats") && chatsDir ? (meta) => setMovingChat(meta.id) : undefined,
       chatsDir,
       room: features.includes("rooms")

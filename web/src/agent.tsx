@@ -224,6 +224,7 @@ export interface AgentHost {
   /** Settle, archive, restore or pin a thread (#32); undefined with a daemon
    * that can't. Failures are shown by the host. */
   thread?: (meta: PaneMeta, action: ThreadAction) => void;
+  fork?: (pane: PaneId, agent: string, event: number, replacement?: string) => Promise<ReplyResult>;
   /** Turn a No folder chat into a workspace (#111); undefined unless the
    * pane's folder is a chat and the daemon can move it. */
   chatMove?: (meta: PaneMeta) => void;
@@ -367,8 +368,8 @@ export function prettyJson(value: unknown): string {
 }
 
 type Item =
-  | { type: "user"; id: number; text: string }
-  | { type: "text"; id: number; text: string }
+  | { type: "user"; id: number; text: string; editable?: boolean }
+  | { type: "text"; id: number; text: string; inherited: boolean }
   | { type: "reasoning"; id: number; text: string }
   | { type: "tool"; id: number; name: string; input: unknown; result?: { id?: number; text: string; error: boolean }; useId: string | null }
   | { type: "permission"; id: number; event: AgentEvent; decision?: string }
@@ -416,15 +417,20 @@ function toItems(events: AgentEvent[]): Item[] {
   const items: Item[] = [];
   const tools = new Map<string, Extract<Item, { type: "tool" }>>();
   const asks = new Map<string, Extract<Item, { type: "permission" }>>();
+  let userTurn: Extract<Item, { type: "user" }> | undefined;
   for (const e of events) {
     switch (e.kind) {
-      case "user":
-        items.push({ type: "user", id: e.id, text: str(e.text) });
+      case "user": {
+        const user = { type: "user" as const, id: e.id, text: str(e.text) };
+        if (e.steer !== true) userTurn = user;
+        items.push(user);
         break;
+      }
       case "text":
-        items.push({ type: "text", id: e.id, text: str(e.text) });
+        items.push({ type: "text", id: e.id, text: str(e.text), inherited: e.fork_history === true });
         break;
       case "room_user": {
+        if (e.steer !== true) userTurn = undefined;
         const to = Array.isArray(e.to) ? e.to.flatMap((p) => profileOf(p) ?? []) : [];
         items.push({ type: "ask", id: e.id, text: str(e.text), to });
         break;
@@ -467,6 +473,8 @@ function toItems(events: AgentEvent[]): Item[] {
         break;
       }
       case "turn_end":
+        if (userTurn) userTurn.editable = !!e.codex_turn;
+        userTurn = undefined;
         items.push({ type: "turn", id: e.id, event: e, files: editedFiles(items) });
         break;
       case "notice":
@@ -550,9 +558,65 @@ export function ChatView({
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [editing, setEditing] = useState<{ event: number; text: string } | null>(null);
+  const [forking, setForking] = useState(false);
+  const [forkError, setForkError] = useState<{ event: number; text: string } | null>(null);
   const hostRef = useRef(host);
   hostRef.current = host;
   const agent = meta.agent!;
+  const canFork = host.live && !!host.fork && agent.provider === "codex" && !agent.archived;
+
+  async function fork(event: number, replacement?: string) {
+    if (!canFork || !host.fork || forking) return;
+    setForking(true);
+    setForkError(null);
+    const failed = failure(await host.fork(pane, agent.id, event, replacement));
+    setForking(false);
+    if (failed) setForkError({ event, text: failed });
+    else setEditing(null);
+  }
+
+  function forkControls(item: Item) {
+    if (!canFork) return null;
+    const failure = forkError?.event === item.id && <div className="error" role="alert">{forkError.text}</div>;
+    if (item.type === "user" && item.editable) {
+      if (editing?.event !== item.id) {
+        return <button type="button" className="button quiet" disabled={forking} onClick={() => {
+          setForkError(null);
+          setEditing({ event: item.id, text: item.text });
+        }}>Edit from here</button>;
+      }
+      return (
+        <form className="fork-edit" onSubmit={(event) => {
+          event.preventDefault();
+          void fork(item.id, editing.text);
+        }}>
+          <textarea aria-label="Edited message" autoFocus value={editing.text} rows={3}
+            disabled={forking} onChange={(event) => setEditing({ event: item.id, text: event.target.value })} />
+          <div className="fork-actions">
+            <button type="button" className="button quiet" disabled={forking} onClick={() => {
+              setEditing(null);
+              setForkError(null);
+            }}>Cancel</button>
+            <button type="submit" className="button primary" disabled={forking || !editing.text.trim()}>
+              Run in new thread
+            </button>
+          </div>
+          {failure}
+        </form>
+      );
+    }
+    if (item.type === "turn" && item.event.codex_turn) {
+      return <>
+        <button type="button" className="button quiet" disabled={forking} onClick={() => void fork(item.id)}>
+          Fork from this reply
+        </button>
+        {failure}
+      </>;
+    }
+    return null;
+  }
+
   const attached = useAttachments(pane);
   // Profiles are mentioned from a thread's own pane, not from a profile's.
   const room = agent.profile ? undefined : host.room;
@@ -764,7 +828,8 @@ export function ChatView({
   const latestReply = useMemo(() => {
     for (let i = items.length - 1; i >= 0; i--) {
       if (items[i]!.type === "user") return null;
-      if (items[i]!.type === "text") return items[i]!.id;
+      const item = items[i]!;
+      if (item.type === "text") return item.inherited ? null : item.id;
     }
     return null;
   }, [items]);
@@ -895,6 +960,7 @@ export function ChatView({
                 : undefined
             }
             host={host}
+            forkControls={forkControls(item)}
             reply={item.id === latestReply ? widgetAnswer : null}
             settle={
               item.id === items.at(-1)?.id && host.thread && !agent.settled && canPutAside(agent)
@@ -1188,6 +1254,7 @@ function ChatItem({
   parked,
   files,
   settle,
+  forkControls,
   reply,
 }: {
   item: Item;
@@ -1199,12 +1266,15 @@ function ChatItem({
   files?: { pane: PaneId; paths: string[]; onPreview(file: PreviewSelection, trigger: HTMLButtonElement): void };
   /** Settle the thread (#32), offered on the done card that ends it. */
   settle?: () => void;
+  forkControls?: React.ReactNode;
   /** Where this reply's widgets send answers (#37); null keeps them inert. */
   reply?: WidgetAnswer | null;
 }) {
   switch (item.type) {
-    case "user":
-      return <div className="msg user" data-event={item.id}>{visible(item.text)}</div>;
+    case "user": {
+      const bubble = <div className="msg user" data-event={item.id}>{visible(item.text)}</div>;
+      return forkControls ? <div className="fork-user">{bubble}{forkControls}</div> : bubble;
+    }
     case "text":
       return (
         <div className="msg assistant md" data-event={item.id}>
@@ -1262,18 +1332,22 @@ function ChatItem({
       // Cost and the session id sit in the pane header, not in the chat.
       if (failed || item.files === 0) {
         const parts = [failed ? "turn failed" : "done", ...(time ? [time] : [])];
-        return <div className={`turn${failed ? " failed" : ""}`} data-event={item.id}>{parts.join(" · ")}</div>;
+        return <div className={`turn${failed ? " failed" : ""}`} data-event={item.id}>
+          {parts.join(" · ")}
+          {forkControls && <div className="fork-actions">{forkControls}</div>}
+        </div>;
       }
       return (
         <div className="done-card" data-event={item.id}>
           <div className="done-head">{time ? `Done in ${time}` : "Done"}</div>
           <div className="done-stats">{item.files === 1 ? "1 file edited" : `${item.files} files edited`}</div>
-          {settle && (
-            <div className="done-actions">
-              <button type="button" className="button quiet" title="Done for now: folds under Settled" onClick={settle}>
+          {(settle || forkControls) && (
+            <div className="done-actions fork-actions">
+              {settle && <button type="button" className="button quiet" title="Done for now: folds under Settled" onClick={settle}>
                 <Icon name="check" />
                 Settle
-              </button>
+              </button>}
+              {forkControls}
             </div>
           )}
         </div>

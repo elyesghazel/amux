@@ -337,6 +337,7 @@ export type Command =
       continue_from?: PaneId;
     }
   | { op: "agent_brief"; pane: PaneId }
+  | { op: "agent_fork"; pane: PaneId; agent: string; event: number; replacement?: string }
   | { op: "agent_set_mode"; pane: PaneId; mode: string; confirm_bypass?: boolean }
   /** Switch model and effort from the next turn on (#77); null: the default. */
   | { op: "agent_set_model"; pane: PaneId; model: string | null; effort: string | null }
