@@ -33,6 +33,11 @@ jobs:
         working-directory: web
       - run: test -f web/dist/index.html
       - run: rustup target add ${{ matrix.arch }}-unknown-linux-musl
+      # ring compiles C, so the musl target needs a musl C compiler (the runner
+      # is native for each arch, so plain musl-gcc fits both).
+      - run: |
+          sudo apt-get update -q && sudo apt-get install -y -q musl-tools
+          echo "CC_${{ matrix.arch }}_unknown_linux_musl=musl-gcc" >> "$GITHUB_ENV"
       - run: cargo test --locked --release
       - run: cargo build --locked --release --bin perch --target ${{ matrix.arch }}-unknown-linux-musl
       - name: Pack
