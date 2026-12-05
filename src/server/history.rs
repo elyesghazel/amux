@@ -18,9 +18,10 @@ pub(super) const OUTSIDE_PANES: &str =
 pub(super) fn migrate(db: &mut Connection) -> Result<()> {
     let tx = db.transaction()?;
     tx.execute_batch(
-        "CREATE TABLE history_identity (id TEXT NOT NULL);
-         INSERT INTO history_identity VALUES (lower(hex(randomblob(16))));
-         CREATE TABLE history_feed (
+        "CREATE TABLE IF NOT EXISTS history_identity (id TEXT NOT NULL);
+         INSERT INTO history_identity SELECT lower(hex(randomblob(16)))
+         WHERE NOT EXISTS (SELECT 1 FROM history_identity);
+         CREATE TABLE IF NOT EXISTS history_feed (
              seq INTEGER PRIMARY KEY AUTOINCREMENT,
              agent TEXT NOT NULL,
              event INTEGER,
@@ -28,8 +29,8 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
              provider TEXT,
              model TEXT
          );
-         CREATE UNIQUE INDEX history_by_event ON history_feed (agent, event);
-         CREATE INDEX history_by_agent ON history_feed (agent, seq);
+         CREATE UNIQUE INDEX IF NOT EXISTS history_by_event ON history_feed (agent, event);
+         CREATE INDEX IF NOT EXISTS history_by_agent ON history_feed (agent, seq);
 
          INSERT INTO history_feed (agent, event, ts, provider, model)
          SELECT e.agent, e.id, e.ts,
@@ -42,9 +43,12 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
                         THEN a.model END
               END
          FROM events e JOIN agents a ON a.id = e.agent
+         WHERE NOT EXISTS (
+             SELECT 1 FROM history_feed f WHERE f.agent = e.agent AND f.event = e.id
+         )
          ORDER BY e.agent, e.id;
 
-         CREATE TRIGGER history_insert AFTER INSERT ON events BEGIN
+         CREATE TRIGGER IF NOT EXISTS history_insert AFTER INSERT ON events BEGIN
              INSERT INTO history_feed (agent, event, ts, provider, model)
              SELECT new.agent, new.id, new.ts,
                  COALESCE(CASE WHEN json_valid(new.body)
@@ -56,7 +60,7 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
                           END, model)
              FROM agents WHERE id = new.agent;
          END;
-         CREATE TRIGGER history_remove AFTER DELETE ON events BEGIN
+         CREATE TRIGGER IF NOT EXISTS history_remove AFTER DELETE ON events BEGIN
              DELETE FROM history_feed WHERE agent = old.agent AND event = old.id;
          END;
          PRAGMA user_version = 11;",
@@ -444,6 +448,9 @@ mod tests {
         assert_eq!(all["records"][0]["text"], "old prompt");
         assert_eq!(all["records"][1]["event_id"], 2);
         next(&mut req, &all);
+        // An older migration can reset the marker. It must not change
+        // the cursor or append copies of events already in the feed.
+        store.db.pragma_update(None, "user_version", 10).unwrap();
         drop(store);
         let store = Store::open(&path).unwrap();
         assert_eq!(page(&store, req).unwrap()["records"], json!([]));

@@ -311,6 +311,7 @@ mod tests {
                 "wait_for_agents",
                 "read_agent",
                 "send_to_agent",
+                "history_export",
                 "close_agent"
             ]
         );
