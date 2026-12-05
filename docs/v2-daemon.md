@@ -1217,6 +1217,14 @@ saves settings it loaded earlier can still overwrite them (not fixed). A TCP cli
 machine only without forwarding headers, with a loopback `Host` and with no `Origin` or a loopback one,
 so a proxy in front of an own domain that rewrites `Host` does not make remote browsers local.
 
+### History export (#114)
+
+`perch history export --jsonl` and the stdio MCP tool `history_export`
+page through retained structured events and history deletions. The
+`history_export` request is accepted on the owner-only Unix line protocol
+after the Linux peer process check. It has no WebSocket or remote connector
+access. See [the record format and consumer example](history-export.md).
+
 ## 4. CLI, hooks, MCP
 
 - `cli.rs` and `mcp.rs` only call `ipc::request`, so they stay unchanged: `PERCH_SOCKET` now points at the daemon.
