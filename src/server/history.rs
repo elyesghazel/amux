@@ -294,7 +294,8 @@ mod tests {
         let records = first["records"].as_array().unwrap();
         assert_eq!(first["more"], true);
         assert_eq!(records.len(), 100);
-        for (pair, provider) in records[..6].chunks_exact(2).zip(["claude", "codex", "acp"]) {
+        let (tool_events, _) = records[..6].as_chunks::<2>();
+        for (pair, provider) in tool_events.iter().zip(["claude", "codex", "acp"]) {
             let call = &pair[0];
             assert_eq!(call["provider"], provider);
             assert_eq!(call["folder"], "/workspace");
