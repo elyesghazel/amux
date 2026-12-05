@@ -671,7 +671,7 @@ only that agent.
   `PERCH_PANE_TOKEN`: nothing in it needs them (no hooks, no perch MCP server), and with `PERCH_PANE` but no
   token a `perch` call from its tools is rejected instead of acting as the pane. Prompts and agent output are
   never written to the daemon log.
-- Not from inside a pane: `agent_answer`, `new_agent`, `agent_brief`, `agent_set_mode`, `agent_set_model`, `trust_folder`, `agent_handoff`, `agent_resume`, `config_set`,
+- Not from inside a pane: `agent_answer`, `new_agent`, `agent_fork`, `agent_brief`, `agent_set_mode`, `agent_set_model`, `trust_folder`, `agent_handoff`, `agent_resume`, `config_set`,
   `agents_purge`, `schedule_save`, `schedule_enable`, `schedule_delete`, `schedule_run` and `usage_reset`,
   and `/allow`, `/deny`, `/always`, `/trust`, `/handoff`, `/resume` typed into an agent pane, are refused when the WebSocket peer on the local socket is a pane's process or a
   descendant of one (terminal or agent pane) or of the daemon, the same `SO_PEERCRED` + `/proc` walk as for
