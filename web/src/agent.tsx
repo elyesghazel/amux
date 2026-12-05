@@ -418,6 +418,8 @@ function toItems(events: AgentEvent[]): Item[] {
   const tools = new Map<string, Extract<Item, { type: "tool" }>>();
   const asks = new Map<string, Extract<Item, { type: "permission" }>>();
   let userTurn: Extract<Item, { type: "user" }> | undefined;
+  // An edit needs the turn before it to be a fork point too, or none at all.
+  let anchored = true;
   for (const e of events) {
     switch (e.kind) {
       case "user": {
@@ -473,8 +475,9 @@ function toItems(events: AgentEvent[]): Item[] {
         break;
       }
       case "turn_end":
-        if (userTurn) userTurn.editable = !!e.codex_turn;
+        if (userTurn) userTurn.editable = anchored && !!e.codex_turn;
         userTurn = undefined;
+        anchored = !!e.codex_turn;
         items.push({ type: "turn", id: e.id, event: e, files: editedFiles(items) });
         break;
       case "notice":
