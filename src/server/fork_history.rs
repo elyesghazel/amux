@@ -1,5 +1,7 @@
 //! Select a verified native turn from the daemon's transcript.
 
+use std::time::Instant;
+
 use serde_json::{Value, json};
 
 use crate::layout::{PaneId, inner};
@@ -91,7 +93,7 @@ impl Server {
             .store
             .as_mut()
             .ok_or("agent history storage is required for forks")?;
-        let history = select(
+        let mut history = select(
             store,
             expected_agent,
             &session,
@@ -110,8 +112,17 @@ impl Server {
         fork.preset = preset.clone();
         let immediate = history.anchor.is_none();
         fork.codex_fork = history.anchor;
-        if !immediate {
-            fork.fork_replacement = replacement.clone();
+        if !immediate && let Some(text) = &replacement {
+            // The edit waits in memory for Codex to confirm the fork. Keep
+            // its words in the history, so a failure or restart loses nothing.
+            history.events.push(json!({
+                "kind": "notice",
+                "level": "info",
+                "text": format!(
+                    "Edited message, sent once Codex confirms the fork. Send it again if that fails:\n{text}"
+                ),
+            }));
+            fork.fork_replacement = Some(text.clone());
         }
         let copy = self.spawn_structured_agent(
             &preset,
@@ -130,6 +141,30 @@ impl Server {
             self.user_agent_prompt(copy, &text)?;
         }
         Ok(())
+    }
+}
+
+impl Server {
+    /// Stop forks Codex never confirmed.
+    pub(super) fn forks_due(&mut self, now: Instant) {
+        let late: Vec<PaneId> = self
+            .panes
+            .iter_mut()
+            .filter_map(|(&pane, session)| {
+                let overdue = session.agent.as_deref_mut()?.codex_fork_overdue(now);
+                overdue.then_some(pane)
+            })
+            .collect();
+        for pane in late {
+            let mut events = Vec::new();
+            if let Ok(agent) = self.agent_mut(pane) {
+                agent.codex_abort(
+                    "Codex did not confirm the fork in time; no prompt was sent.",
+                    &mut events,
+                );
+            }
+            self.agent_emit(pane, events);
+        }
     }
 }
 

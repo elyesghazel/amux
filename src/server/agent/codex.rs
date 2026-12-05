@@ -31,6 +31,9 @@ use super::{
 /// and `read-only` (approval `on-request`, read-only sandbox).
 pub const CODEX_MODES: &[&str] = &["default", "untrusted", "read-only"];
 
+/// How long a Codex process may take to confirm a fork.
+const FORK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Prompts held while the thread is still starting.
 const MAX_QUEUED: usize = 4;
 /// File-change items whose changes are kept for approval requests.
@@ -484,13 +487,23 @@ impl AgentPane {
     }
 
     /// Stop the process: Codex answered with settings perch didn't ask for.
-    fn codex_abort(&mut self, why: &str, out: &mut Vec<Value>) {
+    pub(in crate::server) fn codex_abort(&mut self, why: &str, out: &mut Vec<Value>) {
         self.kill();
         let codex = self.codex();
         codex.ready = false;
         codex.queued.clear();
         codex.turn_active = false;
         out.push(notice("error", why));
+    }
+
+    /// Whether a running process has left its fork unconfirmed for too long.
+    /// An unconfirmed fork takes no prompts, so it must not wait for ever.
+    pub(in crate::server) fn codex_fork_overdue(&mut self, now: std::time::Instant) -> bool {
+        if self.codex_fork.is_none() || self.proc.is_none() {
+            self.fork_since = None;
+            return false;
+        }
+        now.saturating_duration_since(*self.fork_since.get_or_insert(now)) >= FORK_TIMEOUT
     }
 
     pub(in crate::server) fn codex_fork_saved(&mut self, saved: bool, out: &mut Vec<Value>) {
@@ -601,14 +614,12 @@ impl AgentPane {
                     self.codex_abort(&why, &mut out);
                     return out;
                 }
-                if matches!(open, ThreadOpen::Fork) {
-                    if !self.codex_fork_matches(result) {
-                        self.codex_abort(
-                            "Codex could not confirm the requested fork. Upgrade Codex and try again.",
-                            &mut out,
-                        );
-                        return out;
-                    }
+                if matches!(open, ThreadOpen::Fork) && !self.codex_fork_matches(result) {
+                    self.codex_abort(
+                        "Codex could not confirm the requested fork. Upgrade Codex and try again.",
+                        &mut out,
+                    );
+                    return out;
                 }
                 let thread = &result["thread"];
                 if matches!(open, ThreadOpen::Resume)

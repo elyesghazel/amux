@@ -418,7 +418,7 @@ pub struct AutoResumed {
     pub resume_at: u64,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct CodexForkPoint {
     pub thread: String,
     pub turn: String,
@@ -452,6 +452,8 @@ pub struct AgentPane {
     pub(super) strict_codex_resume: bool,
     /// An edit waits for native verification, and expires if its process stops.
     pub(super) fork_replacement: Option<String>,
+    /// When the daemon first saw this process waiting for its fork (#81).
+    pub(super) fork_since: Option<std::time::Instant>,
     /// The ACP session state; None for other providers.
     acp: Option<acp::Acp>,
     /// The preset the current provider runs from (the pane's label at first).
@@ -545,6 +547,7 @@ impl AgentPane {
             codex_fork: None,
             strict_codex_resume: false,
             fork_replacement: None,
+            fork_since: None,
             acp: None,
             preset: String::new(),
             parked: Vec::new(),
@@ -1438,6 +1441,7 @@ impl AgentPane {
     /// Stop the process and every tool it started.
     pub fn kill(&mut self) {
         self.fork_replacement = None;
+        self.fork_since = None;
         self.memory.drop_candidate();
         // A restarted or replaced process starts no room turn (#36).
         self.room = None;

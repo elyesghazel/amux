@@ -266,10 +266,11 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::time::{Duration, Instant};
 
     use serde_json::Value;
 
-    use super::super::agent::AgentPane;
+    use super::super::agent::{AgentPane, Line};
     use super::super::agent_panes::tests::{Harness, fake_preset};
     use crate::layout::PaneId;
     use crate::proto::{AgentDecision, AgentState, Area, Command};
@@ -892,6 +893,7 @@ mod tests {
                 .any(|e| e["kind"] == "user" && e["text"] == "first")
         );
         assert!(!copied.iter().any(|e| e["text"] == "second"));
+        assert!(h.server.panes[&copy].reply.is_none());
         let denied = h.server.command(0, branch(first, None, true)).unwrap_err();
         assert!(
             denied.contains("another thread shares this folder"),
@@ -920,6 +922,9 @@ mod tests {
                 .any(|e| e["kind"] == "user" && e["text"] == "edited")
         );
         assert!(!edited.iter().any(|e| e["text"] == "second"));
+        assert!(edited.iter().any(|e| {
+            e["kind"] == "notice" && e["text"].as_str().is_some_and(|t| t.ends_with("\nedited"))
+        }));
         prompt_and_wait(&mut h, copy, "branch");
         prompt_and_wait(&mut h, source, "original");
 
@@ -963,6 +968,42 @@ mod tests {
         let edit_id = agent(&h, edit).session_id.as_deref().unwrap();
         assert_ne!(edit_id, original_id);
         assert_eq!(prompts(edit_id), ["first", "edited"]);
+    }
+
+    #[test]
+    fn a_codex_fork_that_is_never_confirmed_gives_up() {
+        let mut h = harness("stalled-codex-fork", true);
+        let source = h.new_codex(None);
+        prompt_and_wait(&mut h, source, "first");
+        let events = h.events(source);
+        let first = events
+            .iter()
+            .find(|e| e.get("codex_turn").is_some())
+            .unwrap();
+        let source_agent = agent(&h, source).id.clone();
+        for oversize in [true, false] {
+            let command = Command::AgentFork {
+                pane: source,
+                agent: source_agent.clone(),
+                event: first["id"].as_u64().unwrap(),
+                replacement: None,
+                revert_files: false,
+            };
+            h.server.command(0, command).unwrap();
+            // Nothing is pumped, so the provider's reply has not arrived.
+            let copy = h.server.focused.unwrap();
+            if oversize {
+                let generation = agent(&h, copy).generation;
+                h.server.agent_line(copy, generation, Line::Oversize);
+            } else {
+                let now = Instant::now();
+                h.server.forks_due(now);
+                h.server.forks_due(now + Duration::from_secs(3600));
+            }
+            assert!(h.events(copy).iter().any(|e| e["level"] == "error"));
+            assert!(agent(&h, copy).session_id.is_none());
+            assert!(agent(&h, copy).codex_fork.is_some());
+        }
     }
 
     #[test]

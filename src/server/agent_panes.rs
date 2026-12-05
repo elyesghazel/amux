@@ -1197,7 +1197,12 @@ impl Server {
                                 Some("success" | "completed" | "end_turn")
                             );
                         let own = event["text"].as_str().filter(|t| !t.trim().is_empty());
-                        p.reply = own.map(String::from).or(text).filter(|_| finished);
+                        // A fork's copied turns are not its own answers.
+                        let copied = event["fork_history"] == true;
+                        p.reply = own
+                            .map(String::from)
+                            .or(text)
+                            .filter(|_| finished && !copied);
                     }
                 }
                 _ => {}
@@ -1324,11 +1329,21 @@ impl Server {
                 events
             }
             Line::Invalid => Vec::new(),
-            Line::Oversize => vec![json!({
-                "kind": "notice",
-                "level": "warn",
-                "text": format!("dropped an agent message over {} bytes", agent::MAX_LINE),
-            })],
+            Line::Oversize => {
+                let mut events = vec![json!({
+                    "kind": "notice",
+                    "level": "warn",
+                    "text": format!("dropped an agent message over {} bytes", agent::MAX_LINE),
+                })];
+                // The dropped line may be the fork's reply; nothing else comes.
+                if agent.codex_fork.is_some() {
+                    agent.codex_abort(
+                        "Codex could not confirm the fork; no prompt was sent.",
+                        &mut events,
+                    );
+                }
+                events
+            }
         };
         let new_fork =
             agent.codex_fork.is_some() && before.2.is_none() && agent.session_id.is_some();

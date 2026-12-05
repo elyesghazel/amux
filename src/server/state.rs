@@ -1527,6 +1527,7 @@ impl Server {
         self.usage_due();
         self.schedules_due();
         self.watchers_due();
+        self.forks_due(Instant::now());
         let mut changed = false;
         if self.last_info.elapsed() >= Duration::from_secs(1) {
             self.last_info = Instant::now();
