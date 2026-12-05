@@ -33,6 +33,7 @@ if args[:1] != ["app-server"]:
     sys.exit("usage: fake-codex app-server [-c key=value]")
 # Threads that had a turn survive a restart, like Codex's rollout files.
 threads_file = (log or "/dev/null") + ".threads"
+turns_file = (log or "/dev/null") + ".turns"
 
 def out(message):
     sys.stdout.write(json.dumps(message) + "\n")
@@ -61,9 +62,24 @@ def known_threads():
     except OSError:
         return set()
 
+def stored_turns(source):
+    try:
+        with open(turns_file) as f:
+            entries = (json.loads(line) for line in f)
+            return [entry["turn"] for entry in entries if entry["thread"] == source]
+    except FileNotFoundError:
+        return []
+
+def persist_turns(owner, turns):
+    with open(turns_file, "a") as f:
+        f.write("".join(json.dumps({"thread": owner, "turn": t}) + "\n" for t in turns))
+
 initialized = False
 thread = None
 count = 0
+existing_thread = False
+active_turn = None
+active_prompt = None
 pending = {}  # our request id -> (kind, item id, name, turn id)
 
 used = 0  # tokens of the thread so far
@@ -86,6 +102,14 @@ def item_note(method, item, turn):
          ("completedAtMs" if method.endswith("completed") else "startedAtMs"): 1}})
 
 def finish(turn, text, status="completed"):
+    if status == "completed":
+        persist_turns(thread, [{
+            "id": turn, "status": status, "items": [
+                {"type": "userMessage", "id": f"user_{turn}",
+                 "content": [{"type": "text", "text": active_prompt, "text_elements": []}]},
+                {"type": "agentMessage", "id": f"msg_{turn}", "text": text},
+            ],
+        }])
     item_note("item/completed", {"type": "agentMessage", "id": f"msg_{turn}", "text": text,
               "phase": None, "memoryCitation": None, "delivery": None, "questions": None}, turn)
     out({"method": "turn/completed", "params": {"threadId": thread, "turn": {
@@ -112,19 +136,39 @@ for line in sys.stdin:
         initialized = True
     elif not initialized and method is not None:
         fail(f"{method} before initialized")
-    elif method in ("thread/start", "thread/resume"):
+    elif method in ("thread/start", "thread/resume", "thread/fork"):
         check_thread(params)
-        if method == "thread/resume":
+        turns = []
+        forked_from = None
+        existing_thread = method != "thread/start"
+        if existing_thread:
             need(params, "threadId")
-            if params["threadId"] not in known_threads():
+            source = params["threadId"]
+            if source not in known_threads():
                 out({"id": message["id"], "error": {"code": -32600,
-                     "message": f"no rollout found for thread id {params['threadId']}"}})
+                     "message": f"no rollout found for thread id {source}"}})
                 continue
-            thread = params["threadId"]
+            thread = source
+            if method == "thread/fork":
+                need(params, "lastTurnId")
+                source_turns = stored_turns(source)
+                boundary = next((i for i, t in enumerate(source_turns)
+                                 if t["id"] == params["lastTurnId"]), None)
+                if boundary is None:
+                    out({"id": message["id"], "error": {"code": -32602,
+                         "message": "no completed turn at the requested fork point"}})
+                    continue
+                turns = source_turns[:boundary + 1]
+                thread = str(uuid.uuid4())
+                forked_from = source
+                persist_turns(thread, turns)
+                with open(threads_file, "a") as f:
+                    f.write(thread + "\n")
         else:
             thread = str(uuid.uuid4())
         out({"id": message["id"], "result": {"thread": {"id": thread, "cwd": params.get("cwd"),
-             "turns": []}, "model": params.get("model") or "fake-codex-model",
+             "forkedFromId": forked_from, "turns": [] if params.get("excludeTurns") else turns},
+             "model": params.get("model") or "fake-codex-model",
              "modelProvider": "fake", "serviceTier": None, "disabledPluginIds": [],
              "cwd": params.get("cwd"), "instructionSources": [],
              "approvalPolicy": params["approvalPolicy"], "approvalsReviewer": "user",
@@ -145,7 +189,9 @@ for line in sys.stdin:
         with open(threads_file, "a") as f:
             f.write(thread + "\n")
         count += 1
-        turn = f"turn_{count}"
+        turn = f"turn_{uuid.uuid4()}" if existing_thread else f"turn_{count}"
+        active_turn = turn
+        active_prompt = text
         out({"id": message["id"], "result": {"turn": {"id": turn, "items": [], "status": "inProgress"}}})
         out({"method": "turn/started", "params": {"threadId": thread, "turn": {"id": turn,
              "items": [], "status": "inProgress"}}})
@@ -241,7 +287,7 @@ for line in sys.stdin:
     elif method == "turn/steer":
         need(params, "threadId", "expectedTurnId", "input")
         record({"steer": params["input"][0]["text"], "turn": params["expectedTurnId"]})
-        if params["expectedTurnId"] != f"turn_{count}" or params["input"][0]["text"].startswith("refuse"):
+        if params["expectedTurnId"] != active_turn or params["input"][0]["text"].startswith("refuse"):
             out({"id": message["id"], "error": {"code": -32600, "message": "no such turn"}})
             continue
         out({"id": message["id"], "result": {"turnId": params["expectedTurnId"]}})
