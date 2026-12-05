@@ -79,7 +79,8 @@ export function ShortcutSettings({ bindings, host, mac, overrides, onChange }: {
                     onBlur={() => {
                       if (listening) setRecording(null);
                     }}
-                    onClick={() => {
+                    onClick={(event) => {
+                      event.currentTarget.focus();
                       setError(null);
                       setRecording(listening ? null : action);
                     }}
