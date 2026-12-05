@@ -108,8 +108,19 @@ enum ServerEvent {
     ProviderFetched(ClientId, u64, Box<install::Plan>, Result<String, String>),
 }
 
+#[cfg(target_os = "linux")]
+const DAEMON_COMM: &std::ffi::CStr = c"perch:daemon";
+
 /// `local` is the auto-started daemon, which never opens TCP.
 pub fn serve(env: String, local: bool) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: DAEMON_COMM points to a static NUL-terminated thread name.
+        let result = unsafe { libc::prctl(libc::PR_SET_NAME, DAEMON_COMM.as_ptr(), 0, 0, 0) };
+        if result != 0 {
+            return Err(std::io::Error::last_os_error()).context("marking the daemon process");
+        }
+    }
     let (cfg, warning) = Config::load()?;
     if let Some(warning) = warning {
         eprintln!("perch: {warning}");

@@ -10,7 +10,7 @@ perch -L work history export --since "$cursor" --agent a42 --jsonl
 
 The export reads perch's retained structured Claude, Codex and ACP events.
 Each line is one JSON object. The initial date is inclusive, at midnight in
-the daemon host's local time zone. `--agent` takes the stable thread ID
+the CLI's local time zone. `--agent` takes the stable thread ID
 (`thread_id` in the feed), which can outlive a pane number.
 
 Keep the last checkpoint cursor once its preceding records have been applied.
@@ -31,8 +31,9 @@ in thread and event order. Use `timestamp_ms` for display.
 Every record carries `version: 1`. Timestamps are Unix milliseconds. An event
 is keyed by `(thread_id, event_id)` within the environment. `role` is one of
 `user`, `assistant`, `tool`, or `system`. Fields such as model and folder
-are null when unavailable. Older stored events carry the model recorded on
-the thread at migration time if the provider still matches. Tool names and
+are null when unavailable. New events include the model the agent reports, with the configured model as
+a fallback. Older events may use the model saved on the thread at migration
+time if the provider still matches. Tool names and
 inputs appear on call records. Results carry their output and share the
 `tool_use_id` with their call when available. `text` and tool output retain
 the clipping used by the daemon's transcript.
@@ -55,20 +56,48 @@ current poll when `more` is false. The MCP response carries the page as a
 JSON string in its text content.
 
 The daemon requires Linux peer process verification. It refuses exports over
-WebSocket and from processes it identifies as running inside perch panes.
+WebSocket and from processes it identifies as running inside perch panes,
+including other local environments. Daemons mark their process on startup,
+including when the binary has been renamed. Older daemons identify themselves
+by the standard `perch serve` or `amux serve` invocation.
 
 ## Example consumer
 
 This example keeps one index per environment. Run it periodically from outside
-perch. It commits each page and its checkpoint together.
+perch. It keeps the index private, serializes overlapping runs and commits
+each page with its checkpoint.
 
 ```python
+import fcntl
 import json
+import os
+from pathlib import Path
 import sqlite3
+import stat
 import subprocess
 
-with sqlite3.connect("history-index.sqlite") as db:
+os.umask(0o077)
+directory = Path.home() / ".perch-history-index"
+directory.mkdir(mode=0o700, exist_ok=True)
+info = directory.lstat()
+if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+        or stat.S_IMODE(info.st_mode) != 0o700):
+    raise PermissionError(f"expected a user-owned 0700 directory at {directory}")
+
+
+def private_file(path):
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    info = os.fstat(fd)
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
+        os.close(fd)
+        raise PermissionError(f"expected a user-owned 0600 file at {path}")
+    return fd
+
+
+def sync(db):
     db.executescript("""
+        PRAGMA secure_delete = ON;
         CREATE TABLE IF NOT EXISTS events (
             thread TEXT, event INTEGER, body TEXT, PRIMARY KEY (thread, event)
         );
@@ -95,4 +124,12 @@ with sqlite3.connect("history-index.sqlite") as db:
                     db.commit()
         if export.wait():
             raise RuntimeError("history export failed")
+
+
+with os.fdopen(private_file(directory / "lock"), "rb") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    path = directory / "history.sqlite"
+    os.close(private_file(path))
+    with sqlite3.connect(path) as db:
+        sync(db)
 ```

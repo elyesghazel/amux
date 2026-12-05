@@ -1091,6 +1091,11 @@ impl Server {
                 object
                     .entry("provider")
                     .or_insert_with(|| agent.spec.provider.clone().into());
+                if let Some(model) = agent.model.as_ref().or(agent.spec.model.as_ref()) {
+                    object
+                        .entry("model")
+                        .or_insert_with(|| model.clone().into());
+                }
             }
             if event["kind"] == "limit"
                 && let Some(limit) = agent.limit.as_mut()

@@ -931,6 +931,62 @@ pub(super) fn descends_from_pane(pid: u32, panes: &[u32], daemon: Option<u32>) -
     true
 }
 
+/// History is private across environments under the same uid. A daemon's
+/// main thread has a kernel-visible name even when its executable was renamed
+/// or upgraded on disk. Recognise older perch/amux daemons by their command
+/// line, for environments that have not been restarted after upgrading.
+#[cfg(target_os = "linux")]
+fn peer_has_daemon_ancestor(stream: &UnixStream) -> bool {
+    use std::io::Read;
+
+    let Some(mut pid) = peer_cred(stream).and_then(|cred| u32::try_from(cred.pid).ok()) else {
+        return true;
+    };
+    for _ in 0..MAX_ANCESTORS {
+        let Some((_, parent, _)) = super::reaper::proc_stat(pid) else {
+            return true;
+        };
+        let Ok(name) = std::fs::read(format!("/proc/{pid}/comm")) else {
+            return true;
+        };
+        if name.strip_suffix(b"\n") == Some(super::DAEMON_COMM.to_bytes()) {
+            return true;
+        }
+        if matches!(name.as_slice(), b"perch\n" | b"amux\n") {
+            let mut command = Vec::new();
+            if std::fs::File::open(format!("/proc/{pid}/cmdline"))
+                .and_then(|file| file.take(8192).read_to_end(&mut command))
+                .is_err()
+            {
+                return true;
+            }
+            // A truncated invocation cannot be verified.
+            if command.len() == 8192 {
+                return true;
+            }
+            let mut args = command.split(|&byte| byte == 0).skip(1);
+            let mut first = args.next();
+            while first == Some(b"-L") {
+                args.next();
+                first = args.next();
+            }
+            if first == Some(b"serve") {
+                return true;
+            }
+        }
+        if parent <= 1 {
+            return false;
+        }
+        pid = parent;
+    }
+    true
+}
+
+#[cfg(not(target_os = "linux"))]
+fn peer_has_daemon_ancestor(_stream: &UnixStream) -> bool {
+    true
+}
+
 /// Headers a proxy in front of the listener adds: `tailscale serve`, a
 /// reverse proxy. A request with any of them did not come straight from a
 /// program on this machine.
@@ -1008,7 +1064,9 @@ fn legacy(mut stream: UnixStream, shared: &Shared) -> Result<()> {
         Ok(Request::HistoryExport(_)) if !cfg!(target_os = "linux") => {
             json!({"ok": false, "error": "history export needs Linux peer process verification"})
         }
-        Ok(Request::HistoryExport(_)) if peer_in_pane(&stream, shared) => {
+        Ok(Request::HistoryExport(_))
+            if peer_in_pane(&stream, shared) || peer_has_daemon_ancestor(&stream) =>
+        {
             json!({"ok": false, "error": super::history::OUTSIDE_PANES})
         }
         Ok(Request::Pair { .. } | Request::Revoke { .. }) if peer_in_pane(&stream, shared) => {

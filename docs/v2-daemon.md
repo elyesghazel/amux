@@ -1222,8 +1222,8 @@ so a proxy in front of an own domain that rewrites `Host` does not make remote b
 `perch history export --jsonl` and the stdio MCP tool `history_export`
 page through retained structured events and history deletions. The
 `history_export` request is accepted on the owner-only Unix line protocol
-after the Linux peer process check. It has no WebSocket or remote connector
-access. See [the record format and consumer example](history-export.md).
+after the Linux peer process check. The ancestry check also recognises other
+local perch daemon processes. It has no WebSocket or remote connector access. See [the record format and consumer example](history-export.md).
 
 ## 4. CLI, hooks, MCP
 

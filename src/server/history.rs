@@ -36,7 +36,8 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
               COALESCE(CASE WHEN json_valid(e.body) THEN json_extract(e.body, '$.provider') END,
                        CASE a.provider WHEN 'claude-profile' THEN 'claude' ELSE a.provider END),
               CASE WHEN json_valid(e.body) THEN
-                   CASE WHEN e.body ->> '$.provider' IS NULL OR e.body ->> '$.provider' =
+                   CASE WHEN json_type(e.body, '$.model') = 'text' THEN e.body ->> '$.model'
+                        WHEN e.body ->> '$.provider' IS NULL OR e.body ->> '$.provider' =
                         CASE a.provider WHEN 'claude-profile' THEN 'claude' ELSE a.provider END
                         THEN a.model END
               END
@@ -49,7 +50,10 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
                  COALESCE(CASE WHEN json_valid(new.body)
                                THEN json_extract(new.body, '$.provider') END,
                           CASE provider WHEN 'claude-profile' THEN 'claude' ELSE provider END),
-                 model
+                 COALESCE(CASE WHEN json_valid(new.body) THEN
+                              CASE WHEN json_type(new.body, '$.model') = 'text'
+                                   THEN json_extract(new.body, '$.model') END
+                          END, model)
              FROM agents WHERE id = new.agent;
          END;
          CREATE TRIGGER history_remove AFTER DELETE ON events BEGIN
@@ -172,6 +176,7 @@ pub(super) fn page(store: &Store, req: HistoryExportReq) -> Result<Value> {
                 "tool_result" => "tool",
                 _ => "system",
             };
+            let tool_call = kind == "tool_use";
             json!({
                 "version": 1, "type": "event", "thread_id": agent, "event_id": event_id,
                 "provider": row.get::<_, Option<String>>(4)?,
@@ -179,8 +184,8 @@ pub(super) fn page(store: &Store, req: HistoryExportReq) -> Result<Value> {
                 "folder": row.get::<_, Option<String>>(6)?,
                 "timestamp_ms": ts, "role": role, "kind": kind, "text": event["text"],
                 "tool_use_id": event["tool_use_id"],
-                "tool_name": event.get("tool_name").unwrap_or(&event["name"]),
-                "tool_input": event["input"],
+                "tool_name": if tool_call { &event["name"] } else { &Value::Null },
+                "tool_input": if tool_call { &event["input"] } else { &Value::Null },
                 "tool_output": if kind == "tool_result" { &event["text"] } else { &Value::Null },
             })
         } else {
@@ -378,6 +383,36 @@ mod tests {
         assert!(records.iter().all(|record| record["type"] == "delete"));
         assert_eq!(records[2]["thread_id"], "a2");
         assert!(!all.to_string().contains("delete me"));
+    }
+
+    #[test]
+    fn history_export_omits_permission_payloads_and_uses_reported_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&Store::path(dir.path(), "model")).unwrap();
+        add(&mut store, "a1", "claude");
+        append(
+            &mut store,
+            "a1",
+            1,
+            100,
+            json!({
+                "kind": "permission", "tool_name": "Write", "input": {"content": "private draft"}
+            }),
+        );
+        append(
+            &mut store,
+            "a1",
+            2,
+            101,
+            json!({
+                "kind": "text", "model": "reported", "text": "finished"
+            }),
+        );
+        let view = page(&store, HistoryExportReq::default()).unwrap();
+        assert_eq!(view["records"][0]["tool_name"], Value::Null);
+        assert_eq!(view["records"][0]["tool_input"], Value::Null);
+        assert!(!view.to_string().contains("private draft"));
+        assert_eq!(view["records"][1]["model"], "reported");
     }
 
     #[test]
